@@ -145,8 +145,6 @@ HRESULT STDMETHODCALLTYPE AlphaShapeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) AlphaShapeClass(NoInitClass());
-
 		Swizzle_Pointer(&Owner);
 		ImageData = NULL;
 	}

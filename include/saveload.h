@@ -10,10 +10,11 @@
 struct IStream;
 class SaveVersionInfo;
 
-int Load_Misc_Values(IStream * stream);
-int Save_Misc_Values(IStream * stream);
 bool Get_Savefile_Info(char const * name, SaveVersionInfo * info);
 bool Load_Game(const char *file_name);
 bool Save_Game(const char *file_name, wchar_t const * descr, bool bargraph=false);
+void Report_Save_Failure();
 
+// Set by the synchronized SAVEGAME event and consumed at the tick boundary.
+inline bool PendingLanSave = false;
 extern unsigned int ExpectedGameVersion;

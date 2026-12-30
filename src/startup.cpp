@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "display_viewport.h"
 #include "rect.h"
 #include "geometry.h"
 #include "_alpha.h"
@@ -59,12 +60,12 @@
 #include "houstype.h"
 #include "hover.h"
 #include "rocket.h"
-#include "iblowfish.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "init.h"
 #include "ionblast.h"
 #include "ipxmgr.h"
+#include "lanconfig.h"
 #include "isotype.h"
 #include "jumpjet.h"
 #include "language\language.h"
@@ -180,8 +181,7 @@
 // _$E324
 // SYNTHETIC: GAMEMD 0x006BB2A0 SYMBOL
 // _$E322
-namespace DirectDrawWrap { extern bool UseDirect3D; void Reset_Surfaces(void); }
-void Release_Direct3D(void);
+static void Reset_Surfaces();
 extern int ReadyToQuit;
 
 DynamicVectorClass<DWORD> RegisteredClasses;
@@ -302,14 +302,9 @@ HRESULT UnregisterServer(void)
 }
 
 // FUNCTION: GAMEMD 0x006BB8E0
-// DirectDrawWrap::Reset_Surfaces
-void DirectDrawWrap::Reset_Surfaces(void)
+static void Reset_Surfaces()
 {
 	static bool surfaces_reset = false;
-
-	if (DirectDrawWrap::UseDirect3D) {
-		Release_Direct3D();
-	}
 
 	if (!surfaces_reset) {
 		if (HiddenSurface) {
@@ -386,7 +381,6 @@ void Audio_Shutdown(void);
 void __cdecl DebugString(char const *, ...);
 extern TiberianSunClassFactory TibSunFactory;
 extern int AudioRecordingMode;
-namespace Game { extern bool bDirect3DIsUseable; }
 int __fastcall Wide_Message_Box(HWND, wchar_t const *, wchar_t const *, UINT);
 int __fastcall Audio_File_Init(int, int);
 int __fastcall Audio_File_Record(char const *);
@@ -395,14 +389,6 @@ void Free_Game_Modes(void);
 void __cdecl Prog_End(void);
 void Emergency_Exit(void);
 #define START_TEXT(label, line) StringTable::LoadString(label, NULL, "D:\\ra2mdpost\\Startup.CPP", line)
-const struct RegStruct {
-	const GUID *clsid;
-	const char *name;
-} RegisterTheseDLLs[] = {
-	{ &CLSID_BlowfishObject, "blowfish.dll" }
-};
-
-namespace Game { bool bVideoBackBuffer = true; }
 int AudioAllowed = 1;
 DWORD dwRegisterMap = -1;
 
@@ -427,36 +413,8 @@ void Free_Vocs(void);
 extern DynamicVectorClass<MixFileClass *> ExpandMix;
 extern DynamicVectorClass<MixFileClass *> ExpandYROMix;
 
-static bool RegisterClasses(void)
+static void RegisterClasses(void)
 {
-	bool failed = false;
-#ifndef NO_BLOWFISH_DLL
-	for (int i = 0; i < ARRAY_SIZE(RegisterTheseDLLs); i++) {
-		IUnknownPtr ptr;
-		HRESULT result = ptr.CreateInstance(*RegisterTheseDLLs[i].clsid, NULL, CLSCTX_ALL);
-		failed = FAILED(result);
-		if (failed) {
-			failed = false;
-			HINSTANCE hModule = LoadLibrary(RegisterTheseDLLs[i].name);
-			if (hModule != NULL) {
-				FARPROC fprocDllReg = (FARPROC)GetProcAddress(hModule, "DllRegisterServer");
-				if (!fprocDllReg || (fprocDllReg(), FAILED(ptr.CreateInstance(*RegisterTheseDLLs[i].clsid, NULL, CLSCTX_ALL)))) {
-					failed = true;
-				}
-				FreeLibrary(hModule);
-			} else {
-				failed = true;
-			}
-		}
-		if (failed) {
-			break;
-		}
-		ptr.Release();
-	}
-#endif
-
-	RegisterServer();
-
 	DWORD dwRegister;
 	IClassFactory *factory;
 
@@ -555,54 +513,19 @@ static bool RegisterClasses(void)
 	REGISTER_CLASS(AlphaShapeClass, CLSID_AlphaShapeClass);
 
 	RegisterActiveObject((IUnknown *)&ApplicationInstance, CLSID_TiberianSun, ACTIVEOBJECT_WEAK, &dwRegisterTiberianSun);
-
-	if (failed) {
-		Wide_Message_Box(NULL, START_TEXT("TXT_PREPARECOM_FAILED", 0x652), START_TEXT("TXT_SHORT_TITLE", 0x652), MB_ICONEXCLAMATION);
-	}
-
-	return(failed);
 }
 
 static void Read_Setup_Options(RawFileClass *config_file)
 {
 	ConfigINI.Load(*config_file, false, false);
-	Game::bVideoBackBuffer = ConfigINI.Get_Bool("Video", "VideoBackBuffer", true);
 	Debug_IngameModeChange = ConfigINI.Get_Bool("Video", "AllowModeToggle", false);
-	Options.ScreenWidth = ConfigINI.Get_Int("Video", "ScreenWidth", Options.ScreenWidth);
-	Options.ScreenHeight = ConfigINI.Get_Int("Video", "ScreenHeight", Options.ScreenHeight);
-	int socket = ConfigINI.Get_Int("Network", "Socket", 0);
-	if (socket > 0) {
-		socket += 0x4000;
-		if (socket >= 0x4000 && socket < 0x8000) {
-			Ipx.Set_Socket(socket);
-		}
-	}
-	char netbuf[INIClass::MAX_LINE_LENGTH];
-	memset(netbuf, 0, sizeof(netbuf));
-	char *netptr = netbuf;
-	bool found = ConfigINI.Get_String("Network", "DestNet", NULL, netbuf, sizeof(netbuf)) != 0;
-	if (found && netptr != NULL && strlen(netbuf)) {
-		NetNumType net;
-		NetNodeType node;
-		int i = 0;
-		char *p = strtok(netbuf, ".");
-		int x;
-		while (p) {
-			sscanf(p, "%x", &x);
-			if (i < 4) {
-				net[i] = (char)x;
-			} else {
-				node[i - 4] = (char)x;
-			}
-			i++;
-			p = strtok(NULL, ".");
-		}
-		if (i >= 4) {
-			Session.IsBridge = 1;
-			memset(node, 0xff, 6);
-			Session.BridgeNet = IPXAddressClass(net, node, 0);
-		}
-	}
+	char width[32], height[32];
+	ConfigINI.Get_String("Video", "ScreenWidth", "", width, sizeof(width));
+	ConfigINI.Get_String("Video", "ScreenHeight", "", height, sizeof(height));
+	Display::ReadMode(Options.ScreenWidth, Options.ScreenHeight, width, height);
+	WindowedMode = WindowedMode || ConfigINI.Get_Bool("Video", "Windowed", false);
+	Options.Socket = lan::Socket_Setting(ConfigINI.Get_Int("Network", "Socket", 0xffff));
+	Options.Setup_Dest_Net();
 }
 
 extern const int SidebarWidth;
@@ -614,16 +537,27 @@ void __cdecl Start_Mouse_Thread(void);
 void __fastcall Mono_Window_Init(HINSTANCE, HWND, bool);
 void Planning_Reset(void);
 void FUN_0052CB80(void);
-int Get_Direct3D_Interfaces(void);
-int Init_Direct3D(void);
+
+static void Run_Game_With_Handler(int argc, char **argv)
+{
+	__try {
+		Main_Game(argc, argv);
+	} __except(Exception_Handler(GetExceptionCode(), GetExceptionInformation())) {}
+}
 
 // FUNCTION: GAMEMD 0x006BB9A0
 int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int command_show)
 {
-	int argc;
-	char *argv[20];
-	char path_to_exe[132];
+	// Use the CRT's Windows argument parser. Splitting on spaces breaks
+	// quoted search paths and the old fixed array discarded long command lines.
+	const int argc = __argc;
+	char **argv = __argv;
+	char path_to_exe[MAX_PATH];
 	wchar_t buffer[512];
+#ifdef RA2_GAME_TESTS
+	extern bool Start_Game_Tests();
+	if (!Start_Game_Tests()) return EXIT_FAILURE;
+#endif
 	ProgramInstance = instance;
 	MainThread = (HANDLE)GetCurrentThreadId();
 	DebugString("%d-%d\n", 1660, sizeof(CrateData));
@@ -682,11 +616,20 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	DebugString("%d-%d\n", 1713, sizeof(StorageClass));
 	DebugString("%d-%d\n", 1714, sizeof(DelayTimerClass));
 	DebugString("%d-%d\n", 1715, sizeof(FacingClass));
+#if RA2_REQUIRE_LAUNCHER
 	if (!CopyProtection::IsLauncherRunning()) {
 		DebugString("Launcher not running....Bail!\n");
 		return(EXIT_SUCCESS);
 	}
+#endif
+#ifdef RA2_LAN_TESTS
+	// The two test desktops must not share the single-instance mutex.
+	Unsorted::AppMutex = ::CreateMutex(NULL, FALSE, NULL);
+	if (!Unsorted::AppMutex) return EXIT_FAILURE;
+	SetLastError(ERROR_SUCCESS);
+#else
 	Unsorted::AppMutex = ::CreateMutex(NULL, FALSE, APP_GUID);
+#endif
 	if (::GetLastError() == ERROR_ALREADY_EXISTS) {
 		HWND main_wnd = ::FindWindow(APP_GUID, NULL);
 		if (main_wnd != NULL) {
@@ -701,6 +644,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		return(EXIT_SUCCESS);
 	} else {
 		DebugString("Create AppMutex okay.\n");
+#if RA2_REQUIRE_CD
 		do {
 			AutoPlayMutex = ::OpenMutex(MUTEX_ALL_ACCESS, FALSE, AUTOPLAY_GUID);
 			if (AutoPlayMutex != NULL) {
@@ -723,26 +667,20 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 		} while (AutoPlayMutex == NULL);
 		DebugString("Got AutoPlayMutex okay.\n");
+#endif
 	}
 	_controlfp(_RC_CHOP, MCW_RC);
 	set_control_word();
-	GetModuleFileName(instance, &path_to_exe[0], sizeof(path_to_exe));
-	argc = 1;
-	argv[0] = &path_to_exe[0];
-	char *token = strtok(command_line, " ");
-	while (argc < ARRAY_SIZE(argv) && token != NULL) {
-		argv[argc++] = strtrim(token);
-		token = strtok(NULL, " ");
-	}
+	const DWORD path_length = GetModuleFileNameA(instance, path_to_exe, MAX_PATH);
+	if (!path_length || path_length >= MAX_PATH) return EXIT_FAILURE;
 	char drive[_MAX_DRIVE];
 	char path[_MAX_PATH];
 	char dir[_MAX_DIR];
-	_splitpath(argv[0], drive, dir, NULL, NULL);
+	_splitpath(path_to_exe, drive, dir, NULL, NULL);
 	_makepath(path, drive, dir, NULL, NULL);
 	SetCurrentDirectory(path);
 	int retval = EXIT_FAILURE;
 	if (Parse_Command_Line(argc, argv)) {
-		HRESULT result;
 		RawFileClass *cfile = new RawFileClass("RA2MD.INI");
 		Read_Setup_Options(cfile);
 		Keyboard = new KeyboardClass();
@@ -755,18 +693,21 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			}
 		}
 		OleInitialize(NULL);
-		if (RegisterClasses()) {
-			exit(EXIT_FAILURE);
-		}
+		DebugString("Register game classes\n");
+		RegisterClasses();
 		DebugString("Init Encryption Keys.\n");
 		Init_Keys();
 		DiskID cur_cd = CD::Get_Required_Disk();
 		CD::Set_Required_Disk(DISK_LOCAL);
-		LanguageMDMix = new MixFileClass("LANGMD.MIX", &FastKey);
-		LanguageMix = new MixFileClass("LANGUAGE.MIX", &FastKey);
+		DebugString("Open language archives\n");
+		LanguageMDMix = MixFileClass::Open_Required("LANGMD.MIX", &FastKey);
+		if (!LanguageMDMix) return EXIT_FAILURE;
+		LanguageMix = MixFileClass::Open_Required("LANGUAGE.MIX", &FastKey);
+		if (!LanguageMix) return EXIT_FAILURE;
 		CD::Set_Required_Disk(cur_cd);
 		atexit(Prog_End);
 		Start_Mouse_Thread();
+		DebugString("Load string table\n");
 		if (!StringTable::LoadFile("ra2md.str")) {
 			MessageBoxA(NULL, "Unable to initialize 'ra2.csf', please reinstall Red Alert.\nKeine Initialisierung von 'ra2.csf' m\xf6glich. Bitte installieren Sie Red Alert erneut.\nInitialisation de 'ra2.csf' impossible. Veuillez r\xe9installer Red Alert.", "Red Alert 2", MB_ICONERROR);
 			return(EXIT_SUCCESS);
@@ -784,64 +725,16 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			exit(EXIT_FAILURE);
 		}
 		RegisterActiveObject((IUnknown *)&Map, CLSID_TiberianSun, ACTIVEOBJECT_WEAK, &dwRegisterMap);
-		if (Options.ScreenWidth == -1 || Options.ScreenHeight == -1) {
-			if (WinVersion.Is_WinNTx() || GetVideoMemory() > 0x200000) {
-				Options.ScreenWidth = 800;
-				Options.ScreenHeight = 600;
-			} else {
-				Options.ScreenWidth = 640;
-				Options.ScreenHeight = 480;
-			}
+		const int width = Options.ShellWidth;
+		const int height = Options.ShellHeight;
+		DebugString("Create main window\n");
+		Create_Main_Window(instance, command_show, width, height);
+		if (!Set_Video_Mode(MainWindow, width, height, 32)) {
+			Reset_Video_Mode();
+			Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7), START_TEXT("TXT_SHORT_TITLE", 0x8a8), MB_ICONWARNING);
+			exit(EXIT_FAILURE);
 		}
-		BOOL video_success = FALSE;
-		if (Debug_IngameModeChange) {
-			Create_Main_Window(instance, command_show, 640, 480);
-			Prep_Direct_Draw();
-			if (WindowedMode) {
-				Rect rect(0, 0, 640, 480);
-				VisibleRect = rect;
-				VideoModeWidth = VisibleRect.Width;
-				VideoModeHeight = VisibleRect.Height;
-				VideoModeBitsPerPixel = HicolorFlag ? 16 : 8;
-			} else {
-				video_success = Set_Video_Mode(MainWindow, 640, 480, HicolorFlag ? 16 : 8);
-				Rect rect(0, 0, 640, 480);
-				VisibleRect = rect;
-				if (!video_success) {
-					Destroy_Direct_Draw();
-					Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x86f), START_TEXT("TXT_SHORT_TITLE", 0x870), MB_ICONWARNING);
-					exit(EXIT_FAILURE);
-				}
-			}
-		} else {
-			Create_Main_Window(instance, command_show, Options.ShellWidth, Options.ShellHeight);
-			Prep_Direct_Draw();
-			if (WindowedMode) {
-				Rect rect(0, 0, Options.ShellWidth, Options.ShellHeight);
-				VisibleRect = rect;
-				VideoModeWidth = Options.ShellWidth;
-				VideoModeHeight = Options.ShellHeight;
-				VideoModeBitsPerPixel = HicolorFlag ? 16 : 8;
-			} else {
-				video_success = Set_Video_Mode(MainWindow, Options.ShellWidth, Options.ShellHeight, HicolorFlag ? 16 : 8);
-				Rect rect(0, 0, Options.ShellWidth, Options.ShellHeight);
-				VisibleRect = rect;
-				if (!video_success) {
-					if (Options.ScreenWidth != 640 || Options.ScreenHeight != 480) {
-						Options.ScreenWidth = 640;
-						Options.ScreenHeight = 480;
-						video_success = Set_Video_Mode(MainWindow, Options.ScreenWidth, Options.ScreenHeight, HicolorFlag ? 16 : 8);
-						Rect rect(0, 0, Options.ScreenWidth, Options.ScreenHeight);
-						VisibleRect = rect;
-					}
-					if (!video_success) {
-						Destroy_Direct_Draw();
-						Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7), START_TEXT("TXT_SHORT_TITLE", 0x8a8), MB_ICONWARNING);
-						exit(EXIT_FAILURE);
-					}
-				}
-			}
-		}
+		VisibleRect = Rect(0, 0, width, height);
 		if (AudioRecordingMode && Audio_File_Init(1000, 102400)) {
 			if (AudioRecordingMode == AUDIO_RECORDING_RECORD) {
 				Audio_File_Record("session.ipb");
@@ -849,10 +742,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 				Audio_File_Open_Stream("session.ipb");
 			}
 		}
+		DebugString("Create primary surface\n");
 		VisibleSurface = DSurface::Create_Primary();
-		int bpp = VisibleSurface->Bytes_Per_Pixel();
-		HicolorFlag = bpp == 2;
-		if (!HicolorFlag) {
+		if (!VisibleSurface) {
 			Wide_Message_Box(MainWindow, START_TEXT("TXT_INVALIDMODE", 0x8c5), START_TEXT("TXT_SHORT_TITLE", 0x8c5), MB_ICONEXCLAMATION);
 			Emergency_Exit();
 		}
@@ -862,10 +754,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 				break;
 			}
 		}
+#if RA2_REQUIRE_LAUNCHER
 		if (!CopyProtection::NotifyLauncher()) {
 			DebugString("Failed to notify launcher\n");
 			exit(EXIT_FAILURE);
 		}
+#endif
 		for (;;) {
 			Windows_Message_Handler();
 			if (GameInFocus) {
@@ -876,26 +770,16 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		if (!WindowedMode) {
 			VisibleSurface->Fill(0);
 		}
+		DebugString("Allocate surfaces\n");
 		Mono_Window_Init(ProgramInstance, MainWindow, WindowedMode);
 		Planning_Reset();
 		FUN_0052CB80();
-		if (DirectDrawWrap::UseDirect3D) {
-			if ((result = Get_Direct3D_Interfaces()) != DD_OK) {
-				Release_Direct3D();
-				DirectDrawWrap::UseDirect3D = false;
-				Game::bDirect3DIsUseable = false;
-			}
-		} else {
-			Game::bDirect3DIsUseable = false;
-		}
-		Allocate_Surfaces(VisibleRect,
+		if (!Allocate_Surfaces(VisibleRect,
 			Rect(0, 0, VisibleRect.Width - SidebarWidth, VisibleRect.Height),
 			Rect(0, 0, VisibleRect.Width - SidebarWidth, VisibleRect.Height),
-			Rect(0, 0, SidebarWidth, VisibleRect.Height), false);
-		if (DirectDrawWrap::UseDirect3D && (result = Init_Direct3D()) != DD_OK) {
-			Release_Direct3D();
-			DirectDrawWrap::UseDirect3D = false;
-			Game::bDirect3DIsUseable = false;
+			Rect(0, 0, SidebarWidth, VisibleRect.Height), false)) {
+			Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7), START_TEXT("TXT_SHORT_TITLE", 0x8a8), MB_ICONWARNING);
+			exit(EXIT_FAILURE);
 		}
 		LogicalSurface = HiddenSurface;
 		Update_Visible_Surface(true, HiddenSurface);
@@ -905,7 +789,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		WWMouseClass *mouse = new WWMouseClass(static_cast<DSurface *>(VisibleSurface), MainWindow);
 		MouseCursor = mouse;
 		mouse->Hide_Mouse();
+#if RA2_REQUIRE_CD
 		CDFileClass::Set_CD_Drive(CDList.Get_First_CD_Drive());
+#endif
 		Get_Performance_Profile();
 		Special.IsFromInstall = ConfigINI.Get_Bool("Intro", "Play", true);
 		WOLOptionsClass wolopt;
@@ -915,18 +801,15 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		if (Special.IsFromInstall == true) {
 			ConfigINI.Put_Bool("Intro", "Play", false);
 			cfile->Close();
-			cfile->Open();
-			ConfigINI.Save(*cfile, false);
+			if (cfile->Open(FileClass::WRITE)) ConfigINI.Save(*cfile, false);
 		}
 		cfile->Close();
 		delete cfile;
+		DebugString("Start main game\n");
 		if (NoExceptionHandler) {
 			Main_Game(argc, argv);
 		} else {
-			__try {
-				DebugString("Main_Game\n");
-				Main_Game(argc, argv);
-			} __except(Exception_Handler(GetExceptionCode(), GetExceptionInformation())) {}
+			Run_Game_With_Handler(argc, argv);
 			SetUnhandledExceptionFilter((LPTOP_LEVEL_EXCEPTION_FILTER)&Top_Level_Exception_Filter);
 		}
 		Hide_Mouse();
@@ -1020,7 +903,7 @@ void __cdecl Prog_End(void)
 	GameActive = false;
 
 	if (FileSystem::GRFXTXT_SHP != NULL) {
-		delete FileSystem::GRFXTXT_SHP;
+		delete[] reinterpret_cast<char *>(FileSystem::GRFXTXT_SHP);
 		FileSystem::GRFXTXT_SHP = NULL;
 	}
 	if (FileSystem::GRFXTXT_Convert != NULL) {
@@ -1028,7 +911,7 @@ void __cdecl Prog_End(void)
 		FileSystem::GRFXTXT_Convert = NULL;
 	}
 	if (FileSystem::GRFXTXT_PAL != NULL) {
-		delete FileSystem::GRFXTXT_PAL;
+		delete[] reinterpret_cast<char *>(FileSystem::GRFXTXT_PAL);
 		FileSystem::GRFXTXT_PAL = NULL;
 	}
 
@@ -1075,7 +958,7 @@ void __cdecl Prog_End(void)
 
 	Map.Free_Cells();
 	Map.Clear_Radar();
-	DirectDrawWrap::Reset_Surfaces();
+	Reset_Surfaces();
 
 	if (DepthBuffer != NULL) {
 		delete DepthBuffer;
@@ -1135,7 +1018,7 @@ void __cdecl Prog_End(void)
 		CloakingSurface = NULL;
 	}
 	if (BuildingTypeClass::BuildingZShape != NULL) {
-		delete (unsigned char *)BuildingTypeClass::BuildingZShape;
+		delete[] static_cast<const char *>(BuildingTypeClass::BuildingZShape);
 		BuildingTypeClass::BuildingZShape = NULL;
 	}
 
@@ -1383,7 +1266,9 @@ void __cdecl Prog_End(void)
 	Theme.Free_Themes();
 	Audio_Shutdown();
 	StringTable::Unload();
+#if RA2_REQUIRE_LAUNCHER
 	CopyProtection::ShutDown();
+#endif
 	Kill_Mouse_Thread();
 }
 
@@ -1426,11 +1311,10 @@ void Emergency_Exit(void)
 	MouseCursor = NULL;
 
 	if (HasAllocatedMouseCursorShapes) {
-		if (StartupMouseShapes) {
-			delete [] reinterpret_cast<SHPReference const *>(StartupMouseShapes);
-		}
+		delete[] reinterpret_cast<char const *>(StartupMouseShapes);
 		HasAllocatedMouseCursorShapes = false;
 	}
+	StartupMouseShapes = nullptr;
 
 	PostQuitMessage(EXIT_SUCCESS);
 

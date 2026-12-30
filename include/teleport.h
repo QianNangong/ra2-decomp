@@ -11,6 +11,7 @@
 
 class TeleportLocomotionClass : public LocomotionClass, public IPiggyback
 {
+	friend struct SaveFields;
 		typedef LocomotionClass BASECLASS;
 
 	public:

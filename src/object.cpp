@@ -16,6 +16,9 @@
 #include "animtype.h"
 #include "assert.h"
 #include "bomb.h"
+#include "bullet.h"
+#include "house.h"
+#include "scheme.h"
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
@@ -768,27 +771,26 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	ResultType result = RESULT_NONE;
 	int oldstrength = Strength;
 
-	if (oldstrength > 0 && damage != 0 && (forced || !Class_Of()->IsImmune)) {
+	// Destruction can queue the object for removal while other hits from
+	// the same explosion or trigger are still pending.
+	if (!IsActive || oldstrength <= 0) return RESULT_ALREADY_DESTROYED;
+	if (damage != 0 && (forced || !Class_Of()->IsImmune)) {
 		int maxstrength = Class_Of()->MaxStrength;
 
 		if (!forced) {
 			damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
 		}
-		if (this && RTTI == RTTI_BUILDING && !((RTTI == RTTI_BUILDING) ? (BuildingClass *)this : (BuildingClass *)NULL)->Class->CanC4) {
-			int clamped = damage;
-			if (clamped < 1) {
-				clamped = 1;
-			}
-			damage = clamped;
+		// A hit reduced to zero still scratches a C4-proof structure. Negative
+		// damage is healing and must retain its sign.
+		if (damage == 0 && RTTI == RTTI_BUILDING && !static_cast<BuildingClass *>(this)->Class->CanC4) {
+			damage = 1;
 		}
 		if (damage == 0) return(RESULT_NONE);
 
 		if (damage < 0) {
 			int oldstrength = Strength;
-			Strength -= damage;
-			if (Strength > maxstrength) {
-				Strength = maxstrength;
-			}
+			const auto healed = static_cast<long long>(Strength) - damage;
+			Strength = healed > maxstrength ? maxstrength : int(healed);
 			if (oldstrength != Strength) {
 				Clicked_As_Target(7);
 			}
@@ -967,8 +969,11 @@ bool ObjectClass::Paradrop(Coord const & coord)
 	AnimClass * anim;
 
 	if (Map.In_Local_Radar(coord)) {
+		const bool falling = IsFalling;
+		const bool bridge = IsOnBridge;
 		IsFalling = true;
 		cellptr = &Map[coord];
+		IsOnBridge = cellptr && cellptr->IsUnderBridge;
 		if (cellptr != NULL) {
 			bool ok = true;
 			if (cellptr->IsUnderBridge) {
@@ -987,24 +992,33 @@ bool ObjectClass::Paradrop(Coord const & coord)
 					Set_Coord(coord);
 
 					if (Fetch_RTTI() == RTTI_BULLET) {
-						anim = new AnimClass(Rule->BombParachute, coord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
+						anim = Rule->BombParachute ? new AnimClass(Rule->BombParachute, coord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false) : NULL;
 					} else {
 						Coord drop = coord;
 						drop.Z += 75;
-						anim = new AnimClass(Rule->Parachute, drop, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
-						Parachute = anim;
+						anim = Rule->Parachute ? new AnimClass(Rule->Parachute, drop, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false) : NULL;
 					}
-					if (anim != NULL) {
+					if (anim) {
+						Parachute = anim;
 						anim->Attach_To(this);
-						if (Fetch_RTTI() != RTTI_BULLET) {
-							anim->AlternativeDrawer = GetRemapColour();
-							anim->TintColor = Get_Cell_Ptr()->Brightness;
+						const bool bomb = Fetch_RTTI() == RTTI_BULLET;
+						HouseClass *owner = bomb ? static_cast<BulletClass *>(this)->Firer_House() : Owner_HouseClass();
+						if (!anim->Owner) anim->Set_Owner_House(owner);
+						if (anim->Type && anim->Type->ShouldUseCellDrawer) {
+							if (!bomb) {
+								anim->AlternativeDrawer = GetRemapColour();
+							} else if (owner && owner->Scheme >= 0 && owner->Scheme < ColorSchemes.Count() && ColorSchemes[owner->Scheme]) {
+								anim->AlternativeDrawer = ColorSchemes[owner->Scheme]->Converter;
+							}
+							anim->TintColor = cellptr->Brightness;
 						}
 					}
 					return(true);
 				}
 			}
 		}
+		IsFalling = falling;
+		IsOnBridge = bridge;
 	}
 	return(false);
 }
@@ -1262,6 +1276,17 @@ int ObjectClass::Planar_Distance(AbstractClass const * target) const
 	return(dist);
 }
 
+// Relative distances are sorted as signed integers. Clamp instead of letting
+// a target on the other side of a large map wrap to a negative distance.
+static int Distance_Squared_XY(Coord const &a, Coord const &b)
+{
+	const long long dx = static_cast<long long>(a.X) - b.X;
+	const long long dy = static_cast<long long>(a.Y) - b.Y;
+	if (dx < -46340 || dx > 46340 || dy < -46340 || dy > 46340) return INT_MAX;
+	const long long squared = dx * dx + dy * dy;
+	return squared > INT_MAX ? INT_MAX : int(squared);
+}
+
 // FUNCTION: GAMEMD 0x005F6500
 int ObjectClass::Relative_Distance(AbstractClass const * target) const
 {
@@ -1269,18 +1294,13 @@ int ObjectClass::Relative_Distance(AbstractClass const * target) const
 		return(0);
 	}
 
-	Coord center = Center_Coord();
-	Coord target_center = target->Center_Coord();
-	Point2D pt(center.X - target_center.X, center.Y - target_center.Y);
-	return((pt.X * pt.X) + (pt.Y * pt.Y));
+	return Distance_Squared_XY(Center_Coord(), target->Center_Coord());
 }
 
 // FUNCTION: GAMEMD 0x005F6560
 int ObjectClass::Relative_Distance(Coord const & coord) const
 {
-	Coord center = Center_Coord();
-	Point2D pt(center.X - coord.X, center.Y - coord.Y);
-	return((pt.X * pt.X) + (pt.Y * pt.Y));
+	return Distance_Squared_XY(Center_Coord(), coord);
 }
 
 // FUNCTION: GAMEMD 0x005F65A0
@@ -1301,8 +1321,10 @@ void ObjectClass::Delete_Me(void)
 	if (AttachedBomb != NULL) {
 		AttachedBomb->Disarm();
 	}
-	if (this != NULL && (AbstractFlags & ABSTRACT_TECHNO)) {
-		((TechnoClass *)this)->Kill_Cargo(NULL);
+	if (AbstractFlags & ABSTRACT_TECHNO) {
+		auto *techno = static_cast<TechnoClass *>(this);
+		techno->Kill_Cargo(nullptr);
+		Map.OnTechnoDestroyed(techno);
 	}
 	Detach_This_From_All(this, true);
 	Limbo();
@@ -1393,8 +1415,7 @@ void ObjectClass::Set_Coord(Coord const & coord)
 // FUNCTION: GAMEMD 0x005F6960
 CellClass * ObjectClass::Get_Cell_Ptr(void) const
 {
-	Map[Get_Coord()];
-	return(&Map[Get_Coord()]);
+	return &Map[Get_Coord()];
 }
 
 // FUNCTION: GAMEMD 0x005F69C0

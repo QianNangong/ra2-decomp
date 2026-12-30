@@ -15,6 +15,7 @@
 
 class ShipLocomotionClass : public LocomotionClass, public IPiggyback
 {
+	friend struct SaveFields;
 		typedef LocomotionClass BASECLASS;
 
 	public:

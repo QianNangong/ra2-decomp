@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "d2d_display.h"
 #include "windlg.h"
 
 #include "mainopt.h"
@@ -36,6 +37,7 @@
 #include "surface.h"
 #include "winfix.h"
 #include "wspipx.h"
+#include "lanconfig.h"
 #include "wwmous.h"
 
 #include "color.hh"
@@ -277,17 +279,46 @@ char const * Main_Options_Scroll_Speed_Labels[OptionsClass::MAX_SCROLL_SETTING] 
 
 extern int AudioDeviceAvailable(void);
 
+// Both options pages use the same 32-bit modes, including widescreen
+// resolutions. The list item's data always indexes the original pair.
+static int Populate_Display_Modes(HWND list, int *&modes, bool combo, int width, int height)
+{
+	delete [] modes;
+	modes = EnumDisplayModes(640, 480, 4096, 4096, 32);
+	if (Display::ValidMode(width, height)) {
+		int i = 0;
+		while (modes && modes[i] && (modes[i] != width || modes[i + 1] != height)) i += 2;
+		if (!modes || !modes[i]) {
+			auto *expanded = new int[i + 3];
+			if (i) memcpy(expanded, modes, sizeof(int) * i);
+			delete[] modes;
+			modes = expanded;
+			modes[i] = width;
+			modes[i + 1] = height;
+			modes[i + 2] = 0;
+		}
+	}
+	int initial = -1;
+	for (int i = 0; modes && modes[2 * i]; ++i) {
+		const int w = modes[2 * i];
+		const int h = modes[2 * i + 1];
+		char label[64];
+		sprintf_s(label, "%d x %d x 32", w, h);
+		int item = int(SendMessage(list, combo ? OD_COMBOADDSTRING : OD_ADDSTRING, 0, (LPARAM)label));
+		if (item < 0) continue;
+		if (combo) {
+			ComboBox_SetItemData(list, item, i);
+		} else {
+			ListBox_SetItemData(list, item, i);
+		}
+		if (w == width && h == height) initial = item;
+	}
+	return initial;
+}
+
 // FUNCTION: GAMEMD 0x0055FDB0
 BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	enum {
-		MIN_WIDTH = 640,
-		MIN_HEIGHT = 480,
-		MAX_WIDTH = 1024,
-		MAX_HEIGHT = 768,
-		MAX_HI_WIDTH = 4096,
-		MAX_HI_HEIGHT = 4096,
-	};
 
 	static int * _video_modes;
 	static int _current_mode = -1;
@@ -318,6 +349,7 @@ BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 							if (list) {
 								int selected = ComboBox_GetCurSel(list);
 								int index = ComboBox_GetItemData(list, selected);
+								if (index < 0 || !_video_modes) break;
 								TempOptions.ScreenWidth = _video_modes[2 * index];
 								TempOptions.ScreenHeight = _video_modes[2 * index + 1];
 								if (TempOptions.ScreenWidth != Options.ScreenWidth || TempOptions.ScreenHeight != Options.ScreenHeight) {
@@ -373,32 +405,7 @@ BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 					Slider_SetPos(handle, Options.DetailLevel != 0);
 				}
 				HWND list = GetDlgItem(window, IDC_OPTMAIN_RESOLUTION);
-				if (Options.AllowHiResModes) {
-					_video_modes = EnumDisplayModes(MIN_WIDTH, MIN_HEIGHT, MAX_HI_WIDTH, MAX_HI_HEIGHT, 16);
-				} else {
-					_video_modes = EnumDisplayModes(MIN_WIDTH, MIN_HEIGHT, MAX_WIDTH, MAX_HEIGHT, 16);
-				}
-				int * modes = _video_modes;
-				int initial_mode = -1;
-				int mode_index = 0;
-				int item_index = 0;
-				if (modes != NULL) {
-					while (*modes != 0) {
-						int width = *modes++;
-						int height = *modes++;
-						if (Options.AllowHiResModes || width == 640 || width == 800 || width == 1024) {
-							if (width == TempOptions.ScreenWidth && height == TempOptions.ScreenHeight) initial_mode = mode_index;
-							char buffer[64];
-							sprintf(buffer, "%d x %d x 16", width, height);
-							int index = SendMessage(list, OD_COMBOADDSTRING, 0, (LPARAM)buffer);
-							ComboBox_SetItemData(list, index, item_index);
-							mode_index++;
-							item_index++;
-						} else {
-							item_index++;
-						}
-					}
-				}
+				int initial_mode = Populate_Display_Modes(list, _video_modes, true, TempOptions.ScreenWidth, TempOptions.ScreenHeight);
 				ComboBox_SetCurSel(list, initial_mode);
 				_current_mode = initial_mode;
 				handle = GetDlgItem(window, IDC_DIFFICULTY_SLIDER);
@@ -455,7 +462,6 @@ BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 #include "rawfile.h"
 #include "firewall.h"
 
-extern WinsockInterfaceClass * PacketTransport;
 extern CCINIClass ConfigINI;
 
 bool __fastcall Focus_Next_Tab_Item(HWND window, bool previous);
@@ -467,10 +473,9 @@ BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 
 	HWND handle;
 	int i;
-	bool inited;
 	int *result;
 	char socket_string[16];
-	char addr_string[32];
+	char addr_string[32]{};
 
 	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
@@ -482,30 +487,9 @@ BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 				char addr_str[64];
 				HWND combobox = GetDlgItem(window, IDC_IPX_NETCARD);
 
-				inited = false;
-				if (PacketTransport == NULL) {
-					PacketTransport = new IPXInterfaceClass;
-					PacketTransport->Init();
-					inited = true;
-				}
-
-				if (PacketTransport != NULL) {
-					DebugString("Creating IPX Interface\n");
-					IPXInterfaceClass *ipxi = (IPXInterfaceClass *)PacketTransport;
-					for (i = 0; i < 20; i++) {
-						if (ipxi->Get_Network_Card_Address_As_String(i, addr_str, sizeof(addr_str))) {
-							DebugString("Got address for network card %d\n", i);
-							DebugString("Address is %s\n", addr_str);
-							if (SendMessage(combobox, OD_COMBOFINDSTRING, 0, (LPARAM)addr_str) == -1) {
-								SendMessage(combobox, OD_COMBOADDSTRING, 0, (LPARAM)addr_str);
-							}
-						}
-					}
-				}
-
-				if (inited) {
-					delete PacketTransport;
-					PacketTransport = NULL;
+				for (i = 0; i < 20; i++) {
+					if (!IPXInterfaceClass::Get_Network_Card_Address_As_String(i, addr_str, sizeof(addr_str))) break;
+					SendMessage(combobox, OD_COMBOADDSTRING, 0, (LPARAM)addr_str);
 				}
 
 				if (SendMessage(combobox, CB_GETCOUNT, 0, 0) == 0) {
@@ -529,7 +513,7 @@ BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 				if (strlen(Options.DestNet)) {
 					SendMessage(handle, OD_SETTEXT, 0, (LPARAM)Options.DestNet);
 				}
-				SendMessage(handle, EM_LIMITTEXT, 11, 0);
+				SendMessage(handle, EM_LIMITTEXT, 15, 0);
 				if (Session.SendDelay) {
 					SendDlgItemMessage(window, IDC_IPX_FIREWALL, BM_SETCHECK, BST_CHECKED, 0);
 				} else {
@@ -552,46 +536,22 @@ BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 					case IDOK: {
 						handle = GetDlgItem(window, IDC_IPX_SOCKET);
 						SendMessage(handle, OD_GETTEXT, sizeof(socket_string), (LPARAM)socket_string);
-						unsigned short socket;
-						if (strlen(socket_string)) {
-							socket = atoi(socket_string);
-							if (strlen(socket_string) > 5 || socket > 16383) {
-								WWMessageBox().Process(StringTable::LoadString("TXT_INVALID_SOCKET", NULL, "D:\\ra2mdpost\\MainOpt.cpp", 0x3D7), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\MainOpt.cpp", 0x3D7), NULL, NULL);
-								return(0);
-							}
-						} else {
-							socket = -1;
+						int socket = 0xffff;
+						if (*socket_string && !lan::Parse_Socket(socket_string, socket)) {
+							WWMessageBox().Process(StringTable::LoadString("TXT_INVALID_SOCKET", NULL, "D:\\ra2mdpost\\MainOpt.cpp", 0x3D7), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\MainOpt.cpp", 0x3D7), NULL, NULL);
+							return(0);
 						}
 						handle = GetDlgItem(window, IDC_IPX_DESTNET);
 						SendMessage(handle, OD_GETTEXT, sizeof(addr_string), (LPARAM)addr_string);
-						char dest_net[32];
-						strncpy(dest_net, addr_string, sizeof(addr_string));
-
-						if (strlen(addr_string)) {
-							int i = 0;
-							char *octet = strtok(addr_string, ".");
-							int net[4];
-							net[0] = -1;
-							net[1] = -1;
-							net[2] = -1;
-							net[3] = -1;
-							if (octet != NULL) {
-								while (octet) {
-									sscanf(octet, "%x", &net[i]);
-									i++;
-									octet = strtok(NULL, ".");
-								}
-							}
-							if ((unsigned char)net[0] != net[0] || (unsigned char)net[1] != net[1] || (unsigned char)net[2] != net[2] || (unsigned char)net[3] != net[3]) {
-								WWMessageBox().Process(StringTable::LoadString("TXT_DESTNET_ADDR_ERROR", NULL, "D:\\ra2mdpost\\MainOpt.cpp", 0x3F9), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\MainOpt.cpp", 0x3F9), NULL, NULL);
-								return(0);
-							}
-						}
-
 						handle = GetDlgItem(window, IDC_IPX_NETCARD);
-						Options.NetCard = SendMessage(handle, CB_GETCURSEL, 0, 0);
-						Options.Socket = socket;
-						strcpy(Options.DestNet, dest_net);
+						const int card = SendMessage(handle, CB_GETCURSEL, 0, 0);
+						if (!IPXInterfaceClass::Validate_Destination(card, addr_string)) {
+							WWMessageBox().Process(StringTable::LoadString("TXT_DESTNET_ADDR_ERROR", NULL, "D:\\ra2mdpost\\MainOpt.cpp", 0x3F9), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\MainOpt.cpp", 0x3F9), NULL, NULL);
+							return(0);
+						}
+						Options.NetCard = card;
+						Options.Socket = (unsigned short)socket;
+						strcpy_s(Options.DestNet, addr_string);
 
 						handle = GetDlgItem(window, IDC_IPX_PORT);
 						char port_string[32];
@@ -665,130 +625,34 @@ bool Change_Display_Mode(int width, int height)
 
 	Point2D oldsize(VideoModeWidth, VideoModeHeight);
 
-	int redleft = DSurface::Get_Red_Left();
-	int redright = DSurface::Get_Red_Right();
-	int greenleft = DSurface::Get_Green_Left();
-	int greenright = DSurface::Get_Green_Right();
-	int blueleft = DSurface::Get_Blue_Left();
-	int blueright = DSurface::Get_Blue_Right();
-
+	if (!Display::ValidMode(width, height)) return false;
 	Hide_Mouse();
-
 	Wait_Blit();
 
-	if (WindowedMode == true) {
-		VisibleRect = Rect(0, 0, width, height);
-		VideoModeWidth = width;
-		VideoModeHeight = height;
-		DebugString("VisibleRect: %dx%d\n", width, height);
-	} else {
-		if (MouseCursor != NULL) {
-			DebugString("Removing mouse handler\n");
-			delete MouseCursor;
-			MouseCursor = NULL;
-		}
-
-		if (VisibleSurface != NULL) {
-			DebugString("Deleting primary surface\n");
-			delete VisibleSurface;
-			VisibleSurface = NULL;
-		}
-
-		if (!Set_Video_Mode(MainWindow, width, height, 16)) {
-			DebugString("Set_Video_Mode failed.\n");
-
-			DebugString("Restoring primary surface\n");
-			VisibleSurface = DSurface::Create_Primary();
-
-			DebugString("Restoring mouse handler\n");
-			MouseCursor = new WWMouseClass((DSurface *)VisibleSurface, MainWindow);
-
-			void const * mouseshp = FileSystem::LoadFile("MOUSE.SHA", false);
-			if (mouseshp != NULL) {
-				Point2D hotspot = Point2D(0, 0);
-				Set_Mouse_Cursor(hotspot, (ShapeSet const *)mouseshp, 0);
-			}
-
-			Map.Set_Default_Mouse(MOUSE_NORMAL);
-			Map.Override_Mouse_Shape(MOUSE_NORMAL);
-
-			Show_Mouse();
-
-			return(false);
-		}
-
-		DebugString("Mode apparently set OK\n");
-		VisibleRect = Rect(0, 0, width, height);
-		DebugString("VisibleRect: %dx%d\n", width, height);
-	}
-
-	if (AlternateSurface != NULL) {
-		DebugString("Deleting AlternateSurface\n");
-		delete AlternateSurface;
-		AlternateSurface = NULL;
-	}
-
-	if (HiddenSurface != NULL) {
-		DebugString("Deleting HiddenSurface\n");
-		delete HiddenSurface;
-		HiddenSurface = NULL;
-	}
-
-	if (TileSurface != NULL) {
-		DebugString("Deleting TileSurface\n");
-		delete TileSurface;
-		TileSurface = NULL;
-	}
-
-	if (SidebarSurface != NULL) {
-		DebugString("Deleting SidebarSurface\n");
-		delete SidebarSurface;
-		SidebarSurface = NULL;
-	}
-
-	if (CompositeSurface != NULL) {
-		DebugString("Deleting CompositeSurface\n");
-		delete CompositeSurface;
-		CompositeSurface = NULL;
-	}
-
-	if (WindowedMode == false) {
-		DebugString("Setting new window size to %dx%d\n", width, height);
-		SetWindowPos(MainWindow, HWND_TOP, 0, 0, width, height, SWP_NOMOVE);
-		DebugString("Creating primary surface\n");
-		VisibleSurface = DSurface::Create_Primary();
-	} else {
-		DebugString("Setting new window size to %dx%d\n", width, height);
-		RECT windowrect;
-		SetRect(&windowrect, 0, 0, width, height);
-		AdjustWindowRectEx(&windowrect, GetWindowLong(MainWindow, GWL_STYLE), GetMenu(MainWindow) != 0, GetWindowLong(MainWindow, GWL_EXSTYLE));
-		MoveWindow(MainWindow, 0, 0, windowrect.right - windowrect.left, windowrect.bottom - windowrect.top, TRUE);
-	}
-
-	Rect temp = Get_Title_Screen_Area();
-
-	Allocate_Surfaces(VisibleRect, Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, SidebarWidth, VisibleRect.Height), false);
-	LogicalSurface = HiddenSurface;
-
-	DebugString("Recalc color remap tables\n");
-	ConvertClass::Reinitialize_Hicolor_Tables(redleft, redright, greenleft, greenright, blueleft, blueright);
-
-	if (MouseCursor == NULL) {
-		MouseCursor = new WWMouseClass((DSurface *)VisibleSurface, MainWindow);
-
-		void const * mouseshp = FileSystem::LoadFile("MOUSE.SHA", false);
-		if (mouseshp != NULL) {
-			Point2D hotspot = Point2D(0, 0);
-			Set_Mouse_Cursor(hotspot, (ShapeSet const *)mouseshp, 0);
-		}
-
-		Map.Set_Default_Mouse(MOUSE_NORMAL);
-		Map.Override_Mouse_Shape(MOUSE_NORMAL);
-
+	// Keep the old display and cursor alive until every replacement is ready.
+	if (!Set_Video_Mode(MainWindow, width, height, 32)) {
 		Show_Mouse();
-	} else {
-		((WWMouseClass *)MouseCursor)->Calc_Confining_Rect();
+		return false;
 	}
+	DSurface *screen = DSurface::Create_Primary();
+	const Rect previous = VisibleRect;
+	VisibleRect = Rect(0, 0, width, height);
+	Rect temp = Get_Title_Screen_Area();
+	const Rect battlefield(0, 0, temp.Width, height);
+	if (!screen || !Allocate_Surfaces(VisibleRect, battlefield, battlefield, Rect(0, 0, SidebarWidth, height), false)) {
+		delete screen;
+		VisibleRect = previous;
+		Set_Video_Mode(MainWindow, oldsize.X, oldsize.Y, 32);
+		Show_Mouse();
+		return false;
+	}
+
+	Surface *old_screen = VisibleSurface;
+	VisibleSurface = screen;
+	LogicalSurface = HiddenSurface;
+	if (MouseCursor) static_cast<WWMouseClass *>(MouseCursor)->Set_Surface(screen);
+	delete old_screen;
+	if (WindowedMode) Display::SizeWindow(MainWindow, width, height);
 
 	Map.Set_View_Dimensions(temp);
 	Relayout_Interface_Art(VideoModeWidth, VideoModeHeight);
@@ -819,12 +683,14 @@ bool Test_Display_Mode_Dialog(int width, int height)
 {
 	int rc = -1;
 
+	const Point2D previous(VideoModeWidth, VideoModeHeight);
 	DebugString("Testing display mode @ %dx%d\n", width, height);
 	Hide_Mouse();
 	HiddenSurface->Fill(TBLACK);
 	Update_Visible_Surface();
 
 	if (!Change_Display_Mode(width, height)) {
+		Show_Mouse();
 		return(false);
 	}
 
@@ -851,12 +717,12 @@ bool Test_Display_Mode_Dialog(int width, int height)
 		}
 
 		OwnerDraw::End_Dialog(dialog);
-		if (rc != IDOK) {
-			DebugString("Resetting display mode @ %dx%d\n", Options.ScreenWidth, Options.ScreenHeight);
-			Change_Display_Mode(Options.ScreenWidth, Options.ScreenHeight);
-			LogicalSurface = HiddenSurface;
-			return(false);
-		}
+	}
+	if (rc != IDOK) {
+		DebugString("Resetting display mode @ %dx%d\n", previous.X, previous.Y);
+		Change_Display_Mode(previous.X, previous.Y);
+		LogicalSurface = HiddenSurface;
+		return false;
 	}
 
 	DebugString("Keeping display mode @ %dx%d\n", width, height);
@@ -899,14 +765,6 @@ BOOL CALLBACK Confirm_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 // FUNCTION: GAMEMD 0x00561400
 BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	enum {
-		MIN_WIDTH = 640,
-		MIN_HEIGHT = 480,
-		MAX_WIDTH = 1024,
-		MAX_HEIGHT = 768,
-		MAX_HI_WIDTH = 4096,
-		MAX_HI_HEIGHT = 4096,
-	};
 
 	static int * _modes = NULL;
 	static int _current_mode = -1;
@@ -935,6 +793,7 @@ BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 						HWND list = GetDlgItem(window, IDC_DISPLAY_RESLIST);
 						if (list) {
 							int index = ListBox_GetItemData(list, _current_mode);
+							if (index < 0 || !_modes) break;
 							int * modes = &_modes[2 * index];
 							TempOptions.ScreenWidth = modes[0];
 							TempOptions.ScreenHeight = modes[1];
@@ -960,34 +819,7 @@ BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 
 		case OD_SUBCLASSED: {
 			HWND list = GetDlgItem(window, IDC_DISPLAY_RESLIST);
-			if (Options.AllowHiResModes) {
-				_modes = EnumDisplayModes(MIN_WIDTH, MIN_HEIGHT, MAX_HI_WIDTH, MAX_HI_HEIGHT, 16);
-			} else {
-				_modes = EnumDisplayModes(MIN_WIDTH, MIN_HEIGHT, MAX_WIDTH, MAX_HEIGHT, 16);
-			}
-			int * modes = _modes;
-			int item_index = 0;
-			int initial_mode = -1;
-			int mode_index = 0;
-			if (modes != NULL) {
-				while (*modes != 0) {
-					int width = *modes++;
-					int height = *modes++;
-					if (Options.AllowHiResModes || width == MIN_WIDTH || width == 800 || width == MAX_WIDTH) {
-						if (width == TempOptions.ScreenWidth && height == TempOptions.ScreenHeight) {
-							initial_mode = mode_index;
-						}
-						char buffer[64];
-						sprintf(buffer, "%d x %d x 16", width, height);
-						int index = (int)SendMessage(list, OD_ADDSTRING, 0, (LPARAM)buffer);
-						ListBox_SetItemData(list, index, item_index);
-						mode_index++;
-						item_index++;
-					} else {
-						item_index++;
-					}
-				}
-			}
+			int initial_mode = Populate_Display_Modes(list, _modes, false, TempOptions.ScreenWidth, TempOptions.ScreenHeight);
 			ListBox_SetCurSel(list, initial_mode);
 			_initialized = true;
 			_current_mode = initial_mode;

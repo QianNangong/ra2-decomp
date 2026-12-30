@@ -35,6 +35,9 @@
 #include "notify.h"
 #include "partsys.h"
 #include "radsite.h"
+#include "laser.h"
+#include "ebolt.h"
+#include "radbeam.h"
 #include "rules.h"
 #include "scheme.h"
 #include "stimer.h"
@@ -95,6 +98,7 @@ extern ULONG COMRefCount;
 #include "temporal.h"
 #include "unittype.h"
 #include "vanim.h"
+#include "debris.h"
 #include "vector3.h"
 #include "voc.h"
 #include "absflags.hh"
@@ -108,6 +112,7 @@ BulletClass::BulletClass(void) :
 	BASECLASS(),
 	Class(NULL),
 	Payback(NULL),
+	FirerHouse(nullptr),
 	IsInaccurate(false),
 	Fuse(),
 	field_A4(true),
@@ -143,6 +148,7 @@ void BulletClass::Set_Bullet_Data(BulletTypeClass const *type, AbstractClass *ta
 {
 	Class = (BulletTypeClass *)type;
 	Payback = payback;
+	FirerHouse = payback ? payback->House : nullptr;
 	TarCom = target;
 	MaxSpeed = max_speed;
 	Warhead = (WarheadTypeClass *)warhead;
@@ -176,6 +182,7 @@ BulletClass::~BulletClass(void)
 
 	Class = NULL;
 	Payback = NULL;
+	FirerHouse = nullptr;
 	NextAnim = NULL;
 	Bullets.Delete(this);
 }
@@ -350,18 +357,9 @@ void BulletClass::AI(void)
 		}
 	}
 	coord = PositionCoord;
-	if (Class->Trailer != NULL) {
-		if (Class->ScaledSpawnDelay) {
-			int trailer_phase = Frame % Class->ScaledSpawnDelay;
-			if (trailer_phase == 0) {
-				new AnimClass(Class->Trailer, coord, 1, 1);
-			}
-		} else {
-			int trailer_phase = Frame % Class->SpawnDelay;
-			if (trailer_phase == 0) {
-				new AnimClass(Class->Trailer, coord, 1, 1);
-			}
-		}
+	const int delay = Class->ScaledSpawnDelay > 0 ? Class->ScaledSpawnDelay : Class->SpawnDelay;
+	if (Class->Trailer && delay > 0 && Frame % delay == 0) {
+		AnimClass::Create_Trailer(Class->Trailer, coord, Firer_House());
 	}
 
 	ImpactType impact = IMPACT_NONE;
@@ -585,7 +583,7 @@ void BulletClass::AI(void)
 				}
 			} else {
 				if (TarCom != NULL) {
-					if ((fuse == FUSE_EXPLODE_CLOSE || collided) && !Class->IsAirburst && !Class->IsInaccurate) {
+					if ((fuse == FUSE_EXPLODE_CLOSE || collided) && (!Class->IsAirburst || Class->IsInvisible) && !Class->IsInaccurate) {
 						Coord midpoint = coord;
 						Coord target_coord = TarCom->As_Coord();
 						midpoint.Z = (midpoint.Z + target_coord.Z) / 2;
@@ -678,11 +676,8 @@ void BulletClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		if (Class->IsAnimPalette) {
 			drawer = AnimDrawer;
 		} else if (Class->FirersPalette) {
-			if (InheritedColor != -1) {
-				drawer = ColorSchemes[InheritedColor]->Converter;
-			} else {
-				drawer = ColorSchemes[PlayerPtr->Scheme]->Converter;
-			}
+			const int index = InheritedColor < 0 && PlayerPtr ? PlayerPtr->Scheme : InheritedColor;
+			if (index >= 0 && index < ColorSchemes.Count() && ColorSchemes[index]) drawer = ColorSchemes[index]->Converter;
 		}
 		Draw_Shape(*LogicalSurface, *drawer, shapeptr, shapenum, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), 0, -30 - TacticalMap->Z_Lepton_To_Pixel(Height));
 	}
@@ -699,11 +694,17 @@ void BulletClass::LoseTarget(void)
 	}
 }
 
+HouseClass * BulletClass::Firer_House() const
+{
+	return Payback && Payback->House ? Payback->House : FirerHouse;
+}
+
 // FUNCTION: GAMEMD 0x004684E0
 void BulletClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
 
+	if (FirerHouse == target) FirerHouse = nullptr;
 	if (Payback == target) {
 		Payback = NULL;
 	}
@@ -722,7 +723,7 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 
 	if (all && target->Fetch_RTTI() == RTTI_BULLET) {
 		BulletClass * bullet = (BulletClass *)target;
-		if (bullet->Class->Scalable) {
+		if (bullet->Class && bullet->Class->Scalable) {
 			for (int i = 0; i < ScalableBullets.Count(); i++) {
 				if (bullet == ScalableBullets[i]) {
 					ScalableBullets.Delete(bullet);
@@ -736,6 +737,7 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x00468670
 bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & velocity)
 {
+	if (!Class || !TarCom) return false;
 	if (BASECLASS::Unlimbo(coord)) {
 		Velocity = velocity;
 		SourceCoords = coord;
@@ -745,7 +747,7 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 		Coord tcoord = TarCom->As_Coord();
 		TargetCoords = tcoord;
 
-		if (Class->FlakScatter && Class->IsInvisible) {
+		if (Class->FlakScatter && Class->IsInvisible && WeaponType && WeaponType->Range > 0) {
 			TPoint3D<float> delta;
 			delta.X = coord.X - tcoord.X;
 			delta.Y = tcoord.Y - coord.Y;
@@ -753,14 +755,13 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 			delta.Z = vertical;
 			float distance = delta.Length();
 			int scatter = Random_Pick(0, Rule->BallisticScatter * 2);
-			scatter *= (int)distance;
-			scatter /= WeaponType->Range;
+			scatter = int((static_cast<long long>(scatter) * int(distance)) / WeaponType->Range);
 			double scatter_angle = Random_Double(0.0, M_PI * 2.0);
 			tcoord = Move_Coord(tcoord, DirType(scatter_angle), scatter);
 		}
 
 		if (Class->IsInvisible) {
-			HouseClass * house = Payback != NULL ? Payback->House : NULL;
+			HouseClass * house = Firer_House();
 			Coord firestorm_coord = Map.Firestorm_On_Path(coord, tcoord, house);
 			if (firestorm_coord != COORD_NONE) {
 				firestorm_coord.Z = Map.Get_Height_GL(firestorm_coord);
@@ -772,11 +773,12 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 				} else {
 					PositionCoord = tcoord;
 				}
-				// The target position replaces the obstacle position.
-				PositionCoord = tcoord;
-				MaxSpeed = 0;
-				Velocity.Set_Speed(0);
 			}
+			// The fuse must follow the obstruction too. Otherwise a later
+			// position correction sends the shot through the wall.
+			tcoord = PositionCoord;
+			MaxSpeed = 0;
+			Velocity.Set_Speed(0);
 		}
 
 		Fuse.Arm_Fuse(PositionCoord, tcoord, As_Aircraft(TarCom) != NULL ? 0 : Class->Arming);
@@ -807,10 +809,7 @@ bool BulletClass::Is_Forced_To_Explode(Coord & coord) const
 		CellClass * source = &Map[SourceCoords];
 		CellClass * target = &Map[TargetCoords];
 		CellClass * current = &Map[LastMapCoords];
-		HouseClass * owner = (HouseClass *)Payback;
-		if (Payback != NULL) {
-			owner = Payback->House;
-		}
+		HouseClass * owner = Firer_House();
 		if (TrajectoryHelper::GetObstacle(source, target, current, coord, Class, owner)) {
 			return(true);
 		}
@@ -854,12 +853,12 @@ void BulletClass::Bullet_Explodes(bool forced)
 
 	if (!Class->IsInaccurate) {
 		if (TarCom != NULL) {
-			if (Coord_Dist(coord, TarCom->Center_Coord()) < 32 && !Class->IsAirburst && !Class->IsInaccurate) {
+			if (Coord_Dist(coord, TarCom->Center_Coord()) < 32 && (!Class->IsAirburst || Class->IsInvisible)) {
 				coord = TarCom->Center_Coord();
 			}
 		}
 
-		if (!Warhead->IsEMEffect && !Class->IsAirburst) {
+		if (Class->IsInvisible || (!Warhead->IsEMEffect && !Class->IsAirburst)) {
 			if (!forced && !Class->IsArcing && !Is_Homing() && Fuse.Fuse_Target() != COORD_NONE) {
 				coord = Fuse.Fuse_Target();
 			}
@@ -891,6 +890,42 @@ void BulletClass::Bullet_Explodes(bool forced)
 		}
 	} else {
 		Detonate(coord);
+	}
+}
+
+// Secondary projectiles originate at the burst, not at the shooter's
+// current turret. Their original shooter may have left the map already.
+static void Draw_Fragment_Effects(const WeaponTypeClass &weapon, const Coord &source,
+	AbstractClass *target, TechnoClass *shooter, HouseClass *house)
+{
+	const Coord end = target->AbstractFlags & ABSTRACT_OBJECT ?
+		static_cast<ObjectClass *>(target)->Target_Coord() : target->As_Coord();
+	if (weapon.IsLaser) {
+		const RGBClass black(0, 0, 0);
+		const bool team = weapon.IsHouseColor && house;
+		auto *laser = new LaserDrawClass(source, end, 0, true, team ? house->LaserColor : weapon.LaserInnerColor,
+			team ? black : weapon.LaserOuterColor, team ? black : weapon.LaserOuterSpread,
+			weapon.LaserDuration, false, true, 1.0f, 0.0f);
+		laser->IsHouseColor = team;
+		laser->Thickness = team ? 2 : 3;
+	}
+	if (weapon.IsElectricBolt) {
+		auto *bolt = new EBolt();
+		bolt->AlternateColor = weapon.IsAlternateColor;
+		bolt->Fire(source, end, 0);
+	}
+	if (weapon.IsRadBeam) {
+		if (auto *beam = RadBeam::Allocate(RADBEAM_PULSE)) {
+			beam->Set_Source(source);
+			beam->Set_Target(end);
+			beam->Set_Period(15);
+			beam->Set_Amplitude(40.0);
+			beam->Set_Color(weapon.WarheadPtr && weapon.WarheadPtr->Temporal ? Rule->ChronoBeamColor : Rule->RadColor);
+			beam->Set_Z_Adjust(0);
+		}
+	}
+	if (weapon.AttachedParticleSystem) {
+		new ParticleSystemClass(weapon.AttachedParticleSystem, source, target, shooter, end, house);
 	}
 }
 
@@ -928,26 +963,24 @@ void BulletClass::Detonate(Coord const & coord)
 	} else if (Warhead->IvanBomb) {
 		BombListInstance.Plant(Payback, As_Techno(TarCom));
 	} else if (Warhead->ElectricAssault) {
-		if (TarCom != NULL && TarCom->Fetch_RTTI() == RTTI_BUILDING && Payback != NULL && Payback->Fetch_RTTI() == RTTI_INFANTRY) {
-			((BuildingClass *)TarCom)->Rotate_Overpowerer((InfantryClass *)Payback);
+		if (TarCom && TarCom->Fetch_RTTI() == RTTI_BUILDING && Payback &&
+			(Payback->Fetch_RTTI() == RTTI_INFANTRY || Payback->Fetch_RTTI() == RTTI_UNIT)) {
+			As_Building(TarCom)->Rotate_Overpowerer(Payback);
 		}
 	} else if (Warhead->Parasite) {
-		if (Payback != NULL) {
-			((FootClass *)Payback)->ParasiteImUsing->TryInfect(As_Foot(TarCom));
-		}
+		auto source = As_Foot(Payback);
+		auto target = As_Foot(TarCom);
+		if (source && source->ParasiteImUsing && target) source->ParasiteImUsing->TryInfect(target);
 	} else if (Warhead->Temporal) {
-		if (Payback != NULL && TarCom != NULL) {
-			if (!(TarCom->AbstractFlags & ABSTRACT_FOOT) || As_Foot(TarCom)->In_Which_Layer() == LAYER_GROUND) {
-				TechnoClass * techno = (TechnoClass *)TarCom;
-				if (techno != NULL) {
-					if (!(techno->AbstractFlags & ABSTRACT_TECHNO)) {
-						techno = NULL;
-					} else if (techno->BunkerLinkedItem != NULL && techno->Fetch_RTTI() == RTTI_UNIT) {
-						techno = techno->BunkerLinkedItem;
-						Payback->Assign_Target(techno);
-					}
+		auto target = As_Techno(TarCom);
+		if (Payback && Payback->TemporalImUsing && target) {
+			const auto layer = target->In_Which_Layer();
+			if (layer == LAYER_GROUND || layer == LAYER_AIR || layer == LAYER_TOP) {
+				if (target->BunkerLinkedItem && target->Fetch_RTTI() == RTTI_UNIT) {
+					target = target->BunkerLinkedItem;
+					Payback->Assign_Target(target);
 				}
-				Payback->TemporalImUsing->Fire(techno);
+				Payback->TemporalImUsing->Fire(target);
 			}
 		}
 	} else if (Warhead->IsLocomotor) {
@@ -1075,49 +1108,35 @@ void BulletClass::Detonate(Coord const & coord)
 	}
 
 	if (Warhead->MaxDebris > 0) {
-		int count = Random_Pick(Warhead->MinDebris, Warhead->MaxDebris - 1);
-		if (Warhead->DebrisTypes.Count() > 0) {
-			int index = 0;
-			while (count > 0) {
-				int number = abs((int)Scen->RandomNumber) % (Warhead->DebrisMaximums[index] + 1);
-				if (number >= count) number = count;
-				for (int i = 0; i < number; i++) {
-					new VoxelAnimClass(Warhead->DebrisTypes[index], Center_Coord(), NULL);
-				}
-				count -= number;
-				index++;
-				if (index >= Warhead->DebrisTypes.Count()) {
-					index = 0;
-				}
-			}
-		}
-		if (Warhead->DebrisTypes.Count() == 0) {
-			for (; count > 0; count--) {
-				new AnimClass(Rule->MetallicDebris[Random_Pick(0, Rule->MetallicDebris.Count() - 1)], Center_Coord() + Coord(0, 0, 20), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
-			}
-		}
+		auto owner = Payback ? Payback->House : nullptr;
+		if (Warhead->DebrisTypes.Count())
+			Spawn_Debris(*Warhead, Rule->MetallicDebris, coord, owner, false);
+		else
+			Spawn_Debris(*Warhead, Rule->MetallicDebris, coord, owner);
 	}
 
 	if (Class->IsAirburst) {
-		WeaponTypeClass * weapon = Class->AirburstWeapon;
-		BulletTypeClass const * btype = weapon->Bullet;
-		FacingType face = FACING_N;
-		CellClass * cell = Get_Cell_Ptr();
-		for (int i = 0; i < FACING_COUNT; i++) {
-			CellClass * adjacent = &cell->Adjacent_Cell(face);
-			face = Facing_Add(face, FACING_45);
-			BulletClass * bullet = Create_Bullet(btype, adjacent, Payback, weapon->Attack, weapon->WarheadPtr, 50, false);
-			if (bullet != NULL) {
-				TVelocity3D<double> velocity(DirType((Dir256)Random_Pick(DIR_MIN, DIR_NE)), DirType(DIR_S), weapon->MaxSpeed / 10);
-				bullet->Unlimbo(PositionCoord, velocity);
-			}
-		}
-
-		BulletClass * bullet = Create_Bullet(btype, cell, Payback, weapon->Attack, weapon->WarheadPtr, 50, false);
-		if (bullet != NULL) {
+		auto weapon = Class->AirburstWeapon;
+		if (!weapon || !weapon->Bullet || !weapon->WarheadPtr) return;
+		auto *cell = &Map[coord];
+		auto launch = [&](CellClass *target) {
+			auto bullet = Create_Bullet(weapon->Bullet, target, Payback, weapon->Attack, weapon->WarheadPtr, 50, weapon->IsBright);
+			if (!bullet) return;
+			bullet->Set_Weapon_Type(weapon);
+			bullet->FirerHouse = Firer_House();
 			TVelocity3D<double> velocity(DirType((Dir256)Random_Pick(DIR_MIN, DIR_NE)), DirType(DIR_S), weapon->MaxSpeed / 10);
-			bullet->Unlimbo(PositionCoord, velocity);
+			if (bullet->Unlimbo(coord, velocity)) {
+				Draw_Fragment_Effects(*weapon, coord, target, Payback, Firer_House());
+			} else {
+				bullet->Release();
+			}
+		};
+		FacingType face = FACING_N;
+		for (int i = 0; i < FACING_COUNT; ++i) {
+			launch(&cell->Adjacent_Cell(face));
+			face = Facing_Add(face, FACING_45);
 		}
+		launch(cell);
 	}
 }
 
@@ -1147,9 +1166,10 @@ void BulletClass::Shrapnel(void)
 	}
 
 	WeaponTypeClass * weapon = Class->ShrapnelWeapon;
+	if (count <= 0 || !weapon || !weapon->Bullet || !weapon->WarheadPtr) return;
 	BulletTypeClass const * type = weapon->Bullet;
 	Cell center = Get_Cell();
-	int range = weapon->Range / CELL_LEPTON;
+	int range = (std::min)(weapon->Range / CELL_LEPTON, int(ARRAY_SIZE(MapClass::RadiusCount)) - 1);
 	int fired = 0;
 	TVelocity3D<double> velocity;
 	for (int radius = 1; radius <= range; radius++) {
@@ -1162,19 +1182,17 @@ void BulletClass::Shrapnel(void)
 				BulletClass * bullet = Create_Bullet(type, object, Payback,
 					weapon->Attack, weapon->WarheadPtr, weapon->MaxSpeed, weapon->IsBright);
 				if (bullet != NULL) {
+					bullet->Set_Weapon_Type(weapon);
 					velocity.Set(0, 0, 0);
 					velocity.Set_Yaw(::Direction(PositionCoord, object->Center_Coord()));
 					velocity.Set_Pitch(DirType(DIR_NE));
 					velocity.Set_Speed(weapon->MaxSpeed);
-					bullet->Unlimbo(PositionCoord, velocity);
-					Coord source;
-					source = PositionCoord;
-					if (weapon->IsLaser && Payback != NULL) {
-						Payback->Laser_Zap(object, 0, weapon, source);
+					if (!bullet->Unlimbo(PositionCoord, velocity)) {
+						bullet->Release();
+						continue;
 					}
-					if (weapon->IsElectricBolt && Payback != NULL) {
-						Payback->CreateEBolt(object, weapon, source);
-					}
+					bullet->FirerHouse = Firer_House();
+					Draw_Fragment_Effects(*weapon, PositionCoord, object, Payback, Firer_House());
 				}
 				fired++;
 				if (fired == count) {
@@ -1191,20 +1209,18 @@ void BulletClass::Shrapnel(void)
 		BulletClass * bullet = Create_Bullet(type, &Map[cell], Payback,
 			weapon->Attack, weapon->WarheadPtr, weapon->MaxSpeed, weapon->IsBright);
 		if (bullet != NULL) {
+			bullet->Set_Weapon_Type(weapon);
 			velocity.Set(0, 0, 0);
 			CellClass & destination = Map[cell];
 			velocity.Set_Yaw(::Direction(PositionCoord, destination.Center_Coord()));
 			velocity.Set_Speed(weapon->MaxSpeed);
 			velocity.Set_Pitch(DirType(DIR_NE));
-			bullet->Unlimbo(PositionCoord, velocity);
-			Coord source;
-			source = PositionCoord;
-			if (weapon->IsLaser && Payback != NULL) {
-				Payback->Laser_Zap(&Map[cell], 0, weapon, source);
+			if (!bullet->Unlimbo(PositionCoord, velocity)) {
+				bullet->Release();
+				continue;
 			}
-			if (weapon->IsElectricBolt && Payback != NULL) {
-				Payback->CreateEBolt(&Map[cell], weapon, source);
-			}
+			bullet->FirerHouse = Firer_House();
+			Draw_Fragment_Effects(*weapon, PositionCoord, &Map[cell], Payback, Firer_House());
 		}
 	}
 }
@@ -1231,7 +1247,6 @@ HRESULT STDMETHODCALLTYPE BulletClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) BulletClass(NoInitClass());
 		if (NextAnim != NULL) {
 			AnimPtrTracker.Add(this);
 		}
@@ -1297,14 +1312,16 @@ void BulletClass::Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const &
 {
 	VoxelLibrary * voxlib = voxeldata.VoxLib;
 	MotionLibrary * motlib = voxeldata.MotLib;
+	if (!voxlib) return;
 
-	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, transform, VoxelLightSource);
+	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, transform, VoxelCameraMatrix, VoxelLightSource, 3.0f);
 	VoxelDrawSystem::Reset();
 
 	for (unsigned int i = 0; i < voxlib->Get_Layer_Count(); i++) {
-		Matrix3D matrix;
+		Matrix3D matrix = transform;
 		if (motlib != NULL) {
 			Matrix3D hva_transform = motlib->Get_Layer_Matrix(i, frame);
+			if (hva_transform[0].X == 0.0f && hva_transform[1].Y == 0.0f && hva_transform[2].Z == 0.0f) continue;
 			matrix = transform * hva_transform;
 		}
 		VoxelDrawSystem::Prep_For_Object(voxlib, i, 0, VoxelCameraMatrix * matrix);
@@ -1318,7 +1335,14 @@ void BulletClass::Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const &
 		f = ShapeFlags_Type(f | SHAPE_ZGRAD);
 	}
 
-	Blit_Block(*LogicalSurface, *ColorSchemes[Class->Color]->Converter, *VoxelDrawSystem::Get_Surface(), region.Bounds, region.Point + drawpoint, cliprect, NULL, ColorSchemes[Class->Color]->Converter->Blitter_From_Flags(f), extra, Class->Flat ? ZGRAD_GROUND : ZGRAD_90DEG, brightness, 0, 0);
+	ConvertClass *drawer = NormalDrawer;
+	if (Class->IsAnimPalette) {
+		drawer = AnimDrawer;
+	} else {
+		const int index = Class->FirersPalette ? (InheritedColor < 0 && PlayerPtr ? PlayerPtr->Scheme : InheritedColor) : Class->Color;
+		if (index >= 0 && index < ColorSchemes.Count() && ColorSchemes[index]) drawer = ColorSchemes[index]->Converter;
+	}
+	if (drawer) Blit_Block(*LogicalSurface, *drawer, *VoxelDrawSystem::Get_Surface(), region.Bounds, region.Point + drawpoint, cliprect, NULL, drawer->Blitter_From_Flags(f), extra, Class->Flat ? ZGRAD_GROUND : ZGRAD_90DEG, brightness, 0, 0);
 }
 
 // FUNCTION: GAMEMD 0x0046B260

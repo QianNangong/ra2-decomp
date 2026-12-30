@@ -3,7 +3,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 #include "geometry.h"
+#include "movement.h"
 #include "spawnmgr.h"
 #include "weapon.h"
 #include "animtype.h"
@@ -11,6 +13,7 @@
 #include "cell.h"
 #include "map.h"
 #include "aircraft.h"
+#include "building.h"
 #include "airctype.h"
 #include "globals.h"
 #include "house.h"
@@ -87,6 +90,8 @@ SpawnManagerClass::SpawnManagerClass(TechnoClass * owner, AircraftTypeClass cons
 			control->Status = SPAWN_IDLE;
 			control->SpawnTimer = 0;
 			SpawnedNodes.Add(control);
+		} else {
+			delete control;
 		}
 	}
 	UpdateTimer = 20;
@@ -139,9 +144,9 @@ SpawnManagerClass::~SpawnManagerClass(void)
 // FUNCTION: GAMEMD 0x006B7100
 void SpawnManagerClass::KillNodes(void)
 {
-	int delay = (Owner->Strength > 0 && Owner->IsActive) ? 0 : RegenRate;
+	int delay = (Owner && Owner->Strength > 0 && Owner->IsActive) ? 0 : RegenRate;
 	for (int index = SpawnedNodes.Count() - 1; index >= 0; index--) {
-		if (SpawnedNodes[index]->Status == SPAWN_DEAD) {
+		if (SpawnedNodes[index]->Status == SPAWN_DEAD || !SpawnedNodes[index]->Unit) {
 			continue;
 		}
 		if (SpawnedNodes[index]->Status == SPAWN_IDLE || SpawnedNodes[index]->Status == SPAWN_RELOADING) {
@@ -171,27 +176,26 @@ int CMislLaunchOffsetY = 40;
 // FUNCTION: GAMEMD 0x006B7230
 void SpawnManagerClass::AI()
 {
-	if (UpdateTimer.Value()) {
+	if (!Owner || !Owner->IsActive || !Owner->House || !SpawnType || UpdateTimer.Value()) {
 		return;
 	}
 	UpdateTimer = 10;
+	const bool offline = Owner->Deactivated || Owner->IsUnderEMP() || Owner->House->IonSensitivesShouldBeOffline();
+	if (offline && (Target || NewTarget)) ResetTarget();
 
 	for (int i = 0; i < SpawnedNodes.Count(); i++) {
-		bool burst = false;
 		AircraftClass *unit = SpawnedNodes[i]->Unit;
+		if (!unit && SpawnedNodes[i]->Status != SPAWN_DEAD) {
+			SpawnedNodes[i]->Status = SPAWN_DEAD;
+			SpawnedNodes[i]->SpawnTimer = RegenRate;
+		}
 		switch (SpawnedNodes[i]->Status) {
 		case SPAWN_IDLE:
-			if (Target == NULL || SpawnTimer.Value() || Status == SPAWNMGR_COOLDOWN ||
-				Owner->House->IonSensitivesShouldBeOffline()) {
+			if (Target == NULL || SpawnTimer.Value() || Status == SPAWNMGR_COOLDOWN || offline) {
 				break;
 			}
-			if (SpawnedNodes[i]->IsSpawnMissile == TRUE) {
-				if (((FootClass *)Owner)->Locomotion.operator->()->Is_Moving()) {
-					break;
-				}
-				if (((FootClass *)Owner)->Locomotion.operator->()->Is_Moving_Now()) {
-					break;
-				}
+			if (auto foot = As_Foot(Owner); foot && SpawnedNodes[i]->IsSpawnMissile) {
+				if (foot->Locomotion->Is_Moving_Now() || (!foot->Is_Using_Jumpjet() && foot->Locomotion->Is_Moving())) break;
 			}
 			if (Owner != NULL && (Owner->AbstractFlags & ABSTRACT_FOOT) &&
 				As_Foot(Owner)->IsAttackedByLocomotor) {
@@ -202,21 +206,14 @@ void SpawnManagerClass::AI()
 			} else {
 				SpawnTimer = 20;
 			}
-			if (SpawnedNodes[i]->IsSpawnMissile == TRUE) {
-				WeaponTypeClass *weapon =
-					Owner->Get_Class_Weapon_Data(0)->Weapon;
-				if (weapon != NULL && weapon->Burst > 1) {
-					burst = true;
-					Owner->BurstIndex = i & 1;
-				}
-			}
-			SpawnedNodes[i]->Status = SPAWN_PREPARING;
 			{
-				WeaponDataStruct const *data =
-					Owner->Get_Class_Weapon_Data(0);
-				int which = 0;
+				const auto primary = Owner->Get_Class_Weapon_Data(0);
+				const int which = Owner->Is_Weapon_Valid(primary) && primary->Weapon->Spawner ? 0 : 1;
+				const auto data = Owner->Get_Class_Weapon_Data(which);
+				if (!Owner->Is_Weapon_Valid(data)) break;
+				const int saved_burst = Owner->BurstIndex;
+				if (SpawnedNodes[i]->IsSpawnMissile && data->Weapon->Burst > 1) Owner->BurstIndex = i & 1;
 				Coord coord = Point3D(0, 0, 0);
-				if (!data->Weapon->Spawner) which = 1;
 				if (Owner->BurstIndex) {
 					coord = Owner->Fire_Coord(
 						which, Owner->Techno_Type_Class()->SecondSpawnOffset);
@@ -228,17 +225,16 @@ void SpawnManagerClass::AI()
 					coord.X -= CMislLaunchOffsetX;
 					coord.Y -= CMislLaunchOffsetY;
 				}
-				unit->Unlimbo(
-					coord, Owner->PrimaryFacing.Current().As_Dir256());
+				Owner->BurstIndex = saved_burst;
+				if (!unit->Unlimbo(coord, Owner->PrimaryFacing.Current().As_Dir256())) break;
+				SpawnedNodes[i]->Status = SPAWN_PREPARING;
 				if (SpawnType == Rule->CMisl.Type) {
-					new AnimClass(
-						AnimTypes[AnimTypeClass::From_Name(CMislTakeoffAnimName)],
+					const auto anim = AnimTypeClass::From_Name(CMislTakeoffAnimName);
+					if (anim >= 0 && anim < AnimTypes.Count()) new AnimClass(
+						AnimTypes[anim],
 						unit->PositionCoord, 2, 1,
 						ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), -10, false);
 				}
-			}
-			if (burst) {
-				Owner->BurstIndex = 0;
 			}
 			if (SpawnedNodes[i]->IsSpawnMissile == TRUE) {
 				if (NewTarget != NULL) {
@@ -268,8 +264,8 @@ void SpawnManagerClass::AI()
 				NewTarget = NULL;
 			}
 			if (Target == NULL) {
-				unit->Assign_Destination(Owner, true);
 				unit->Assign_Target(NULL);
+				unit->Assign_Destination(Owner, true);
 				unit->QueueMission(MISSION_MOVE, false);
 				SpawnedNodes[i]->Status = SPAWN_RETURNING;
 			} else {
@@ -285,8 +281,8 @@ void SpawnManagerClass::AI()
 				NewTarget = NULL;
 			}
 			if (unit->Ammo == 0 || Target == NULL) {
-				unit->Assign_Destination(Owner, true);
 				unit->Assign_Target(NULL);
+				unit->Assign_Destination(Owner, true);
 				unit->QueueMission(MISSION_MOVE, false);
 				SpawnedNodes[i]->Status = SPAWN_RETURNING;
 			} else {
@@ -304,14 +300,21 @@ void SpawnManagerClass::AI()
 				SpawnedNodes[i]->Status = SPAWN_ATTACKING;
 				SpawnedNodes[i]->Unit->Assign_Target(Target);
 				SpawnedNodes[i]->Unit->QueueMission(MISSION_ATTACK, false);
-			} else if (unit->Get_Cell() == Owner->Get_Cell() &&
-					   unit->PositionCoord.Z - Owner->PositionCoord.Z < 20) {
-				unit->Limbo();
+			} else if ((unit->Get_Cell() == Owner->Get_Cell() ||
+					(Owner->RTTI == RTTI_BUILDING && unit->Get_Cell_Ptr()->Cell_Building() == Owner)) &&
+					Movement::At_Deck(unit->PositionCoord.Z, Owner->PositionCoord.Z)) {
+				// Limbo detaches the aircraft from live objects, but a docked
+				// aircraft still belongs to the same launch slot.
+				SpawnedNodes[i]->Unit = nullptr;
+				const bool docked = unit->Limbo();
+				SpawnedNodes[i]->Unit = unit;
+				if (!docked) break;
+				unit->SpawnOwner = Owner;
 				SpawnedNodes[i]->Status = SPAWN_RELOADING;
 				SpawnedNodes[i]->SpawnTimer = ReloadRate;
 			} else {
-				unit->Assign_Destination(Owner, true);
 				unit->Assign_Target(NULL);
+				unit->Assign_Destination(Owner, true);
 				unit->QueueMission(MISSION_MOVE, false);
 			}
 			break;
@@ -327,8 +330,11 @@ void SpawnManagerClass::AI()
 
 		case SPAWN_DEAD:
 			if (!SpawnedNodes[i]->SpawnTimer.Value()) {
-				SpawnedNodes[i]->Unit = (AircraftClass *)
-					SpawnType->Create_One_Of(Owner->Owner_HouseClass());
+				auto replacement = static_cast<AircraftClass *>(SpawnType->Create_One_Of(Owner->Owner_HouseClass()));
+				if (!replacement) {
+					SpawnedNodes[i]->SpawnTimer = RegenRate;
+					break;
+				}
 				if (SpawnType == Rule->V3Rocket.Type ||
 					SpawnType == Rule->DMisl.Type ||
 					SpawnType == Rule->CMisl.Type) {
@@ -336,8 +342,9 @@ void SpawnManagerClass::AI()
 				} else {
 					SpawnedNodes[i]->IsSpawnMissile = FALSE;
 				}
-				SpawnedNodes[i]->Unit->Limbo();
-				SpawnedNodes[i]->Unit->SpawnOwner = Owner;
+				replacement->Limbo();
+				replacement->SpawnOwner = Owner;
+				SpawnedNodes[i]->Unit = replacement;
 				SpawnedNodes[i]->Status = SPAWN_IDLE;
 			}
 			break;
@@ -436,7 +443,7 @@ void SpawnManagerClass::ResetTarget(void)
 {
 	for (int index = 0; index < SpawnedNodes.Count(); index++) {
 		SpawnControl * node = SpawnedNodes[index];
-		if (node->Status == SPAWN_PREPARING && node->Unit->Class->MissileSpawn) {
+		if (node->Status == SPAWN_PREPARING && node->Unit && node->Unit->Class->MissileSpawn) {
 			KamikazeTargetManager.Add(node->Unit, Target);
 			KamikazeTargetManager.UpdateTimer = 2;
 			UnlinkPointer(SpawnedNodes[index]->Unit);
@@ -459,8 +466,9 @@ bool SpawnManagerClass::UpdateTarget(void)
 }
 
 // FUNCTION: GAMEMD 0x006B7C60
-void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
+void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr, bool removed)
 {
+	if (!ptr) return;
 	if (ptr == Target) {
 		Target = NULL;
 		if (!NewTarget) {
@@ -475,7 +483,7 @@ void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
 	for (int index = SpawnedNodes.Count() - 1; index >= 0; index--) {
 		if (ptr == SpawnedNodes[index]->Unit) {
 			SpawnControl * node = SpawnedNodes[index];
-			if (node->Unit->Strength > 0 && !node->Unit->IsKamikaze && node->IsSpawnMissile != TRUE) {
+			if (!removed && node->Unit->Strength > 0 && !node->Unit->IsKamikaze && node->IsSpawnMissile != TRUE) {
 				return;
 			}
 			node->Unit = NULL;
@@ -484,7 +492,7 @@ void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
 			return;
 		}
 	}
-	if (ptr == Owner) {
+	if (ptr == Owner && removed) {
 		KillNodes();
 		ResetTarget();
 	}
@@ -565,32 +573,8 @@ HRESULT STDMETHODCALLTYPE SpawnManagerClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x006B7F10
 HRESULT STDMETHODCALLTYPE SpawnManagerClass::Load(IStream * stream)
 {
-	int count;
 	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) SpawnManagerClass(NoInitClass());
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (SUCCEEDED(result)) {
-			new (&SpawnedNodes) DynamicVectorClass<SpawnControl *>();
-			int index;
-			for (index = 0; index < count; index++) {
-				SpawnControl * node = new SpawnControl;
-				result = stream->Read(node, sizeof(SpawnControl), NULL);
-				if (FAILED(result)) {
-					return result;
-				}
-				SpawnedNodes.Add(node);
-			}
-			for (index = 0; index < count; index++) {
-				Swizzle_Pointer(&SpawnedNodes[index]->Unit);
-			}
-			Swizzle_Pointer(&Owner);
-			Swizzle_Pointer(&SpawnType);
-			Swizzle_Pointer(&Target);
-			Swizzle_Pointer(&NewTarget);
-		}
-	}
-	return result;
+	return FAILED(result) ? result : save::ReadRecords(stream, SpawnedNodes);
 }
 
 // FUNCTION: GAMEMD 0x006B80B0
@@ -599,10 +583,10 @@ HRESULT STDMETHODCALLTYPE SpawnManagerClass::Save(IStream * stream, BOOL cleardi
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int count = SpawnedNodes.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (SUCCEEDED(result)) {
 			for (int index = 0; index < count; index++) {
-				result = stream->Write(SpawnedNodes[index], sizeof(SpawnControl), NULL);
+				result = save::Write(stream, *SpawnedNodes[index]);
 				if (FAILED(result)) {
 					break;
 				}

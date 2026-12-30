@@ -7,12 +7,101 @@
 #include "buff.h"
 #include "swap.h"
 #include "assert.h"
-#include "blit.h"
 #include "xsurface.h"
-#include "blitblit.h"
+#include "pixel32.h"
+#include <cstring>
+#include <memory>
 
-// SYNTHETIC: GAMEMD 0x007BA5C0 SYMBOL
-// _$E2
+namespace {
+	// The map's Z/brightness planes use words, and source images use palette
+	// indices. Color surfaces always store full RGB pixels.
+	unsigned ReadSample(const void *data, int bytes, int x = 0)
+	{
+		switch (bytes) {
+			case 1: return static_cast<const unsigned char *>(data)[x];
+			case 2: return static_cast<const unsigned short *>(data)[x];
+			case 4: return static_cast<const Pixel32 *>(data)[x];
+			default: return 0;
+		}
+	}
+
+	void WriteSample(void *data, int bytes, int x, unsigned value)
+	{
+		switch (bytes) {
+			case 1: static_cast<unsigned char *>(data)[x] = static_cast<unsigned char>(value); break;
+			case 2: static_cast<unsigned short *>(data)[x] = static_cast<unsigned short>(value); break;
+			case 4: static_cast<Pixel32 *>(data)[x] = value; break;
+		}
+	}
+
+	bool CopyRegion(Surface &dest, Rect dwindow, Rect dr, const Surface &source, Rect swindow, Rect sr, bool transparent)
+	{
+		if (!dr.Is_Valid() || !sr.Is_Valid() || !dwindow.Is_Valid() || !swindow.Is_Valid()) return false;
+		const int bytes = dest.Bytes_Per_Pixel();
+		if (source.Bytes_Per_Pixel() != bytes || (bytes != 1 && bytes != 2 && bytes != 4)) return false;
+		dr = dr.Bias_To(dwindow);
+		sr = sr.Bias_To(swindow);
+		const Rect draw = Intersect(Intersect(dest.Get_Rect(), dwindow), dr);
+		const Rect src = Intersect(Intersect(source.Get_Rect(), swindow), sr);
+		if (!draw.Is_Valid() || !src.Is_Valid()) return false;
+
+		const bool scaled = dr.Width != sr.Width || dr.Height != sr.Height;
+		const bool overlap = &source == &dest && src.Is_Overlapping(draw);
+		std::unique_ptr<unsigned char[]> snapshot;
+		const int rowbytes = src.Width * bytes;
+		if (overlap && (scaled || transparent)) {
+			snapshot.reset(new unsigned char[size_t(rowbytes) * src.Height]);
+			if (!snapshot) return false;
+		}
+		auto *output = static_cast<unsigned char *>(dest.Lock(draw.Top_Left()));
+		if (!output) return false;
+		auto *input = static_cast<const unsigned char *>(source.Lock(src.Top_Left()));
+		if (!input) {
+			dest.Unlock();
+			return false;
+		}
+
+		const int dstride = dest.Stride();
+		int sstride = source.Stride();
+		if (snapshot) {
+			for (int i = 0; i < src.Height; ++i) {
+				memcpy(snapshot.get() + i * rowbytes, input + i * sstride, rowbytes);
+			}
+			input = snapshot.get();
+			sstride = rowbytes;
+		}
+		if (!scaled && !transparent) {
+			const int dx = sr.X - dr.X;
+			const int dy = sr.Y - dr.Y;
+			const Rect area = Intersect(draw, Rect(src.X - dx, src.Y - dy, src.Width, src.Height));
+			if (area.Is_Valid()) {
+				const bool reverse = overlap && dy < 0;
+				for (int row = 0; row < area.Height; ++row) {
+					const int y = area.Y + (reverse ? area.Height - row - 1 : row);
+					auto *d = output + (y - draw.Y) * dstride + (area.X - draw.X) * bytes;
+					auto *s = input + (y + dy - src.Y) * sstride + (area.X + dx - src.X) * bytes;
+					memmove(d, s, area.Width * bytes);
+				}
+			}
+		} else {
+			for (int y = 0; y < draw.Height; ++y) {
+				const int sy = sr.Y + int(1LL * (draw.Y + y - dr.Y) * sr.Height / dr.Height) - src.Y;
+				if (unsigned(sy) >= unsigned(src.Height)) continue;
+				auto *d = output + y * dstride;
+				auto *s = input + sy * sstride;
+				for (int x = 0; x < draw.Width; ++x) {
+					const int sx = sr.X + int(1LL * (draw.X + x - dr.X) * sr.Width / dr.Width) - src.X;
+					if (unsigned(sx) >= unsigned(src.Width)) continue;
+					const unsigned value = ReadSample(s, bytes, sx);
+					if (!transparent || value != 0) WriteSample(d, bytes, x, value);
+				}
+			}
+		}
+		source.Unlock();
+		dest.Unlock();
+		return true;
+	}
+}
 
 typedef int OutCode;
 
@@ -62,7 +151,7 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 				memset(buffer, color, end.X - start.X + 1);
 			} else {
 				for (int i = 0; i <= end.X - start.X; i++) {
-					*((unsigned short *)buffer + i) = color;
+					WriteSample(buffer, bpp, i, color);
 				}
 			}
 
@@ -72,11 +161,7 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 			// Straight vertical line.
 			int dy = abs(end.Y - start.Y);
 			for (int i = 0; i <= dy; i++) {
-				if (bpp == 1) {
-					*(unsigned char *)buffer = color;
-				} else {
-					*(unsigned short *)buffer = color;
-				}
+				WriteSample(buffer, bpp, 0, color);
 				buffer = (unsigned char *)buffer + pitch;
 			}
 		} else {
@@ -100,11 +185,7 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 
 				// Plot low line.
 				for (int i = 0; i < dx; i++) {
-					if (bpp == 1) {
-						*((unsigned char *)buffer + i) = color;
-					} else {
-						*((unsigned short *)buffer + i) = color;
-					}
+					WriteSample(buffer, bpp, i, color);
 
 					if (delta > 0) {
 						buffer = (unsigned char *)buffer + pitch;
@@ -121,11 +202,7 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 
 				// Plot high line.
 				for (int i = 0; i < dy; i++) {
-					if (bpp == 1) {
-						*((unsigned char *)buffer + k) = color;
-					} else {
-						*((unsigned short *)buffer + k) = color;
-					}
+					WriteSample(buffer, bpp, k, color);
 
 					if (delta > 0) {
 						k++;
@@ -150,6 +227,7 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 	Point2D start = startpoint;
 	Point2D end = endpoint;
 
+	if (!Clip_Line_To_Rect(start, end, Get_Rect())) return offset;
 	int initial_offset = 1;
 
 	if (start.X > end.X) {
@@ -176,7 +254,7 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 					offset -= 16;
 				}
 				if (pattern[offset]) {
-						*((unsigned short *)ptr + i) = color;
+						WriteSample(ptr, bpp, i, color);
 				}
 			}
 
@@ -192,11 +270,7 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 					offset -= 16;
 				}
 				if (pattern[offset]) {
-					if (bpp == 1) {
-						*(unsigned char *)ptr = color;
-					} else {
-						*(unsigned short *)ptr = color;
-					}
+					WriteSample(ptr, bpp, 0, color);
 				}
 				ptr = (unsigned char *)ptr + pitch;
 			}
@@ -230,11 +304,7 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 						offset -= 16;
 					}
 					if (pattern[offset]) {
-						if (bpp == 1) {
-							*((unsigned char *)ptr + i) = color;
-						} else {
-							*((unsigned short *)ptr + i) = color;
-						}
+						WriteSample(ptr, bpp, i, color);
 					}
 
 					if (delta > 0) {
@@ -261,11 +331,7 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 						offset -= 16;
 					}
 					if (pattern[offset]) {
-						if (bpp == 1) {
-							*((unsigned char *)ptr + k) = color;
-						} else {
-							*((unsigned short *)ptr + k) = color;
-						}
+						WriteSample(ptr, bpp, k, color);
 					}
 
 					if (delta > 0) {
@@ -390,8 +456,6 @@ bool XSurface::Plot_Line(Rect const & xcliprect, Point2D & startpoint, Point2D &
 		}
 	}
 
-	Unlock();
-
 	return(true);
 }
 
@@ -419,319 +483,128 @@ bool XSurface::Draw_Rect(Rect const & cliprect, Rect const & crect, int color)
 // FUNCTION: GAMEMD 0x007BAE60
 int XSurface::Get_Pixel(Point2D const & point) const
 {
-	int color = 0;
-	void * pointer = ((Surface*)this)->Lock(point);
-	if (pointer != NULL) {
-		if (Bytes_Per_Pixel() == 2) {
-			color = *((unsigned short*)pointer);
-		} else {
-			color = *((unsigned char*)pointer);
-		}
-		((Surface*)this)->Unlock();
-	}
-	return(color);
+	const void *ptr = Lock(point);
+	if (!ptr) return 0;
+	const unsigned value = ReadSample(ptr, Bytes_Per_Pixel());
+	Unlock();
+	return value;
 }
 
-// FUNCTION: GAMEMD 0x007BAEB0
 bool XSurface::Put_Pixel(Point2D const & point, int color)
 {
-	void * pointer = Lock(point);
-	if (pointer != NULL) {
-		if (Bytes_Per_Pixel() == 2) {
-			*((unsigned short*)pointer) = (unsigned short)color;
-		} else {
-			*((unsigned char*)pointer) = (unsigned char)color;
-		}
-		Unlock();
-		return(true);
-	}
-	return(false);
+	void *ptr = Lock(point);
+	if (!ptr) return false;
+	WriteSample(ptr, Bytes_Per_Pixel(), 0, color);
+	return Unlock();
 }
 
-// FUNCTION: GAMEMD 0x007BAF10
 int XSurface::Get_Pixel_Clip(Point2D const & point, Rect const & rect) const
 {
-	unsigned pixel = 0;
-
-	if (rect.Is_Point_Within(point)) {
-		void *buffptr = Lock(point);
-
-		if (buffptr != NULL) {
-			if (Bytes_Per_Pixel() == 2) {
-				pixel = *static_cast<unsigned short *>(buffptr);
-			} else {
-				pixel = *static_cast<unsigned char *>(buffptr);
-			}
-			Unlock();
-		}
-	}
-	return(pixel);
+	return rect.Is_Point_Within(point) ? Get_Pixel(point) : 0;
 }
 
-// FUNCTION: GAMEMD 0x007BAF90
 bool XSurface::Put_Pixel_Clip(Point2D const & point, int color, Rect const & rect)
 {
-	if (rect.Is_Point_Within(point)) {
-		void *buffptr = Lock(point);
-
-		if (buffptr != NULL) {
-			if (Bytes_Per_Pixel() == 2) {
-				*static_cast<unsigned short *>(buffptr) = color;
-			} else {
-				*static_cast<unsigned char *>(buffptr) = color;
-			}
-			Unlock();
-			return(true);
-		}
-	}
-	return(false);
+	return rect.Is_Point_Within(point) && Put_Pixel(point, color);
 }
 
-// FUNCTION: GAMEMD 0x007BB020
-bool XSurface::Fill_Rect(Rect const & fillrect, int color)
+bool XSurface::Fill_Rect(Rect const & rect, int color)
 {
-	return(XSurface::Fill_Rect(fillrect, Get_Rect(), color));
+	return Fill_Rect(Get_Rect(), rect, color);
 }
 
-#pragma warning(disable: 4035)
-static void *surface_quick_fill(void *buf, int count, int color)
-{
-	_asm {
-		push edi
-
-		mov ecx, [count]
-		mov edi, [buf]
-
-		cmp ecx, 0
-		jle short $end
-
-		mov eax, [color]
-		rep stosd
-
-	$end:
-		mov eax, edi
-		pop edi
-	}
-}
-#pragma warning(default: 4035)
-
-// FUNCTION: GAMEMD 0x007BB050
 bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color)
 {
-	if (!fillrect.Is_Valid()) return(false);
-
-	Rect wrect = Intersect(cliprect, Get_Rect());
-
-	Rect crect = Intersect(wrect, fillrect.Bias_To(cliprect));
-	if (!crect.Is_Valid()) return(false);
-
-	int height = crect.Height;
-	int width = crect.Width;
-	int pitch = Stride();
-
-	void * buffer = Lock(crect.Top_Left());
-	if (buffer != NULL) {
-		if (Bytes_Per_Pixel() == 1) {
-			for (int y = 0; y < crect.Height; y++) {
-				memset(buffer, color, crect.Width);
-				buffer = ((unsigned char *)buffer) + pitch;
-			}
-		} else {
-			switch ((unsigned int)buffer & 3) {
-				case 0: {
-					int odd_pixel = width & 1;
-					width >>= 1;
-					int doubled_color = (color << 16) | color;
-					for (int i = 0; i < height; i++) {
-						void *tail = surface_quick_fill(buffer, width, doubled_color);
-						if (odd_pixel) {
-							*(unsigned short *)tail = color;
-						}
-						buffer = (unsigned char *)buffer + pitch;
-					}
-					break;
-				}
-
-				case 2: {
-					if (width <= 1) {
-						if (width == 1) {
-							for (int i = 0; i < height; i++) {
-								*(unsigned short *)buffer = color;
-								buffer = (unsigned char *)buffer + pitch;
-							}
-						}
-					} else {
-						width--;
-						int odd_pixel = width & 1;
-						width >>= 1;
-						int doubled_color = (color << 16) | color;
-						for (int i = 0; i < height; i++) {
-							*(unsigned short *)buffer = color;
-							void * tail = surface_quick_fill((unsigned short *)buffer + 1, width, doubled_color);
-							if (odd_pixel) {
-								*(unsigned short *)tail = color;
-							}
-							buffer = (unsigned char *)buffer + pitch;
-						}
-					}
-					break;
-				}
-
-				default: {
-					for (int y = 0; y < height; y++) {
-						for (int x = 0; x < width; x++) {
-							((unsigned short*)buffer)[x] = (unsigned short)color;
-						}
-						buffer = ((unsigned char *)buffer) + pitch;
-					}
-					break;
-				}
-			}
+	const Rect area = Intersect(Intersect(cliprect, Get_Rect()), fillrect.Bias_To(cliprect));
+	if (!area.Is_Valid()) return false;
+	auto *data = static_cast<unsigned char *>(Lock(area.Top_Left()));
+	if (!data) return false;
+	const int bytes = Bytes_Per_Pixel();
+	for (int y = 0; y < area.Height; ++y) {
+		if (bytes == 1) {
+			memset(data, color, area.Width);
+		} else if (bytes == 2) {
+			auto *words = reinterpret_cast<unsigned short *>(data);
+			for (int x = 0; x < area.Width; ++x) words[x] = static_cast<unsigned short>(color);
+		} else if (bytes == sizeof(Pixel32)) {
+			auto *pixels = reinterpret_cast<Pixel32 *>(data);
+			for (int x = 0; x < area.Width; ++x) pixels[x] = color;
 		}
-		Unlock();
-		return(true);
+		data += Stride();
 	}
-	return(false);
+	return Unlock();
 }
 
-// FUNCTION: GAMEMD 0x007BB340
 bool XSurface::Fill_Rect_Trans(Rect const & rect, RGBClass const & color, unsigned int opacity)
 {
-	return(false);
+	if (Bytes_Per_Pixel() != sizeof(Pixel32)) return false;
+	const Rect area = Intersect(Get_Rect(), rect);
+	if (!area.Is_Valid()) return false;
+	auto *pixels = static_cast<Pixel32 *>(Lock(area.Top_Left()));
+	if (!pixels) return false;
+	const auto source = Pack_RGB32(color.Get_Red(), color.Get_Green(), color.Get_Blue());
+	for (int y = 0; y < area.Height; ++y) {
+		for (int x = 0; x < area.Width; ++x) pixels[x] = Blend_RGB32(source, pixels[x], opacity);
+		pixels += Stride() / sizeof(Pixel32);
+	}
+	return Unlock();
 }
 
 // FUNCTION: GAMEMD 0x007BB350
 bool XSurface::Draw_Ellipse(Point2D point, int radx, int rady, Rect cliprect, int color)
 {
-	int pitch = Stride() >> 1;
-
-	int bottom = point.Y + rady;
-	if (cliprect.Is_Point_Within(Point2D(point.X, bottom))) {
-		Put_Pixel(Point2D(point.X, bottom), color);
-	}
-
-	int top = point.Y - rady;
-	if (cliprect.Is_Point_Within(Point2D(point.X, top))) {
-		Put_Pixel(Point2D(point.X, top), color);
-	}
-
-	int radx_squared = radx * radx;
-	int rady_squared = rady * rady;
-	int product = rady * radx_squared;
-	Point2D pt(0, rady);
-	int xterm = 0;
-	int yterm = 2 * product;
-	int decision = radx_squared / 4 - product;
-
-	short * buffer = (short *)Lock();
-
-	short * bottom_right = &buffer[pitch * bottom + point.X + pt.X];
-	short * top_left = &buffer[pitch * top + point.X - pt.X];
-	short * top_right = &buffer[pitch * top + point.X + pt.X];
-	short * bottom_left = &buffer[pitch * bottom + point.X - pt.X];
-
-	for (;;) {
-		decision += rady_squared + xterm;
+	cliprect = Intersect(cliprect, Get_Rect());
+	if (radx < 0 || rady < 0 || !cliprect.Is_Valid()) return false;
+	auto *data = static_cast<unsigned char *>(Lock());
+	if (!data) return false;
+	const int bytes = Bytes_Per_Pixel();
+	const int pitch = Stride();
+	auto plot = [&](int x, int y) {
+		if (cliprect.Is_Point_Within(Point2D(x, y))) WriteSample(data + y * pitch, bytes, x, color);
+	};
+	auto symmetric = [&](int x, int y) {
+		plot(point.X + x, point.Y + y);
+		plot(point.X - x, point.Y + y);
+		plot(point.X + x, point.Y - y);
+		plot(point.X - x, point.Y - y);
+	};
+	const long long rx = 1LL * radx * radx;
+	const long long ry = 1LL * rady * rady;
+	long long xterm = 0;
+	long long yterm = 2 * rady * rx;
+	long long decision = rx / 4 - rady * rx;
+	int x = 0;
+	int y = rady;
+	symmetric(x, y);
+	while (xterm < yterm) {
+		decision += ry + xterm;
 		if (decision >= 0) {
-			yterm -= 2 * radx_squared;
+			yterm -= 2 * rx;
 			decision -= yterm;
-			pt.Y--;
-
-			bottom_right -= pitch;
-			top_left += pitch;
-			top_right += pitch;
-			bottom_left -= pitch;
+			--y;
 		}
-		xterm += 2 * rady_squared;
-
-		pt.X++;
-
-		bottom_right++;
-		top_left--;
-		top_right++;
-		bottom_left--;
-
-		if (xterm >= yterm) {
-			break;
-		}
-
-		if (cliprect.Is_Point_Within(point + pt)) {
-			*bottom_right = color;
-		}
-		if (cliprect.Is_Point_Within(point - pt)) {
-			*top_left = color;
-		}
-		if (cliprect.Is_Point_Within(Point2D(point.X + pt.X, point.Y - pt.Y))) {
-			*top_right = color;
-		}
-		if (!cliprect.Is_Point_Within(Point2D(point.X - pt.X, point.Y + pt.Y))) {
-			continue;
-		}
-		*bottom_left = color;
+		xterm += 2 * ry;
+		++x;
+		if (xterm < yterm) symmetric(x, y);
 	}
-
-	int xright = point.X + radx;
-	if (cliprect.Is_Point_Within(Point2D(xright, point.Y))) {
-		Put_Pixel(Point2D(xright, point.Y), color);
-	}
-
-	int xleft = point.X - radx;
-	if (cliprect.Is_Point_Within(Point2D(xleft, point.Y))) {
-		Put_Pixel(Point2D(xleft, point.Y), color);
-	}
-
-	product = radx * rady_squared;
-	pt = Point2D(radx, 0);
-	xterm = 2 * product;
+	xterm = 2 * radx * ry;
 	yterm = 0;
-	decision = rady_squared / 4 - product;
-
-	int bottom_offset = pitch * (point.Y + pt.Y);
-	bottom_right = &buffer[bottom_offset + point.X + pt.X];
-	int top_offset = pitch * (point.Y - pt.Y);
-	top_left = &buffer[top_offset + point.X - pt.X];
-	top_right = &buffer[top_offset + point.X + pt.X];
-	bottom_left = &buffer[bottom_offset + point.X - pt.X];
-
-	for (;;) {
-		decision += radx_squared + yterm;
+	decision = ry / 4 - radx * ry;
+	x = radx;
+	y = 0;
+	symmetric(x, y);
+	while (yterm < xterm) {
+		decision += rx + yterm;
 		if (decision >= 0) {
-			xterm -= 2 * rady_squared;
+			xterm -= 2 * ry;
 			decision -= xterm;
-			bottom_right--;
-			pt.X--;
-			top_left++;
-			top_right--;
-			bottom_left++;
+			--x;
 		}
-		yterm += 2 * radx_squared;
-		pt.Y++;
-
-		bottom_right += pitch;
-		top_left -= pitch;
-		top_right -= pitch;
-		bottom_left += pitch;
-
-		if (yterm > xterm) {
-			break;
-		}
-
-		if (cliprect.Is_Point_Within(point + pt)) {
-			*bottom_right = color;
-		}
-		if (cliprect.Is_Point_Within(point - pt)) {
-			*top_left = color;
-		}
-		if (cliprect.Is_Point_Within(Point2D(point.X + pt.X, point.Y - pt.Y))) {
-			*top_right = color;
-		}
-		if (!cliprect.Is_Point_Within(Point2D(point.X - pt.X, point.Y + pt.Y))) {
-			continue;
-		}
-		*bottom_left = color;
+		yterm += 2 * rx;
+		++y;
+		if (yterm <= xterm) symmetric(x, y);
 	}
-
-	return(Unlock());
+	return Unlock();
 }
 
 // FUNCTION: GAMEMD 0x007BB920
@@ -792,77 +665,29 @@ bool XSurface::Blit_From(Rect const & destrect, Surface const & source, Rect con
 // FUNCTION: GAMEMD 0x007BBCF0
 bool XSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface const & source, Rect const & scliprect, Rect const & sourcerect, bool trans, bool)
 {
-	Rect drect = destrect;
-	Rect srect = sourcerect;
-
-	if (Blit_Clip(drect, dcliprect, srect, scliprect)) {
-
-		if (trans) {
-			return(Blit_Trans(*this, drect, source, srect));
-		}
-		return(Blit_Plain(*this, drect, source, srect));
-	}
-	return(false);
+	return CopyRegion(*this, dcliprect, destrect, source, scliprect, sourcerect, trans);
 }
 
 // FUNCTION: GAMEMD 0x007BBE20
 bool Blit_Clip(Rect & drect, Rect const & dwindow, Rect & srect, Rect const & swindow)
 {
-	if (drect.Width == srect.Width && drect.Height == srect.Height) {
-		if (drect.X < 0) {
-			srect.X += -drect.X;
-			srect.Width -= -drect.X;
-			drect.Width -= -drect.X;
-			drect.X = 0;
-		}
-		if (drect.Y < 0) {
-			srect.Y += -drect.Y;
-			srect.Height -= -drect.Y;
-			drect.Height -= -drect.Y;
-			drect.Y = 0;
-		}
-
-		int rightspill = (drect.X+drect.Width) - dwindow.Width;
-		if (rightspill > 0) {
-			srect.Width -= rightspill;
-			drect.Width -= rightspill;
-		}
-		int bottomspill = (drect.Y+drect.Height) - dwindow.Height;
-		if (bottomspill > 0) {
-			srect.Height -= bottomspill;
-			drect.Height -= bottomspill;
-		}
-
-		if (srect.X < 0) {
-			drect.X += -srect.X;
-			srect.Width -= -srect.X;
-			drect.Width -= -srect.X;
-			srect.X = 0;
-		}
-		if (srect.Y < 0) {
-			drect.Y += -srect.Y;
-			srect.Height -= -srect.Y;
-			drect.Height -= -srect.Y;
-			srect.Y = 0;
-		}
-
-		rightspill = (srect.X+srect.Width) - swindow.Width;
-		if (rightspill > 0) {
-			srect.Width -= rightspill;
-			drect.Width -= rightspill;
-		}
-		bottomspill = (srect.Y+srect.Height) - swindow.Height;
-		if (bottomspill > 0) {
-			srect.Height -= bottomspill;
-			drect.Height -= bottomspill;
-		}
-
-	} else {
-		drect = Intersect(drect, dwindow);
-		srect = Intersect(srect, swindow);
-	}
-
-	return(drect.Is_Valid() && srect.Is_Valid());
+	// Blitters copy one sample per source pixel. Clip both rectangles by
+	// the same amount so offsets remain relative to their own windows.
+	auto clip = [](int &dst, int &dlen, int dw, int &src, int &slen, int sw) {
+		if (dw <= 0 || sw <= 0 || dlen <= 0 || slen <= 0) return false;
+		long long left = dst < 0 ? -1LL * dst : 0;
+		if (left < -1LL * src) left = -1LL * src;
+		long long right = dlen < slen ? dlen : slen;
+		if (right > 1LL * dw - dst) right = 1LL * dw - dst;
+		if (right > 1LL * sw - src) right = 1LL * sw - src;
+		if (left >= right) return false;
+		dst += int(left);
+		src += int(left);
+		dlen = slen = int(right - left);
+		return true;
+	};
+	return clip(drect.X, drect.Width, dwindow.Width, srect.X, srect.Width, swindow.Width)
+		&& clip(drect.Y, drect.Height, dwindow.Height, srect.Y, srect.Height, swindow.Height);
 }
 
 // FUNCTION: GAMEMD 0x007BBFF0
@@ -884,14 +709,14 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 		return(false);
 	}
 
-	overlapped = false;
-	if (&source == &dest && srect.Is_Overlapping(drect)) {
-		if (srect.Y < drect.Y || (srect.Y == drect.Y && srect.X < drect.X)) {
-			overlapped = true;
-		}
-	}
+	const Rect dst(dcliprect.Top_Left() + drect.Top_Left(), drect.Width, drect.Height);
+	const Rect src(scliprect.Top_Left() + srect.Top_Left(), srect.Width, srect.Height);
+	if (dst.X < 0 || dst.Y < 0 || dst.X > dest.Get_Width() - dst.Width || dst.Y > dest.Get_Height() - dst.Height ||
+		src.X < 0 || src.Y < 0 || src.X > source.Get_Width() - src.Width || src.Y > source.Get_Height() - src.Height) return false;
+	overlapped = &source == &dest && src.Is_Overlapping(dst) &&
+		(src.Y < dst.Y || (src.Y == dst.Y && src.X < dst.X));
 
-	dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
+	dbuffer = dest.Lock(dst.Top_Left());
 	if (dbuffer == NULL) return(false);
 	sbuffer = source.Lock(scliprect.Top_Left() + srect.Top_Left());
 	if (sbuffer == NULL) {
@@ -905,24 +730,19 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 // FUNCTION: GAMEMD 0x007BC1F0
 bool XSurface::Blit_Plain(Surface & dest, Rect const & destrect, Surface const & source, Rect const & sourcerect)
 {
-	if (dest.Bytes_Per_Pixel() == 1) {
-		return(Bit_Blit(dest, destrect, source, sourcerect, BlitPlain<unsigned char>()));
-	}
-	return(Bit_Blit(dest, destrect, source, sourcerect, BlitPlain<unsigned short>()));
+	return CopyRegion(dest, dest.Get_Rect(), destrect, source, source.Get_Rect(), sourcerect, false);
 }
 
 // FUNCTION: GAMEMD 0x007BC250
 bool XSurface::Blit_Trans(Surface & dest, Rect const & destrect, Surface const & source, Rect const & sourcerect)
 {
-	if (dest.Bytes_Per_Pixel() == 1) {
-		return(Bit_Blit(dest, destrect, source, sourcerect, BlitTrans<unsigned char>()));
-	}
-	return(Bit_Blit(dest, destrect, source, sourcerect, BlitTrans<unsigned short>()));
+	return CopyRegion(dest, dest.Get_Rect(), destrect, source, source.Get_Rect(), sourcerect, true);
 }
 
 // FUNCTION: GAMEMD 0x007BC2B0
 bool Clip_Line_To_Rect(Point2D & point1, Point2D & point2, Rect const & rect)
 {
+	if (!rect.Is_Valid()) return false;
 	int outcode0;
 	int outcode1;
 	int outcodeOut;
@@ -935,8 +755,8 @@ bool Clip_Line_To_Rect(Point2D & point1, Point2D & point2, Rect const & rect)
 	double x1 = point2.X;
 	double y1 = point2.Y;
 
-	double slope_y = (x1 - x0) / (y1 - y0);
-	double slope_x = (y1 - y0) / (x1 - x0);
+	double slope_y = y1 == y0 ? 0 : (x1 - x0) / (y1 - y0);
+	double slope_x = x1 == x0 ? 0 : (y1 - y0) / (x1 - x0);
 
 	outcode0 = Compute_Code(x0, y0, rect);
 	outcode1 = Compute_Code(x1, y1, rect);
@@ -1005,44 +825,3 @@ OutCode Compute_Code(double x, double y, Rect const & rect)
 
 	return(code);
 }
-
-// TEMPLATE: GAMEMD 0x007BC610
-// ?BlitForward@?$BlitTrans@E@@UBEXPAXPBXHH00HH@Z
-// SYNTHETIC: GAMEMD 0x007BC640
-// ??_G?$BlitPlain@E@@UAEPAXI@Z
-// SYNTHETIC: GAMEMD 0x007BC660
-// ??_G?$BlitPlain@G@@UAEPAXI@Z
-// SYNTHETIC: GAMEMD 0x007BC680
-// ??_G?$BlitTrans@E@@UAEPAXI@Z
-// SYNTHETIC: GAMEMD 0x007BC6A0
-// ??_G?$BlitTrans@G@@UAEPAXI@Z
-// TEMPLATE: GAMEMD 0x007BC6C0
-// ?BlitBackward@?$BlitTrans@E@@UBEXPAXPBXHH00H@Z
-// TEMPLATE: GAMEMD 0x007BC6F0
-// ?Blit_Copy_Tinted@?$BlitTrans@E@@UBEXPAXPBXHH00HHG@Z
-// TEMPLATE: GAMEMD 0x007BC720
-// ?Blit_Move_Tinted@?$BlitTrans@E@@UBEXPAXPBXHH00HG@Z
-// TEMPLATE: GAMEMD 0x007BC750
-// ?BlitForward@?$BlitPlain@E@@UBEXPAXPBXHH00HH@Z
-// TEMPLATE: GAMEMD 0x007BC780
-// ?BlitBackward@?$BlitPlain@E@@UBEXPAXPBXHH00H@Z
-// TEMPLATE: GAMEMD 0x007BC7A0
-// ?Blit_Copy_Tinted@?$BlitPlain@E@@UBEXPAXPBXHH00HHG@Z
-// TEMPLATE: GAMEMD 0x007BC7D0
-// ?Blit_Move_Tinted@?$BlitPlain@E@@UBEXPAXPBXHH00HG@Z
-// TEMPLATE: GAMEMD 0x007BC7F0
-// ?BlitForward@?$BlitPlain@G@@UBEXPAXPBXHH00HH@Z
-// TEMPLATE: GAMEMD 0x007BC820
-// ?BlitBackward@?$BlitPlain@G@@UBEXPAXPBXHH00H@Z
-// TEMPLATE: GAMEMD 0x007BC840
-// ?Blit_Copy_Tinted@?$BlitPlain@G@@UBEXPAXPBXHH00HHG@Z
-// TEMPLATE: GAMEMD 0x007BC870
-// ?Blit_Move_Tinted@?$BlitPlain@G@@UBEXPAXPBXHH00HG@Z
-// TEMPLATE: GAMEMD 0x007BC890
-// ?BlitForward@?$BlitTrans@G@@UBEXPAXPBXHH00HH@Z
-// TEMPLATE: GAMEMD 0x007BC8C0
-// ?BlitBackward@?$BlitTrans@G@@UBEXPAXPBXHH00H@Z
-// TEMPLATE: GAMEMD 0x007BC8F0
-// ?Blit_Copy_Tinted@?$BlitTrans@G@@UBEXPAXPBXHH00HHG@Z
-// TEMPLATE: GAMEMD 0x007BC920
-// ?Blit_Move_Tinted@?$BlitTrans@G@@UBEXPAXPBXHH00HG@Z

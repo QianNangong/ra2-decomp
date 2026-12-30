@@ -19,5 +19,3 @@ Surface * PreviewSurface = NULL;
 
 class Tactical;
 Tactical * TacticalMap = NULL;
-
-bool HicolorFlag = true;

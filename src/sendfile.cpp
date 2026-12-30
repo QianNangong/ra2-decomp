@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "file_chunk.h"
 #include <math.h>
 #include "cd.h"
 #include "ccfile.h"
@@ -83,14 +84,14 @@ bool Receive_Remote_File(char * file_name, unsigned int file_length, int gametyp
 
 
 // FUNCTION: GAMEMD 0x00693B70
-bool Get_File_From_Host(char * return_name, int gametype, bool show_progress)
+bool Get_File_From_Host(char * return_name, size_t capacity, int gametype, bool show_progress, DownloadKind kind)
 {
 	unsigned int file_length = 0;
 
 	SerialPacketType send_packet;
-	SerialPacketType receive_packet;
+	SerialPacketType receive_packet = {};
 	GlobalPacketType net_send_packet;
-	GlobalPacketType net_receive_packet;
+	GlobalPacketType net_receive_packet = {};
 	int packet_len;
 	unsigned short product_id;
 
@@ -114,7 +115,7 @@ bool Get_File_From_Host(char * return_name, int gametype, bool show_progress)
 	} else {
 		memset((void *)&net_send_packet, 0, sizeof(net_send_packet));
 		net_send_packet.Command = NET_REQ_SCENARIO;
-		::WideToCharString(net_send_packet.Name, Session.Players[0]->Name, -1);
+		::WideToCharString(net_send_packet.Name, Session.Players[0]->Name, sizeof(net_send_packet.Name));
 		if (Session.Type == GAME_IPX) {
 			Ipx.Send_Global_Message(&net_send_packet, sizeof(net_send_packet), 1, &Session.HostAddress);
 		} else {
@@ -138,10 +139,11 @@ bool Get_File_From_Host(char * return_name, int gametype, bool show_progress)
 		do {
 			Call_Back();
 
-			if (NullModem.Get_Message((void *)&receive_packet, &packet_len) > 0) {
+			packet_len = sizeof(receive_packet);
+			if (NullModem.Get_Message(&receive_packet, &packet_len) > 0 && packet_len == sizeof(receive_packet)) {
 				if (receive_packet.Command == SERIAL_FILE_INFO) {
-					strcpy(return_name, receive_packet.ScenarioInfo.ShortFileName);
-					file_length = receive_packet.ScenarioInfo.FileLength;
+					if (!FileChunk::ReadName(receive_packet.FileInfo, return_name, capacity, kind, MAX_SEND_FILE_PACKET_SIZE)) return false;
+					file_length = receive_packet.FileInfo.Length;
 					DebugString("Host responded with file info\n");
 					DebugString("File name is %s\n", return_name);
 					break;
@@ -152,7 +154,9 @@ bool Get_File_From_Host(char * return_name, int gametype, bool show_progress)
 		do {
 			Call_Back();
 			int receive_packet_length = sizeof(net_receive_packet);
-			if (Ipx.Get_Global_Message(&net_receive_packet, &receive_packet_length, &sender_address, &product_id)) {
+			if (Ipx.Get_Global_Message(&net_receive_packet, &receive_packet_length, &sender_address, &product_id)
+					&& receive_packet_length == sizeof(net_receive_packet)) {
+				net_receive_packet.Name[sizeof(net_receive_packet.Name) - 1] = 0;
 				bool from_host = sender_address.Is_Same_Node(Session.HostAddress);
 				if (Session.Type == GAME_INTERNET) {
 					User * owner = Get_Channel_Host();
@@ -163,8 +167,8 @@ bool Get_File_From_Host(char * return_name, int gametype, bool show_progress)
 					}
 				}
 				if (net_receive_packet.Command == NET_FILE_INFO && from_host) {
-					strcpy(return_name, net_receive_packet.ScenarioInfo.ShortFileName);
-					file_length = net_receive_packet.ScenarioInfo.FileLength;
+					if (!FileChunk::ReadName(net_receive_packet.FileInfo, return_name, capacity, kind, MAX_SEND_FILE_PACKET_SIZE)) return false;
+					file_length = net_receive_packet.FileInfo.Length;
 					DebugString("Host responded with file info\n");
 					DebugString("File name is %s\n", return_name);
 					break;
@@ -191,7 +195,7 @@ bool Get_File_From_Host(char * return_name, int gametype, bool show_progress)
 	} else {
 		memset((void *)&net_send_packet, 0, sizeof(net_send_packet));
 		net_send_packet.Command = NET_FILE_INFO_ACK;
-		strcpy(net_send_packet.Name, Wide_To_Narrow(Session.Players[0]->Name));
+		::WideToCharString(net_send_packet.Name, Session.Players[0]->Name, sizeof(net_send_packet.Name));
 		if (Session.Type == GAME_INTERNET) {
 			User * owner = Get_Channel_Host();
 			if (owner != NULL) {
@@ -221,29 +225,12 @@ bool Receive_Remote_File(char * file_name, unsigned int file_length, int gametyp
 	CDTimerClass<SystemTimerClass> response_timer;
 	unsigned short product_id;
 	IPXAddressClass sender_address;
-	bool return_code = false;
-	int received_count;
-	int progress;
-	int packet_len;
-
-	RemoteFileTransferType * receive_packet = new RemoteFileTransferType;
-
+	constexpr int payload = MAX_SEND_FILE_PACKET_SIZE;
+	if (!FileChunk::Fits(file_length, payload)) return false;
+	FileChunk::Receiver file(file_length, payload);
+	RemoteFileTransferType packet{};
+	const bool serial = gametype == GAME_MODEM || gametype == GAME_NULL_MODEM;
 	DebugString("Receiving download of file %s\n", file_name);
-
-	RawFileClass save_file(file_name);
-	if (save_file.Is_Available()) save_file.Delete();
-	save_file.Open(FileClass::WRITE);
-
-	int total_blocks = file_length / (MAX_SEND_FILE_PACKET_SIZE);
-	if (file_length % (MAX_SEND_FILE_PACKET_SIZE)) {
-		total_blocks++;
-	}
-
-	char * block_received = new char[total_blocks];
-	memset(block_received, 0, total_blocks);
-	received_count = 0;
-
-	char * file_buffer = new char[file_length];
 
 	if (show_progress) {
 		Progress.Initialize(100, 1, NULL);
@@ -254,354 +241,179 @@ bool Receive_Remote_File(char * file_name, unsigned int file_length, int gametyp
 		Progress.Set_Progress_Percent(0, 0);
 	}
 
-	response_timer = Send_Timeout_For_Type(gametype);
 	if (Session.Type == GAME_INTERNET) {
 		Ipx.Save_Timing();
 		Ipx.Set_External_Timing(2 * TIMER_SECOND, -1, 20 * TIMER_SECOND);
 	}
 	response_timer = Send_Timeout_For_Type(gametype);
-	progress = 0;
-	while (true) {
-		if (gametype == GAME_MODEM || gametype == GAME_NULL_MODEM) {
-			Windows_Message_Handler();
-			Call_Back();
+	while (response_timer && !file.Complete()) {
+		Windows_Message_Handler();
+		Call_Back();
 
-			if (NullModem.Get_Message((void *)receive_packet, &packet_len) > 0) {
-				if (receive_packet->Command == SERIAL_FILE_CHUNK) {
-					if (!block_received[receive_packet->BlockNumber]) {
-						block_received[receive_packet->BlockNumber] = true;
-						received_count++;
-						progress += 100;
-						response_timer = RESPONSE_TIMEOUT / 2;
-						DebugString("Received file chunk %d\n", receive_packet->BlockNumber);
-						memcpy(file_buffer + (MAX_SEND_FILE_PACKET_SIZE) * receive_packet->BlockNumber,
-							receive_packet->RawData, receive_packet->BlockLength);
-						if (show_progress) {
-							Progress.Set_Progress_Percent(0, progress / total_blocks);
-						}
-						if (received_count == total_blocks) {
-							if (show_progress) {
-								Progress.Set_Progress_Percent(0, 100);
-							}
-							return_code = true;
-							break;
-						}
-					}
-				}
-			}
+		int length = sizeof(packet);
+		if (serial) {
+			if (NullModem.Get_Message(&packet, &length) <= 0 || length < offsetof(RemoteFileTransferType, RawData)
+				|| packet.Command != SERIAL_FILE_CHUNK) continue;
 		} else {
-			Windows_Message_Handler();
-			Call_Back();
-
-			int receive_packet_length = sizeof(RemoteFileTransferType);
-			if (Ipx.Get_Global_Message(receive_packet, &receive_packet_length, &sender_address, &product_id)) {
-				bool from_host = sender_address.Is_Same_Node(Session.HostAddress);
-				if (Session.Type == GAME_INTERNET) {
-					User * owner = Get_Channel_Host();
-					if (owner != NULL && stricmp((char *)owner->name, receive_packet->Name) == 0) {
-						from_host = true;
-					} else {
-						from_host = false;
-					}
-				}
-				if (receive_packet->Command == (SerialCommandType)NET_FILE_CHUNK && from_host) {
-					if (!block_received[receive_packet->BlockNumber]) {
-						block_received[receive_packet->BlockNumber] = true;
-						received_count++;
-						progress += 100;
-						response_timer = Send_Timeout_For_Type(gametype) / 2;
-						int time_left = response_timer;
-						DebugString("Received file chunk %d/%d with %d seconds left\n",
-							receive_packet->BlockNumber, total_blocks, time_left);
-						memcpy(file_buffer + (MAX_SEND_FILE_PACKET_SIZE) * receive_packet->BlockNumber,
-							receive_packet->RawData, receive_packet->BlockLength);
-						if (show_progress) {
-							Progress.Set_Progress_Percent(0, progress / total_blocks);
-						}
-						if (received_count == total_blocks) {
-							return_code = true;
-							if (show_progress) {
-								Progress.Set_Progress_Percent(0, 100);
-							}
-							break;
-						}
-					}
-				}
+			if (!Ipx.Get_Global_Message(&packet, &length, &sender_address, &product_id)
+				|| length < offsetof(RemoteFileTransferType, RawData) || packet.Command != (SerialCommandType)NET_FILE_CHUNK) continue;
+			if (Session.Type == GAME_INTERNET) {
+				User *owner = Get_Channel_Host();
+				packet.Name[sizeof(packet.Name) - 1] = 0;
+				if (!owner || stricmp(reinterpret_cast<char *>(owner->name), packet.Name)) continue;
+			} else if (!sender_address.Is_Same_Node(Session.HostAddress)) {
+				continue;
 			}
 		}
-		if (!response_timer) {
-			break;
+
+		if (file.Accept(packet, length)) {
+			response_timer = Send_Timeout_For_Type(gametype) / 2;
+			if (show_progress) Progress.Set_Progress_Percent(0, file.Percent());
 		}
 	}
+	if (Session.Type == GAME_INTERNET) Ipx.Restore_Timing();
 
-	if (Session.Type == GAME_INTERNET) {
-		Ipx.Restore_Timing();
-	}
-	save_file.Write(file_buffer, file_length);
-	delete[] file_buffer;
-	delete[] block_received;
-
-	if (return_code) {
-		DebugString("File download completed OK\n");
-	} else {
-		DebugString("File download failed to complete\n");
-	}
-	save_file.Close();
-	DebugString("Download file closed\n");
-
-	if (!return_code && save_file.Is_Available()) {
-		save_file.Delete();
-		DebugString("Partial file deleted\n");
-	}
-
-	delete receive_packet;
-	return return_code;
+	if (!file.Complete()) return false;
+	// A failed or interrupted transfer leaves an existing local map intact.
+	char temporary[MAX_PATH];
+	if (!GetTempFileNameA(".", "R2F", 0, temporary)) return false;
+	RawFileClass output(temporary);
+	const bool written = output.Open(FileClass::WRITE) && output.Write(file.Data(), file_length) == int(file_length);
+	output.Close();
+	if (written && MoveFileExA(temporary, file_name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+	DeleteFileA(temporary);
+	return false;
 }
 
 // FUNCTION: GAMEMD 0x00694760
 bool Send_Remote_File(char const * file_name, int gametype, bool send_to_all, bool show_progress)
 {
-	CDTimerClass<SystemTimerClass> response_timer;
-	bool return_code = false;
+	constexpr int payload = MAX_SEND_FILE_PACKET_SIZE;
+	static_assert(sizeof(RemoteFileTransferType) <= MAX_SERIAL_PACKET_SIZE);
+	static_assert(sizeof(SerialPacketType) <= MAX_SERIAL_PACKET_SIZE);
+	static_assert(sizeof(GlobalPacketType) <= MAX_IPX_PACKET_SIZE);
 
-	DebugString("Send file %s to clients\n", file_name);
+	const bool serial = gametype == GAME_MODEM || gametype == GAME_NULL_MODEM;
+	if (!file_name || !*file_name) return false;
+	CCFileClass source(file_name);
+	if (!source.Is_Available() || !source.Open(FileClass::READ)) return false;
+	const int bytes = source.Size();
+	FileChunk::Metadata descriptor{};
+	if (bytes <= 0 || !FileChunk::Describe(descriptor, file_name, bytes, payload)) return false;
 
-	int file_length;
-	int block_number;
-	int total_blocks;
-	int progress;
-
-	int packetlen;
-	unsigned short product_id;
-
-	char send_packet[offsetof(RemoteFileTransferType, RawData) + MAX_SEND_FILE_PACKET_SIZE];
-	SerialPacketType file_info;
-	GlobalPacketType net_file_info;
-
-	GlobalPacketType net_receive_packet;
-	SerialPacketType serial_receive_packet;
-
-	CCFileClass send_file(file_name);
-
-	if (!send_file.Is_Available()) {
-		return(false);
-	}
-	file_length = send_file.Size();
-
-	response_timer = RESPONSE_TIMEOUT;
-
-	DebugString("Sending file info to clients\n");
-
-	if (gametype == GAME_MODEM || gametype == GAME_NULL_MODEM) {
-		file_info.Command = SERIAL_FILE_INFO;
-		strcpy(file_info.ScenarioInfo.ShortFileName, file_name);
-		file_info.ScenarioInfo.FileLength = file_length;
-
-		NullModem.Send_Message(&file_info, sizeof(file_info), 1);
-		while (NullModem.Num_Send() > 0 && response_timer) {
-			Call_Back();
+	// Call_Back pumps the lobby and can change the player list. Keep the
+	// intended recipients and only count one acknowledgement from each.
+	struct Recipient {
+		wchar_t Name[MPLAYER_NAME_MAX];
+		IPXAddressClass Address;
+		bool Ready;
+	};
+	Recipient recipients[MAX_PLAYERS]{};
+	const int count = serial ? 1 : send_to_all ? Session.Players.Count() - 1 : Session.RequestCount;
+	if (count <= 0 || count > MAX_PLAYERS) return false;
+	if (!serial) {
+		for (int i = 0; i < count; ++i) {
+			const int player = send_to_all ? i + 1 : Session.ScenarioRequests[i];
+			if (player <= 0 || player >= Session.Players.Count()) return false;
+			wcsncpy_s(recipients[i].Name, Session.Players[player]->Name, _TRUNCATE);
+			recipients[i].Address = Session.Players[player]->Address;
 		}
-	} else {
-		net_file_info.Command = NET_FILE_INFO;
-		strcpy(net_file_info.ScenarioInfo.ShortFileName, file_name);
-		net_file_info.ScenarioInfo.FileLength = file_length;
-		strcpy(net_file_info.Name, Wide_To_Narrow(Session.Players[0]->Name));
-
-		if (send_to_all) {
-			for (int i = 1; i < Session.Players.Count(); i++) {
-				do {
-					Call_Back();
-				} while (Ipx.Send_Global_Message_To_Name(&net_file_info, sizeof(GlobalPacketType),
-					1, Session.Players[i]->Name) == 0 && response_timer);
+	}
+	CDTimerClass<SystemTimerClass> timeout(RESPONSE_TIMEOUT);
+	auto send = [&](void *packet, int size) {
+		for (int i = 0; i < count; ++i) {
+			while (timeout) {
+				const int result = serial ? NullModem.Send_Message(packet, size, 1) :
+					Ipx.Send_Global_Message_To_Name(packet, size, 1, recipients[i].Name);
+				if (result) break;
+				Call_Back();
 			}
+			if (!timeout) return false;
+		}
+		return true;
+	};
+
+	if (serial) {
+		SerialPacketType info{};
+		info.Command = SERIAL_FILE_INFO;
+		info.FileInfo = descriptor;
+		if (!send(&info, sizeof(info))) return false;
+	} else {
+		GlobalPacketType info{};
+		info.Command = NET_FILE_INFO;
+		info.FileInfo = descriptor;
+		::WideToCharString(info.Name, Session.Players[0]->Name, sizeof(info.Name));
+		if (!send(&info, sizeof(info))) return false;
+	}
+
+	int ready = 0;
+	timeout = RESPONSE_TIMEOUT;
+	while (timeout && ready < count) {
+		Call_Back();
+		if (serial) {
+			SerialPacketType reply{};
+			int length = sizeof(reply);
+			if (NullModem.Get_Message(&reply, &length) > 0 && length == sizeof(reply) &&
+					reply.Command == SERIAL_FILE_INFO_ACK) ++ready;
 		} else {
-			for (int i = 0; i < Session.RequestCount; i++) {
-				do {
-					Call_Back();
-					DebugString("Sending file info packet to player %d\n", Session.Players[Session.ScenarioRequests[i]]->Name);
-				} while (Ipx.Send_Global_Message_To_Name(&net_file_info, sizeof(GlobalPacketType),
-					1, Session.Players[Session.ScenarioRequests[i]]->Name) == 0 && response_timer);
+			GlobalPacketType reply{};
+			int length = sizeof(reply);
+			IPXAddressClass from;
+			unsigned short product;
+			if (!Ipx.Get_Global_Message(&reply, &length, &from, &product) ||
+				length != sizeof(reply) || reply.Command != NET_FILE_INFO_ACK) continue;
+			for (int i = 0; i < count; ++i) {
+				auto &recipient = recipients[i];
+				if (recipient.Ready || stricmp(reply.Name, Wide_To_Narrow(recipient.Name))) continue;
+				if (gametype != GAME_INTERNET && !from.Is_Same_Node(recipient.Address)) continue;
+				recipient.Ready = true;
+				++ready;
+				break;
 			}
 		}
-
-		while (Ipx.Global_Num_Send() > 0 && response_timer) {
-			Call_Back();
-		}
 	}
-
-	if (!response_timer) {
-		DebugString("File info send timed out\n");
-		return(false);
-	}
-
-	IPXAddressClass sender_address;
-
-	int count;
-	int acks = 0;
-	if (send_to_all) {
-		count = Session.Players.Count() - 1;
-	} else {
-		count = Session.RequestCount;
-	}
-
-	response_timer = RESPONSE_TIMEOUT;
-
-	if (gametype == GAME_MODEM || gametype == GAME_NULL_MODEM) {
-		do {
-			Call_Back();
-			if (NullModem.Get_Message(&serial_receive_packet, &packetlen) > 0) {
-				if (serial_receive_packet.Command == SERIAL_FILE_INFO_ACK) {
-					DebugString("Client responded with file info ack\n");
-					break;
-				}
-			}
-		} while (response_timer && !(count <= 0));
-	} else {
-		int net_packetlen;
-		do {
-			Call_Back();
-			net_packetlen = sizeof(net_receive_packet);
-			if (Ipx.Get_Global_Message(&net_receive_packet, &net_packetlen, &sender_address, &product_id)) {
-				if (net_receive_packet.Command == NET_FILE_INFO_ACK) {
-					acks++;
-				}
-			}
-		} while (response_timer && acks < count);
-	}
-
-	total_blocks = (file_length + (MAX_SEND_FILE_PACKET_SIZE) - 1) / (MAX_SEND_FILE_PACKET_SIZE);
-
-	send_file.Open(FileClass::READ);
-
-	block_number = 0;
+	if (ready != count) return false;
 
 	if (show_progress) {
 		Progress.Initialize(100, 1, NULL);
 		Progress.Set_Graphic_Data("PROGBARM.SHP", NULL, NULL);
-		Progress.Set_Layout(Point2D(-1, -1), StringTable::LoadString("GUI:MapTransfer", NULL, "D:\\ra2mdpost\\SendFile.CPP", 0x292), false, true);
+		Progress.Set_Layout(Point2D(-1, -1), StringTable::LoadString("GUI:MapTransfer", NULL, __FILE__, __LINE__), false, true);
 		Darken_Surface(NULL, true);
 		Progress.Display_Progress();
 		Progress.Set_Progress_Percent(0, 0);
 	}
-
-	response_timer = Send_Timeout_For_Type(gametype);
-	if (Session.Type == GAME_INTERNET) {
+	if (gametype == GAME_INTERNET) {
 		Ipx.Save_Timing();
 		Ipx.Set_External_Timing(4 * TIMER_SECOND, -1, 20 * TIMER_SECOND);
 	}
-	response_timer = Send_Timeout_For_Type(gametype);
-	progress = 0;
 
-	RemoteFileTransferType & packet = (RemoteFileTransferType &)send_packet;
-	while (response_timer) {
-		if (gametype == GAME_MODEM || gametype == GAME_NULL_MODEM) {
-			Windows_Message_Handler();
-			Call_Back();
-
-			if (block_number < total_blocks) {
-				if (NullModem.Num_Send() < 2) {
-					packet.Command = SERIAL_FILE_CHUNK;
-					packet.BlockNumber = block_number;
-					if (file_length < (MAX_SEND_FILE_PACKET_SIZE)) {
-						packet.BlockLength = file_length;
-					} else {
-						packet.BlockLength = MAX_SEND_FILE_PACKET_SIZE;
-					}
-
-					file_length -= packet.BlockLength;
-
-					if (send_file.Read(&packet.RawData[0], packet.BlockLength) == packet.BlockLength) {
-						DebugString("Sending file chunk %d/%d, %d sec left\n", block_number, total_blocks, (int)response_timer);
-						NullModem.Send_Message(&send_packet, sizeof(send_packet), 1);
-					}
-
-					block_number++;
-					progress += 100;
-
-					if (show_progress) {
-						Progress.Set_Progress_Percent(0, progress / total_blocks);
-					}
-				}
-			} else {
-				if (NullModem.Num_Send() == 0) {
-					return_code = true;
-					if (show_progress) {
-						Progress.Set_Progress_Percent(0, 100);
-					}
-					break;
-				}
-			}
-		} else {
-			Windows_Message_Handler();
-			Call_Back();
-			if (block_number < total_blocks) {
-				if (Ipx.Global_Num_Send() < 10) {
-					packet.Command = (SerialCommandType)NET_FILE_CHUNK;
-					packet.BlockNumber = block_number;
-					if (file_length < (MAX_SEND_FILE_PACKET_SIZE)) {
-						packet.BlockLength = file_length;
-					} else {
-						packet.BlockLength = MAX_SEND_FILE_PACKET_SIZE;
-					}
-					strcpy(packet.Name, Wide_To_Narrow(Session.Players[0]->Name));
-
-					file_length -= packet.BlockLength;
-
-					if (send_file.Read(&packet.RawData[0], packet.BlockLength) == packet.BlockLength) {
-						DebugString("Sending file chunk %d/%d, %d sec left\n", block_number, total_blocks, (int)response_timer);
-
-						if (send_to_all) {
-							for (int i = 1; i < Session.Players.Count(); i++) {
-								int ret;
-								do {
-									ret = Ipx.Send_Global_Message_To_Name(&send_packet, sizeof(send_packet),
-										1, Session.Players[i]->Name);
-									Call_Back();
-								} while (ret == 0);
-							}
-						} else {
-							for (int i = 0; i < Session.RequestCount; i++) {
-								int ret;
-								do {
-									ret = Ipx.Send_Global_Message_To_Name(&send_packet, sizeof(send_packet),
-										1, Session.Players[Session.ScenarioRequests[i]]->Name);
-									Call_Back();
-								} while (ret == 0);
-							}
-						}
-					}
-
-					block_number++;
-					progress += 100;
-
-					if (show_progress) {
-						Progress.Set_Progress_Percent(0, progress / total_blocks);
-					}
-				}
-			} else {
-				if (Ipx.Global_Num_Send() != 0) {
-					continue;
-				}
-
-				if (Ipx.Global_Num_Send() == 0) {
-					DebugString("We sent the file properly with %d seconds left!\n", (int)response_timer);
-					return_code = true;
-					if (show_progress) {
-						Progress.Set_Progress_Percent(0, 100);
-					}
-					break;
-				}
-			}
+	const int blocks = (bytes + payload - 1) / payload;
+	int block = 0;
+	timeout = Send_Timeout_For_Type(gametype);
+	while (timeout) {
+		Windows_Message_Handler();
+		Call_Back();
+		const int pending = serial ? NullModem.Num_Send() : Ipx.Global_Num_Send();
+		if (block == blocks) {
+			if (!pending) break;
+			continue;
 		}
+		if (pending >= (serial ? 2 : 10)) continue;
+		RemoteFileTransferType packet{};
+		packet.Command = serial ? SERIAL_FILE_CHUNK : (SerialCommandType)NET_FILE_CHUNK;
+		if (!serial) ::WideToCharString(packet.Name, Session.Players[0]->Name, sizeof(packet.Name));
+		packet.BlockNumber = static_cast<unsigned short>(block);
+		const int left = bytes - block * payload;
+		packet.BlockLength = static_cast<unsigned short>(left < payload ? left : payload);
+		if (source.Read(packet.RawData, packet.BlockLength) != packet.BlockLength ||
+			!send(&packet, sizeof(packet))) break;
+		++block;
+		timeout = Send_Timeout_For_Type(gametype);
+		if (show_progress) Progress.Set_Progress_Percent(0, block * 100 / blocks);
 	}
 
-	if (Session.Type == GAME_INTERNET) {
-		Ipx.Restore_Timing();
-	}
-
-	DebugString("File upload completed - %s\n", return_code ? "success" : "failure");
-
-	return(return_code);
+	if (gametype == GAME_INTERNET) Ipx.Restore_Timing();
+	return timeout && block == blocks;
 }
 
 

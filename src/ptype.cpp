@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "savefields.h"
 #include "geometry.h"
 #include "ptype.h"
 #include "ccini.h"
@@ -226,24 +227,24 @@ HRESULT STDMETHODCALLTYPE ParticleTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) ParticleTypeClass(NoInitClass());
-
 		Swizzle_Pointer(&Warhead);
 
 		int count = 0;
 
-		HRESULT hr = stream->Read(&count, sizeof(count), NULL);
+		HRESULT hr = save::ReadCount(stream, count);
 		if (FAILED(hr)) {
 			return(hr);
 		}
 
+		ColorList.Clear();
+		if (count && !ColorList.Resize(count)) return save::Error(stream, E_OUTOFMEMORY);
 		for (int index = 0; index < count; index++) {
 			RGBClass obj;
-			hr = stream->Read(&obj, sizeof(obj), NULL);
+			hr = save::Read(stream, obj);
 			if (FAILED(hr)) {
 				return(hr);
 			}
-			ColorList.Add(obj);
+			if (!ColorList.Add(obj)) return save::Error(stream, E_OUTOFMEMORY);
 		}
 
 		Fetch_Normal_Image();
@@ -261,15 +262,15 @@ HRESULT STDMETHODCALLTYPE ParticleTypeClass::Save(IStream * stream, BOOL cleardi
 		int index;
 		int count = ColorList.Count();
 
-		HRESULT hr = stream->Write(&count, sizeof(count), NULL);
+		HRESULT hr = save::WriteCount(stream, count);
 		if (FAILED(hr)) {
 			return(hr);
 		}
 
 		for (index = 0; index < count; index++) {
-			hr = stream->Write(&ColorList[index], sizeof(ColorList[index]), NULL);
+			hr = save::Write(stream, ColorList[index]);
 			if (FAILED(hr)) {
-				return(S_OK);
+				return hr;
 			}
 		}
 

@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "ftimer.h"
 #include "_timer.h"
 #include "audattr.h"
@@ -815,7 +816,7 @@ bool SessionClass::Log_To_File(FILE * out)
 		Session.Options.ScenarioIndex = 0;
 	}
 
-	fprintf(out, "Scenario = %s\n", Session.Scenarios[Session.Options.ScenarioIndex]->Description());
+	fprintf(out, "Scenario = %ls\n", Session.Scenarios[Session.Options.ScenarioIndex]->Description());
 	fprintf(out, "Handle = %s\n", Handle);
 
 	for (i = 0; i < NumPlayers; i++) {
@@ -1669,38 +1670,15 @@ void GameOptionsType::Reset_AI(void)
 // FUNCTION: GAMEMD 0x0069B560
 bool GameOptionsType::Save(IStream * stream) const
 {
-	if (stream != NULL) {
-		unsigned int size = sizeof(*this);
-		HRESULT res = stream->Write(&size, sizeof(size), NULL);
-		if (SUCCEEDED(res)) {
-			res = stream->Write(this, size, NULL);
-			if (SUCCEEDED(res)) {
-				return(true);
-			}
-		}
-	}
-
-	return(false);
+	return stream && SUCCEEDED(save::Write(stream, *this));
 }
 
 // FUNCTION: GAMEMD 0x0069B5B0
 bool GameOptionsType::Load(IStream * stream)
 {
-	if (stream != NULL) {
-		unsigned int size;
-		HRESULT res = stream->Read(&size, sizeof(size), NULL);
-		if (SUCCEEDED(res)) {
-			if (size == sizeof(*this)) {
-				res = stream->Read(this, size, NULL);
-				ScenarioIndex = -1;
-				if (SUCCEEDED(res)) {
-					return(true);
-				}
-			}
-		}
-	}
-
-	return(false);
+	if (!stream || FAILED(save::Read(stream, *this))) return false;
+	ScenarioIndex = -1;
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x0069B600
@@ -2020,7 +1998,7 @@ void SessionClass::Allocate_Player_Ports(void)
 
 	memset(used, 0, sizeof(used));
 
-	for (i = 0; i < ordered.Count(); i++) {
+	for (int i = 0; i < ordered.Count(); i++) {
 		if (!used[i]) {
 			IPXAddressClass address = ordered[i]->Address;
 
@@ -2065,7 +2043,7 @@ void SessionClass::Allocate_Player_Ports(void)
 		Slots[Player_To_Slot(0)]->Address.Set_Port(PortNumberOverride);
 	}
 
-	for (i = 0; i < Players.Count(); i++) {
+	for (int i = 0; i < Players.Count(); i++) {
 		PlayerPorts[i] = Players[i]->Address.Get_Port();
 		if (PlayerPorts[i] == 0) {
 			PlayerPorts[i] = 1234;
@@ -2076,7 +2054,7 @@ void SessionClass::Allocate_Player_Ports(void)
 	NetNodeType own_node;
 	own_address.Get_Node(own_node);
 
-	for (i = 1; i < Players.Count(); i++) {
+	for (int i = 1; i < Players.Count(); i++) {
 		if (own_address.Is_Same_Node(Players[i]->Address)) {
 			DebugString(
 				"%s has the same IP address as me\n",

@@ -186,8 +186,8 @@ Tactical::Tactical(void) :
 	EndGameGraphicsFrame = -1;
 
 	CoordToPixelMatrix.Make_Identity();
-	CoordToPixelMatrix.Rotate_X(RAD_60);
-	CoordToPixelMatrix.Rotate_Z(RAD_45);
+	CoordToPixelMatrix.Rotate_X(static_cast<float>(RAD_60));
+	CoordToPixelMatrix.Rotate_Z(static_cast<float>(RAD_45));
 	CoordToPixelMatrix.Scale(ISO_TILE_PIXEL_W / (float)CELL_LEPTON_DIAG);
 
 	float x_scale = 8.5334f;
@@ -1118,7 +1118,7 @@ void Tactical::Draw_Screen_Text(wchar_t const * text)
 			return;
 		}
 	}
-	if (!CompositeSurface->Is_Direct_Draw()) {
+	if (!CompositeSurface || CompositeSurface->Bytes_Per_Pixel() != sizeof(Pixel32)) {
 		return;
 	}
 
@@ -1861,8 +1861,8 @@ void Tactical::Draw_Sparkles(Rect const & area, Rect const & cliprect)
 	static unsigned _lasttime = 0;
 	Point2DStruct pixel = {0, 0};
 
-	if (FPSCounter::CurrentFrameRate >= Detail::GetMinFrameRate() && LogicalSurface->Bytes_Per_Pixel() == 2 && Options.DetailLevel != 0) {
-		unsigned short * buffer = (unsigned short *)LogicalSurface->Lock();
+	if (FPSCounter::CurrentFrameRate >= Detail::GetMinFrameRate() && LogicalSurface->Bytes_Per_Pixel() == sizeof(Pixel32) && Options.DetailLevel != 0) {
+		Pixel32 * buffer = (Pixel32 *)LogicalSurface->Lock();
 		if (buffer != NULL) {
 			unsigned now = timeGetTime();
 			unsigned elapsed = now - _lasttime;
@@ -1908,7 +1908,7 @@ void Tactical::Draw_Sparkles(Rect const & area, Rect const & cliprect)
 								pixel.Y += fx->OffsetY;
 								if (cliprect.Is_Point_Within(Point2D(pixel))) {
 									fx->Update(elapsed);
-									((unsigned short *)((char *)buffer + pixel.Y * pitch))[pixel.X] = DSurface::Build_Hicolor_Pixel(fx->Current[0], fx->Current[1], fx->Current[2]);
+									((Pixel32 *)((char *)buffer + pixel.Y * pitch))[pixel.X] = DSurface::Build_Hicolor_Pixel(fx->Current[0], fx->Current[1], fx->Current[2]);
 								}
 							}
 						}
@@ -2881,7 +2881,7 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 		ObjectClass * object = CurrentObject[index];
 		if (object->Fetch_RTTI() == RTTI_BUILDING && object->IsActive && object->IsSelected) {
 			BuildingClass * building = (BuildingClass *)object;
-			if (building->House == PlayerPtr && building->Is_Move_Override() &&
+			if (building->House == PlayerPtr && building->Get_Mission() != MISSION_DECONSTRUCTION && building->Is_Move_Override() &&
 				building->ArchiveTarget != NULL) {
 				Coord center = building->Center_Coord();
 				Point2D start;
@@ -2936,8 +2936,8 @@ void Tactical::Draw_Waypoints(bool inshroud)
 		return;
 	}
 
-	unsigned short * table = (unsigned short *)MouseDrawer->Get_Translate_Table();
-	unsigned short saved_colors[8];
+	Pixel32 * table = MouseDrawer->Get_Translate_Table();
+	Pixel32 saved_colors[8];
 	memcpy(saved_colors, table + 1, sizeof(saved_colors));
 
 	static ShapeSet const * mouseshapes = NULL;
@@ -3129,8 +3129,6 @@ HRESULT STDMETHODCALLTYPE Tactical::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) Tactical(NoInitClass());
-
 		SelectableCount = 0;
 		for (int i = 0; i < CellRedrawCount; i++) {
 			Swizzle_Pointer(&CellRedraw[i]);
@@ -3145,11 +3143,7 @@ HRESULT STDMETHODCALLTYPE Tactical::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x006DBE00
 HRESULT STDMETHODCALLTYPE Tactical::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 

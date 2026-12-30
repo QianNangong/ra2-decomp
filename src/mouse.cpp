@@ -5,6 +5,7 @@
 
 
 #include "always.h"
+#include "savefields.h"
 #include "geometry.h"
 #include "mouse.h"
 #include "_mixfile.h"
@@ -95,11 +96,11 @@ void MouseClass::Revert_Mouse_Shape(void)
 // FUNCTION: GAMEMD 0x005BDAB0
 void MouseClass::Mouse_Small(bool wsmall)
 {
-	if (IsSmall == wsmall) {
-		return;
-	}
-
+	MouseStruct const &control = MouseControl[CurrentMouseShape];
+	wsmall = wsmall && control.SmallFrame >= 0;
+	if (IsSmall == wsmall) return;
 	IsSmall = wsmall;
+	Frame = 0;
 
 	MouseCursor->Set_Cursor(Get_Mouse_Hotspot(CurrentMouseShape), MouseShapes, Get_Mouse_Current_Frame(CurrentMouseShape, wsmall));
 }
@@ -179,12 +180,8 @@ void MouseClass::AI(KeyNumType &input, Point2D const & xy)
 
 	if (control->FrameRate && Timer == 0) {
 
-		Frame++;
-		if (IsSmall) {
-			Frame %= control->SmallFrameCount;
-		} else {
-			Frame %= control->FrameCount;
-		}
+		const int count = IsSmall ? control->SmallFrameCount : control->FrameCount;
+		Frame = count > 1 ? (Frame + 1) % count : 0;
 		Timer = control->FrameRate;
 
 		MouseCursor->Set_Cursor(Get_Mouse_Hotspot(CurrentMouseShape), MouseShapes, Get_Mouse_Current_Frame(CurrentMouseShape, IsSmall));
@@ -212,7 +209,7 @@ void MouseClass::Init_Clear(void)
 
 static HRESULT Read_Cell(IStream * stream, Cell & cell)
 {
-	return stream->Read(&cell, sizeof(cell), NULL);
+	return save::Read(stream, cell);
 }
 
 // FUNCTION: GAMEMD 0x005BDF70
@@ -226,18 +223,16 @@ HRESULT MouseClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		int theater;
-		result = stream->Read(&theater, sizeof(theater), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
+		result = save::Read(stream, theater);
+		if (FAILED(result) || theater != Scen->Theater) return STG_E_READFAULT;
 
 		LastTheater = THEATER_NONE;
 
 		Free_Cells();
 
-		delete CellSubzones;
+		delete[] CellSubzones;
 		CellSubzones = NULL;
-		delete CellZones;
+		delete[] CellZones;
 		CellZones = NULL;
 		delete ZoneAdjacency;
 		ZoneAdjacency = NULL;
@@ -247,7 +242,7 @@ HRESULT MouseClass::Load(IStream * stream)
 		}
 
 		for (i = 0; i < MZONE_COUNT; i++) {
-			delete Zones[i];
+			delete[] Zones[i];
 			Zones[i] = NULL;
 		}
 
@@ -260,22 +255,21 @@ HRESULT MouseClass::Load(IStream * stream)
 
 		Array.Clear();
 
-		result = stream->Read(this, sizeof(*this), NULL);
+		result = save::Read(stream, *this);
 		if (FAILED(result)) {
 			return(result);
 		}
 
-		new (this) MouseClass(NoInitClass());
+		if (ZoneCount < 0 || ZoneCount > 65535 || XSize != MAP_CELL_W || YSize != MAP_CELL_H || Size != MAP_CELL_TOTAL ||
+			PlayRect.Width <= 0 || PlayRect.Height <= 0 ||
+			PlayRect.Width > MAP_CELL_W || PlayRect.Height > MAP_CELL_H ||
+			PlayRect.Width + PlayRect.Height >= MAP_CELL_W) return STG_E_READFAULT;
+		const int extent = PlayRect.Width + PlayRect.Height + 1;
+		if (CellZoneCount != extent * extent) return STG_E_READFAULT;
 
-		for (i = 0; i < SidebarClass::STRIPS; i++) {
-			for (int j = 0; j < SidebarClass::StripClass::MAX_BUILDABLES; j++) {
-				Swizzle_Pointer(&Column[i].Buildables[j].Factory);
-			}
-		}
-
-		Swizzle_Pointer(&PendingObjectPtr);
-		Swizzle_Pointer(&PendingObject);
-		Swizzle_Pointer(&FollowingObjectPtr);
+		// These cursor copies are transient and can refer to a previous match.
+		CurrentBuildingCopy = nullptr;
+		CurrentBuildingTypeCopy = nullptr;
 
 		Alloc_Cells();
 		Init_Cells();
@@ -286,11 +280,11 @@ HRESULT MouseClass::Load(IStream * stream)
 		Set_Map_Dimensions(PlayRect, 1, 0, false);
 
 		if (CellSubzones) {
-			delete CellSubzones;
+			delete[] CellSubzones;
 			CellSubzones = NULL;
 		}
 		if (CellZones) {
-			delete CellZones;
+			delete[] CellZones;
 			CellZones = NULL;
 		}
 
@@ -306,28 +300,28 @@ HRESULT MouseClass::Load(IStream * stream)
 			SubzoneConnectionHashTable[i] = connections;
 		}
 
-		result = stream->Read(CellZones, sizeof(*CellZones) * CellZoneCount, NULL);
+		result = save::ReadArray(stream, CellZones, CellZoneCount);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (i = 0; i < MZONE_COUNT; i++) {
 			Zones[i] = new unsigned short[ZoneCount];
-			result = stream->Read(Zones[i], sizeof(unsigned short) * ZoneCount, NULL);
+			result = save::ReadArray(stream, Zones[i], ZoneCount);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		int zcount = 0;
-		result = stream->Read(&zcount, sizeof(zcount), NULL);
+		result = save::ReadCount(stream, zcount);
 		if (FAILED(result)) {
 			return(result);
 		}
 		ZoneConnections.Clear();
 		for (i = 0; i < zcount; i++) {
 			ZoneConnectionClass zcon;
-			result = stream->Read(&zcon, sizeof(zcon), NULL);
+			result = save::Read(stream, zcon);
 			if (FAILED(result)) {
 				return(result);
 			}
@@ -341,16 +335,16 @@ HRESULT MouseClass::Load(IStream * stream)
 			}
 		}
 		int count;
-		result = stream->Read(&count, sizeof(count), NULL);
+		result = save::ReadCount(stream, count, Array.Length());
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (i = 0; i < count; i++) {
 			LPVOID ptr;
-			OleLoadFromStream(stream, IID_IUnknown, &ptr);
+			if (FAILED(save::LoadObject(stream, IID_IUnknown, &ptr, &typeid(CellClass)))) return STG_E_READFAULT;
 		}
 
-		result = stream->Read(&count, sizeof(count), NULL);
+		result = save::ReadCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
@@ -363,7 +357,7 @@ HRESULT MouseClass::Load(IStream * stream)
 			TaggedCells.Add(cell);
 		}
 
-		result = stream->Read(&count, sizeof(count), NULL);
+		result = save::ReadCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
@@ -403,89 +397,74 @@ HRESULT MouseClass::Save(IStream * stream)
 	HRESULT result = BASECLASS::Save(stream);
 	if (SUCCEEDED(result)) {
 		int theater = Scen->Theater;
-		result = stream->Write(&theater, sizeof(theater), NULL);
+		result = save::Write(stream, theater);
 		if (FAILED(result)) {
 			return(result);
 		}
 
-		result = stream->Write(this, sizeof(*this), NULL);
+		result = save::Write(stream, *this);
 		if (FAILED(result)) {
 			return(result);
 		}
 
-		result = stream->Write(CellZones, sizeof(*CellZones) * CellZoneCount, NULL);
+		result = save::WriteArray(stream, CellZones, CellZoneCount);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (i = 0; i < MZONE_COUNT; i++) {
-			result = stream->Write(Zones[i], sizeof(unsigned short) * ZoneCount, NULL);
+			result = save::WriteArray(stream, Zones[i], ZoneCount);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		int zcount = ZoneConnections.Count();
-		result = stream->Write(&zcount, sizeof(zcount), NULL);
+		result = save::WriteCount(stream, zcount);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (i = 0; i < zcount; i++) {
 			ZoneConnectionClass zcon = ZoneConnections[i];
-			result = stream->Write(&zcon, sizeof(zcon), NULL);
+			result = save::Write(stream, zcon);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
+		// Serialize every allocated cell in the same order used by the
+		// lighting table. Leave any in-progress map iteration untouched.
 		count = 0;
-		Reset_Iterator();
-		CellClass *cptr = Iterate();
-		while (cptr != NULL) {
-			Cell cell = cptr->CellID;
-			if (Is_Valid(cell)) {
-				count++;
-			}
-			cptr = Iterate();
+		for (i = 0; i < Array.Length(); ++i) {
+			if (Array[i]) ++count;
 		}
-		result = stream->Write(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-
-		Reset_Iterator();
-		cptr = Iterate();
-		while (cptr != NULL) {
-			Cell cell = cptr->CellID;
-			if (Is_Valid(cell)) {
-				OleSaveToStream(cptr, stream);
-				count--;
-			}
-			cptr = Iterate();
-		}
-		if (count != 0) {
-			return(result);
+		if (FAILED(save::WriteCount(stream, count, Array.Length()))) return STG_E_WRITEFAULT;
+		for (i = 0; i < Array.Length(); ++i) {
+			auto *cell = Array[i];
+			if (!cell) continue;
+			if (cell->CellID.X != i % MAP_CELL_W || cell->CellID.Y != i / MAP_CELL_W ||
+				FAILED(save::SaveObject(stream, cell))) return STG_E_WRITEFAULT;
 		}
 
 		count = TaggedCells.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (i = 0; i < count; i++) {
-			result = stream->Write(&TaggedCells[i], sizeof(TaggedCells[i]), NULL);
+			result = save::Write(stream, TaggedCells[i]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = PendingBridgeCells.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (i = 0; i < count; i++) {
-			result = stream->Write(&PendingBridgeCells[i], sizeof(PendingBridgeCells[0]), NULL);
+			result = save::Write(stream, PendingBridgeCells[i]);
 			if (FAILED(result)) {
 				return(result);
 			}
@@ -499,8 +478,8 @@ HRESULT MouseClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x005BE940
 void Free_Mouse_Shapes(void)
 {
-	if (MouseClass::MouseShapes) {
-		delete (SHPStruct *)MouseClass::MouseShapes;
+	if (MouseShapesLoaded) {
+		delete[] reinterpret_cast<char const *>(MouseClass::MouseShapes);
 		MouseShapesLoaded = false;
 	}
 	MouseClass::MouseShapes = NULL;
@@ -573,9 +552,9 @@ MouseClass::MouseStruct MouseClass::MouseControl[MOUSE_COUNT] = {
 	{150, 20, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_GREPAIR
 	{170, 20, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_REPAIR
 	{190, 1, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_NO_REPAIR
-	{191, 7, 0, -1, -1, HSCNR, HSCNR},
-	{199, 5, 0, -1, -1, HSCNR, HSCNR},
-	{204, 5, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_IVAN_BOMB
+	{191, 7, 4, -1, -1, HSCNR, HSCNR},
+	{199, 5, 4, -1, -1, HSCNR, HSCNR},
+	{204, 5, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_IVAN_BOMB
 	{209, 5, 0, -1, -1, HSCNR, HSCNR},
 	{214, 5, 0, -1, -1, HSCNR, HSCNR},
 	{219, 5, 0, -1, -1, HSCNR, HSCNR},
@@ -584,7 +563,7 @@ MouseClass::MouseStruct MouseClass::MouseControl[MOUSE_COUNT] = {
 	{234, 5, 0, -1, -1, HSCNR, HSCNR},
 	{239, 10, 0, -1, -1, HSCNR, HSCNR},
 	{249, 10, 0, -1, -1, HSCNR, HSCNR},
-	{259, 10, 0, 516, -1, HSCNR, HSCNR},	// MOUSE_PARA_DROP
+	{259, 10, 4, 516, -1, HSCNR, HSCNR},	// MOUSE_PARA_DROP
 	{269, 10, 0, -1, -1, HSCNR, HSCNR},
 	{356, 1, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_LOOP_WAYPOINT_PATH
 	{279, 20, 4, 514, 1, HSCNR, HSCNR},	// MOUSE_LIGHTNING_STORM
@@ -594,8 +573,8 @@ MouseClass::MouseStruct MouseClass::MouseControl[MOUSE_COUNT] = {
 	{329, 10, 0, -1, -1, HSCNR, HSCNR},
 	{339, 6, 0, -1, -1, HSCNR, HSCNR},
 	{345, 1, 0, -1, -1, HSCNR, HSCNR},
-	{346, 5, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_IRON_CURTAIN
-	{357, 12, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_CHRONOSPHERE
+	{346, 5, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_IRON_CURTAIN
+	{357, 12, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_CHRONOSPHERE
 	{369, 15, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_DISARM
 	{384, 1, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_DISALLOWED
 	{385, 1, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_SCROLL_COASTING

@@ -66,7 +66,7 @@ Point2D __fastcall Rect_Top_Left(Rect const * rect);
 void __fastcall Inset_Rect(Rect * rect, int amount);
 void __fastcall Load_Loading_Screen_Palettes(int side);
 void __fastcall Load_Multiplayer_Load_Screen_Palette(int country);
-void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned short color, int alpha);
+void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned int color, int alpha);
 
 LoadProgressMgr * LoadProgressMgr::CurrentManager;
 
@@ -285,13 +285,13 @@ namespace OwnerDraw {
 int __fastcall DrawWideText(Surface * surface, wchar_t const * text, LTRBStruct * rect, BitFont * font, unsigned color, int style, int unused1, int unused2, int reveal, int fade);
 }
 
-inline RGBClass Int_To_RGB(unsigned short color)
+inline RGBClass Int_To_RGB(unsigned int color)
 {
 	return RGBClass(color >> DSurface::RedRight << DSurface::RedLeft, color >> DSurface::GreenRight << DSurface::GreenLeft, color >> DSurface::BlueRight << DSurface::BlueLeft);
 }
 
 // FUNCTION: GAMEMD 0x00554280
-static inline void __fastcall Draw_Area_Text(wchar_t const * text, Surface * surface, Rect * rect, unsigned short color, int style)
+static inline void __fastcall Draw_Area_Text(wchar_t const * text, Surface * surface, Rect * rect, unsigned int color, int style)
 {
 	BitFont * font = BitFont::Instance;
 	LTRBStruct bounds;
@@ -473,7 +473,7 @@ static Rect Brief_Rect(void)
 void LoadProgressMgr::Draw(void)
 {
 	bool low_res = (VideoModeWidth == LowResWidth);
-	ProgressSurface = new BSurface(VideoModeWidth, VideoModeHeight, 2);
+	ProgressSurface = new BSurface(VideoModeWidth, VideoModeHeight, sizeof(Pixel32));
 	if (ProgressSurface == NULL) {
 		return;
 	}

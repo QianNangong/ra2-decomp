@@ -36,6 +36,9 @@ class CaptureManagerClass : public AbstractClass
 		virtual ~CaptureManagerClass(void) override;
 
 		bool CaptureUnit(AbstractClass * target);
+		static void Transfer_Control(TechnoClass *from, TechnoClass *to);
+		static void End_Control(TechnoClass *target);
+		static void Attach_Ring(TechnoClass *target);
 		void HandleOverload(void);
 		void DecideUnitFate(TechnoClass * techno);
 		void FreeAll(void);

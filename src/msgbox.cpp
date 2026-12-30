@@ -6,10 +6,17 @@
 #include "always.h"
 #include "msgbox.h"
 #include "_xmouse.h"
+#include "_surface.h"
+#include "bsurface.h"
+#include "pixel32.h"
+#include "session.h"
+#include "windlg.h"
 #include "globals.h"
 #include "init.h"
 #include "ownrdraw.h"
 #include <windows.h>
+#include <memory>
+#include <vector>
 #include "resources/resource_ids.h"
 #undef LoadString
 
@@ -24,7 +31,72 @@ namespace OwnerDraw {
 	HWND __fastcall Begin_Dialog(int resource, DLGPROC proc, int param);
 	void __fastcall End_Dialog(HWND window);
 	bool Dialog_Message_Handler(void);
+	bool Pause_Message_Paint(HWND window, bool pause);
+	void Draw_Message_Background(HWND window, Surface *fallback);
 	int __fastcall Default_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+}
+
+namespace {
+// Each message owns its own snapshot. A nested prompt must resume the
+// previous page, not the front-end movie or an older menu's controls.
+class MessageBackground {
+	HWND parent = nullptr;
+	HWND focus = nullptr;
+	std::unique_ptr<BSurface> saved;
+	std::vector<HWND> paused;
+
+	static BOOL CALLBACK Pause(HWND window, LPARAM context)
+	{
+		if (OwnerDraw::Pause_Message_Paint(window, true))
+			reinterpret_cast<MessageBackground *>(context)->paused.push_back(window);
+		return TRUE;
+	}
+
+public:
+	void Capture()
+	{
+		if (!VisibleSurface || !AlternateSurface) return;
+		parent = WS_Top_Window();
+		focus = GetFocus();
+		OwnerDraw::Hide_Tooltip();
+		if (parent && (GetWindowLong(parent, GWL_STYLE) & WS_VISIBLE)) {
+			// Saving can hide then immediately show this page.
+			RedrawWindow(parent, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+		}
+		const Rect bounds = VisibleSurface->Get_Rect();
+		saved = std::make_unique<BSurface>(bounds.Width, bounds.Height, sizeof(Pixel32));
+		MouseCursor->Hide_Mouse();
+		if (!saved->Blit_From(*VisibleSurface)) {
+			saved.reset();
+			MouseCursor->Show_Mouse();
+			return;
+		}
+		if (parent) {
+			Pause(parent, LPARAM(this));
+			EnumChildWindows(parent, Pause, LPARAM(this));
+		}
+		OwnerDraw::Draw_Message_Background(parent, saved.get());
+		MouseCursor->Show_Mouse();
+	}
+
+	void Restore()
+	{
+		if (!saved) return;
+		for (auto window : paused) {
+			if (IsWindow(window)) OwnerDraw::Pause_Message_Paint(window, false);
+		}
+		if (VisibleSurface && AlternateSurface && saved->Get_Rect() == VisibleSurface->Get_Rect()) {
+			MouseCursor->Hide_Mouse();
+			AlternateSurface->Blit_From(*saved);
+			VisibleSurface->Blit_From(*saved);
+			MouseCursor->Show_Mouse();
+		}
+		if (parent && IsWindow(parent) && WS_Top_Window() == parent) {
+			if (GetFocus() == parent && IsChild(parent, focus) && IsWindowEnabled(focus)) SetFocus(focus);
+			RedrawWindow(parent, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+		}
+	}
+};
 }
 
 bool On_WM_MOVING(HWND window, WPARAM wparam, LPARAM lparam);
@@ -44,7 +116,9 @@ int WWMessageBox::Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t co
 	bool has2 = (b2txt != NULL && b2txt[0] != L'\0');
 	bool has3 = (b3txt != NULL && b3txt[0] != L'\0');
 
-	Darken_Surface(NULL, true);
+	MessageBackground background;
+	if (Session.Is_In_Game() || preserve) background.Capture();
+	else Darken_Surface(NULL, true);
 
 	int id = IDD_MSGBOX_3;
 	if (has3) {
@@ -97,6 +171,7 @@ int WWMessageBox::Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t co
 
 		OwnerDraw::End_Dialog(dialog);
 	}
+	background.Restore();
 
 	while (mousestate < MouseCursor->Get_Mouse_State()) {
 		MouseCursor->Hide_Mouse();

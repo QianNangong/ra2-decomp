@@ -8,6 +8,7 @@
 #include "geometry.h"
 #include "version.h"
 #include "queue.h"
+#include "netframe.h"
 #include "ptype.h"
 #include "mono.h"
 #include "_script.h"
@@ -245,16 +246,6 @@ QueueRecord::~QueueRecord(void)
 	}
 }
 
-struct FrameSyncStruct {
-	int frame;
-	unsigned int sent;
-	unsigned int recv;
-	unsigned int lasttime;
-	unsigned int response;
-	unsigned int timing;
-
-	FrameSyncStruct(void);
-};
 
 // FUNCTION: GAMEMD 0x00646D00
 FrameSyncStruct::FrameSyncStruct(void)
@@ -424,18 +415,6 @@ void Queue_AI(void)
 	}
 }
 
-enum RetcodeType {
-	RC_NORMAL,
-	RC_PLAYER_READY,
-	RC_SCENARIO_MISMATCH,
-	RC_DOLIST_FULL,
-	RC_SERIAL_PROCESSED,
-	RC_PLAYER_LEFT,
-	RC_HUNG_UP,
-	RC_NOT_RESPONDING,
-	RC_CANCEL,
-	RC_DISCON_ABORT,
-};
 
 void __fastcall Send_FrameSync(ConnManClass *net, int cmd_count);
 
@@ -954,8 +933,9 @@ void Wait_For_End_Of_Queue(void)
 		messages_this_loop = 0;
 		message_limit = 0x40;
 
-		while ((messages_this_loop++ < message_limit) &&
-			net->Get_Private_Message(multi_packet_buf, &packetlen, &id)) {
+		while (messages_this_loop++ < message_limit) {
+			packetlen = net == &Ipx ? Session.MetaSize : NullModem.MaxLen;
+			if (!net->Get_Private_Message(multi_packet_buf, &packetlen, &id)) break;
 
 			Keyboard->Check();
 
@@ -1077,6 +1057,7 @@ static int Build_Send_Packet(void *buf, int bufsize, int frame_delay, int num_cm
 	EventClass *finfo;
 
 	finfo = (EventClass *)buf;
+	memset(finfo, 0, (offsetof(EventClass, Data) + sizeof(finfo->Data.FrameInfo)));
 	finfo->Type = EventClass::FRAMEINFO;
 	processed = 0;
 	if (Session.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP) {
@@ -1452,7 +1433,9 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 		}
 
 		messages_this_loop = 0;
-		while (messages_this_loop++ < 64 && net->Get_Private_Message(multi_packet_buf, &packetlen, &id)) {
+		while (messages_this_loop++ < 64) {
+			packetlen = net == &Ipx ? Session.MetaSize : NullModem.MaxLen;
+			if (!net->Get_Private_Message(multi_packet_buf, &packetlen, &id)) break;
 			Keyboard->Check();
 			if (Session.Type == GAME_MODEM || Session.Type == GAME_NULL_MODEM) {
 				rc = Process_Serial_Packet(multi_packet_buf, first_time);
@@ -1542,7 +1525,7 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 					if (Session.EnableMultiplayerDebug && Session.DrawMPDebugStats) {
 						surface->Fill_Rect(Rect(count_stall * 100 + 140, 400, 40, 3), DSurface::Build_Hicolor_Pixel(255, 40, 40));
 					}
-					Session.ConnectionStats[frame_stall].CommandCountStalls++;
+					Session.ConnectionStats[count_stall].CommandCountStalls++;
 				}
 				stall_drawn = true;
 			}
@@ -1579,6 +1562,8 @@ RetcodeType __fastcall Wait_For_Players(int first_time, ConnManClass *net, int r
 // FUNCTION: GAMEMD 0x00649CA0
 int __fastcall Send_Packets(ConnManClass *net, char *multi_packet_buf, int multi_packet_max, int max_ahead, int my_sent)
 {
+	if (!net || !multi_packet_buf || multi_packet_max < int(offsetof(EventClass, Data) + sizeof(EventClass::EventData::FrameInfo)) ||
+		(Session.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP && !Session.FrameSendRate)) return 0;
 	int cnt;
 	int cap;
 	int ack_req;
@@ -1616,7 +1601,7 @@ int __fastcall Send_Packets(ConnManClass *net, char *multi_packet_buf, int multi
 
 		net->Service();
 
-		if (OutList.Count == 0 || OutList.Count > cnt) {
+		if (!processed || OutList.Count == 0 || OutList.Count > cnt) {
 			break;
 		}
 		if (cap == 0) {
@@ -1676,6 +1661,59 @@ struct PacketTiming {
 };
 #pragma pack(pop)
 
+// Validate the complete LAN command batch before touching synchronization
+// state, the pending event queue or the cached groups of selected units.
+static bool Valid_Lan_Frame(const EventClass &event, int bytes, int sender)
+{
+	const int prefix = offsetof(EventClass, Data) + sizeof(event.Data.FrameInfo);
+	if (bytes < prefix || bytes > MAX_IPX_PACKET_SIZE || event.ID != sender ||
+		event.Frame < event.Data.FrameInfo.Delay || Session.CommProtocol != COMM_PROTOCOL_MULTI_E_COMP) return false;
+	if (event.Type == EventClass::FRAMESYNC) return bytes == prefix;
+	if (event.Type != EventClass::FRAMEINFO) return false;
+	int pending = 1;
+	int sizes[MAX_PLAYERS]{};
+	if (unsigned(sender) < MAX_PLAYERS) memcpy(sizes, &SavedUnitCounts[sender * MAX_PLAYERS], sizeof(sizes));
+	auto *p = reinterpret_cast<const unsigned char *>(&event) + prefix;
+	const auto *end = reinterpret_cast<const unsigned char *>(&event) + bytes;
+	while (p < end) {
+		const unsigned type = *p++;
+		if (type >= EventClass::LAST_EVENT || type == EventClass::FRAMEINFO || type == EventClass::FRAMESYNC ||
+			type == EventClass::PACKET_TIMING || type == EventClass::MEGAFRAMEINFO) return false;
+		const int size = EventClass::EventLength[type];
+		if (size > sizeof(event.Data) || end - p < size) return false;
+		if (type == EventClass::MEGAMISSION) {
+			if (end - p < size + 1) return false;
+			const unsigned units = *p++;
+			const unsigned slot = p[offsetof(EventClass::EventData::MegaMissionData, Slot)];
+			p += size;
+			if (units == 1) {
+				++pending;
+				continue;
+			}
+			if (units > 128 || unsigned(sender) >= MAX_PLAYERS || slot >= MAX_PLAYERS) return false;
+			if (units) {
+				const int extra = (units - 1) * sizeof(xTargetClass);
+				if (end - p < extra) return false;
+				p += extra;
+				sizes[slot] = units;
+			} else if (sizes[slot] < 2 || sizes[slot] > 128) {
+				return false;
+			}
+			pending += sizes[slot];
+		} else {
+			if (type == EventClass::ADDPLAYER) {
+				unsigned length;
+				memcpy(&length, p, sizeof(length));
+				if (length > unsigned(end - p - size)) return false;
+				p += length;
+			}
+			p += size;
+			++pending;
+		}
+	}
+	return pending <= MAX_EVENTS * 128 - DoList.Count;
+}
+
 // FUNCTION: GAMEMD 0x0064A0C0
 int __fastcall Process_Receive_Packet(ConnManClass * net, char * multi_packet_buf, int id, int packetlen,
 							FrameSyncStruct * their, BasicTimerClass<SystemTimerClass> * timer)
@@ -1684,6 +1722,13 @@ int __fastcall Process_Receive_Packet(ConnManClass * net, char * multi_packet_bu
 	RetcodeType retcode = RC_NORMAL;
 	int index = net->Connection_Index(id);
 	int i;
+
+	if (Session.Type == GAME_IPX) {
+		if (!event || !their || !timer || unsigned(index) >= MAX_PLAYERS - 1 ||
+			!Valid_Lan_Frame(*event, packetlen, id)) return RC_NORMAL;
+		if (event->Type == EventClass::FRAMESYNC && event->Data.FrameInfo.CRC != ScenarioCRC)
+			return RC_SCENARIO_MISMATCH;
+	}
 
 	if (Session.ViaPacketRouter &&
 		(event->Type == EventClass::MEGAFRAMEINFO || event->Type == EventClass::PACKET_TIMING)) {
@@ -1880,20 +1925,22 @@ extern RGBClass Standard_Red_Color;
 // FUNCTION: GAMEMD 0x0064A7B0
 void __fastcall Draw_Sync_Bars(HWND window)
 {
-	for (int i = 0; i < Session.Players.Count(); i++) {
+	for (int i = 0; i < Session.Players.Count() && i < MAX_PLAYERS; i++) {
+		if (!Session.Players[i]) continue;
+		const int playerid = Connection_Index(Session.Players[i]->Player.ID);
+		if (i != 0 && static_cast<unsigned>(playerid) >= ARRAY_SIZE(SyncBarFrameSync)) continue;
 		RECT bar_winrect;
 		Get_Display_Rect(GetDlgItem(window, SyncBarControlIDs[i]), &bar_winrect);
 		Rect bar_rect(bar_winrect.left, bar_winrect.top,
 			bar_winrect.right - bar_winrect.left, bar_winrect.bottom - bar_winrect.top);
 		Rect border = bar_rect;
-		int playerid = Connection_Index(Session.Players[i]->Player.ID);
 		unsigned progress;
 		if (i == 0) {
 			progress = 0;
 		} else {
 			progress = ReconnectElapsed - SyncBarFrameSync[playerid].lasttime;
 		}
-		unsigned short color = DSurface::Build_Hicolor_Pixel(0, 200, 0);
+		Pixel32 color = DSurface::Build_Hicolor_Pixel(0, 200, 0);
 		if (progress > 240) {
 			color = DSurface::Build_Hicolor_Pixel(200, 200, 0);
 			if (progress > 480) {
@@ -1908,7 +1955,7 @@ void __fastcall Draw_Sync_Bars(HWND window)
 		int percent = MAX(100 - (int)(100 * progress / 1200), 0);
 		int w = percent * bar_rect.Width;
 		bar_rect.Width = MAX(6, w / 100);
-		int border_color = DSurface::Build_Hicolor_Pixel(Standard_Red_Color);
+		const auto border_color = DSurface::Build_Hicolor_Pixel(Standard_Red_Color);
 		AlternateSurface->Draw_Rect(AlternateSurface->Get_Rect(), border, border_color);
 		Rect inside = bar_rect;
 		inside.X += 2;
@@ -2340,8 +2387,11 @@ int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, i
 
 	while (OutList.Count && num < cap) {
 		eventtype = OutList.First().Type;
+		if (eventtype >= EventClass::LAST_EVENT) break;
 		datasize = EventClass::EventLength[eventtype];
 		if (eventtype == EventClass::ADDPLAYER) {
+			if (OutList.First().Data.Variable.Size > unsigned(bufsize) ||
+				(OutList.First().Data.Variable.Size && !OutList.First().Data.Variable.Pointer)) break;
 			storedsize = datasize + 1 + OutList.First().Data.Variable.Size;
 		} else {
 			storedsize = datasize + 1;
@@ -2353,6 +2403,8 @@ int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, i
 					(mission = OutList.First().Data.MegaMission.Mission) ==
 						(char)prevevent.Data.MegaMission.Mission &&
 					(OutList.First().Data.MegaMission.Target == prevevent.Data.MegaMission.Target) &&
+					(OutList.First().Data.MegaMission.Follow == prevevent.Data.MegaMission.Follow) &&
+					(OutList.First().Data.MegaMission.IsPlanningEvent == prevevent.Data.MegaMission.IsPlanningEvent) &&
 					(OutList.First().Data.MegaMission.Destination ==
 					 prevevent.Data.MegaMission.Destination)) {
 					if (Debug_Print_Events) {
@@ -3156,7 +3208,7 @@ void __fastcall Print_CRCs(EventClass *ev)
 	int cpu_type = PROC_PENTIUM_PRO;
 	bool mmx = false;
 	Get_CPU_Type(cpu_type, mmx, NULL, 0);
-	fprintf(fp, "CPU %s, MMX %s, Vendor: %s\r\n", Get_CPU_Type_Name(), mmx ? "Yes" : "No", &VendorID);
+	fprintf(fp, "CPU %s, MMX %s, Vendor: %s\r\n", Get_CPU_Type_Name(), mmx ? "Yes" : "No", VendorID);
 
 	fprintf(fp, "Frames: %d\n", Frame);
 	fprintf(fp, "Average FPS: %d\n", FPSCounter::TotalTimeElapsed != 0 ? FPSCounter::TotalFramesElapsed / FPSCounter::TotalTimeElapsed : 0);
@@ -3462,7 +3514,7 @@ void __fastcall Print_CRCs(EventClass *ev)
 	#define CRC_OBJECTS(_vector_) \
 	for (j = 0; j < _vector_.Count(); j++) { \
 		_vector_[j]->Compute_CRC(*crc); \
-		fprintf(fp, "%05d      %08x\n", j, *crc); \
+		fprintf(fp, "%05d      %08x\n", j, static_cast<unsigned>((*crc)())); \
 	}
 	fprintf(fp, "\n\n*************** House Type CRCs**************\n\n");
 	fprintf(fp, "Index     CRC\n");
@@ -3541,7 +3593,7 @@ void __fastcall Print_CRCs(EventClass *ev)
 		AnimClass *anim = (AnimClass *)Anims[j];
 		if (anim->Fetch_ID() != -2) {
 			anim->Compute_CRC(*crc);
-			fprintf(fp, "%05d      %08x\n", j, *crc);
+			fprintf(fp, "%05d      %08x\n", j, static_cast<unsigned>((*crc)()));
 		}
 	}
 
@@ -4227,7 +4279,7 @@ void __fastcall Write_Sync_File(int slot, EventClass *ev)
 	int cpu_type = PROC_PENTIUM_PRO;
 	bool mmx = false;
 	Get_CPU_Type(cpu_type, mmx, NULL, 0);
-	fprintf(fp, "CPU %s, MMX %s, Vendor: %s\r\n", Get_CPU_Type_Name(), mmx ? "Yes" : "No", &VendorID);
+	fprintf(fp, "CPU %s, MMX %s, Vendor: %s\r\n", Get_CPU_Type_Name(), mmx ? "Yes" : "No", VendorID);
 
 	fprintf(fp, "Frames: %d\n", Frame);
 	fprintf(fp, "Average FPS: %d\n", FPSCounter::TotalTimeElapsed != 0 ? FPSCounter::TotalFramesElapsed / FPSCounter::TotalTimeElapsed : 0);

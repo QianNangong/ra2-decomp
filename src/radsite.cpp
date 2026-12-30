@@ -119,7 +119,6 @@ HRESULT STDMETHODCALLTYPE RadSiteClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) RadSiteClass(NoInitClass());
 		Swizzle_Pointer(&LightSource);
 	}
 	return(result);

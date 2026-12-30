@@ -27,11 +27,14 @@
 #include "unittype.h"
 #include "super.h"
 #include "suprtype.h"
+#include "superlookup.h"
 #include "vector.h"
 #include "map.h"
 #include "_map.h"
 #include "geometry.h"
 #include "teamtype.h"
+#include "building.h"
+#include "script.h"
 
 #include <math.h>
 
@@ -122,8 +125,6 @@ HRESULT STDMETHODCALLTYPE AITriggerTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) AITriggerTypeClass(NoInitClass());
-
 		Swizzle_Pointer(&ConditionObject);
 		Swizzle_Pointer(&TeamTypeOne);
 		Swizzle_Pointer(&TeamTypeTwo);
@@ -136,11 +137,7 @@ HRESULT STDMETHODCALLTYPE AITriggerTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0041E5C0
 HRESULT STDMETHODCALLTYPE AITriggerTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x0041E5E0
@@ -339,6 +336,22 @@ bool AITriggerTypeClass::Process(HouseClass *house, HouseClass *enemy, bool skip
 	return(true);
 }
 
+namespace {
+int ActiveBuildingCount(const HouseClass &owner, const BuildingTypeClass &type)
+{
+	if (!type.PowersUpBuilding[0]) return owner.ABQuantity.Value(type.Fetch_Heap_ID());
+	// Once installed, an upgrade lives in its host's slot array. It no
+	// longer has a separate active BuildingClass entry in the house.
+	int count = 0;
+	for (int i = 0; i < owner.Buildings.Count(); ++i) {
+		auto *host = owner.Buildings[i];
+		if (!host || !host->UpgradeLevel) continue;
+		for (auto *upgrade : host->Upgrades) if (upgrade == &type) ++count;
+	}
+	return count;
+}
+}
+
 // FUNCTION: GAMEMD 0x0041EAF0
 bool AITriggerTypeClass::Check_Enemy_Owns(HouseClass *house, HouseClass *enemy) const
 {
@@ -354,7 +367,7 @@ bool AITriggerTypeClass::Check_Enemy_Owns(HouseClass *house, HouseClass *enemy) 
 			RTTIType rtti = obj->RTTI;
 			switch (rtti) {
 				case RTTI_BUILDINGTYPE:
-					hcount = enemy->ABQuantity.Value(id);
+					hcount = ActiveBuildingCount(*enemy, *static_cast<BuildingTypeClass *>(obj));
 					break;
 
 				case RTTI_UNITTYPE:
@@ -422,7 +435,7 @@ bool AITriggerTypeClass::CivilianHouseOwns(HouseClass *house, HouseClass *enemy)
 					RTTIType rtti = obj->RTTI;
 					switch (rtti) {
 						case RTTI_BUILDINGTYPE:
-							hcount = civ->ABQuantity.Value(id);
+							hcount = ActiveBuildingCount(*civ, *static_cast<BuildingTypeClass *>(obj));
 							break;
 
 						case RTTI_UNITTYPE:
@@ -490,7 +503,7 @@ bool AITriggerTypeClass::Check_House_Owns(HouseClass *house, HouseClass *enemy) 
 			RTTIType rtti = obj->RTTI;
 			switch (rtti) {
 				case RTTI_BUILDINGTYPE:
-					hcount = house->ABQuantity.Value(id);
+					hcount = ActiveBuildingCount(*house, *static_cast<BuildingTypeClass *>(obj));
 					break;
 
 				case RTTI_UNITTYPE:
@@ -565,43 +578,13 @@ bool AITriggerTypeClass::Check_Enemy_Red_Power(HouseClass *house, HouseClass *en
 // FUNCTION: GAMEMD 0x0041F0D0
 bool AITriggerTypeClass::IronCurtainCharged(HouseClass *house, HouseClass *enemy) const
 {
-	if (house != NULL) {
-		for (int i = 0; i < house->SuperWeapon.Count(); i++) {
-			if (house->SuperWeapon[i]->Class->Type == SUPER_IRON_CURTAIN) {
-				SuperClass *super = house->SuperWeapon[i];
-				if (super != NULL && super->IsPresent) {
-					int remaining = super->Control.Value();
-					double total = super->GetRechargeTime();
-					if (remaining / total <= 1.0f - Rule->AIMinorSuperReadyPercent) {
-						return(true);
-					}
-				}
-				break;
-			}
-		}
-	}
-	return(false);
+	return Super_Nearly_Ready(Find_House_Super(house, SUPER_IRON_CURTAIN), Rule->AIMinorSuperReadyPercent);
 }
 
 // FUNCTION: GAMEMD 0x0041F180
 bool AITriggerTypeClass::ChronoSphereCharged(HouseClass *house, HouseClass *enemy) const
 {
-	if (house != NULL) {
-		for (int i = 0; i < house->SuperWeapon.Count(); i++) {
-			if (house->SuperWeapon[i]->Class->Type == SUPER_CHRONO_SPHERE) {
-				SuperClass *super = house->SuperWeapon[i];
-				if (super != NULL && super->IsPresent) {
-					int remaining = super->Control.Value();
-					double total = super->GetRechargeTime();
-					if (remaining / total <= 1.0f - Rule->AIMinorSuperReadyPercent) {
-						return(true);
-					}
-				}
-				break;
-			}
-		}
-	}
-	return(false);
+	return Super_Nearly_Ready(Find_House_Super(house, SUPER_CHRONO_SPHERE), Rule->AIMinorSuperReadyPercent);
 }
 
 // FUNCTION: GAMEMD 0x0041F230
@@ -1068,13 +1051,16 @@ void AITriggerTypeClass::Record_Failure(void)
 // FUNCTION: GAMEMD 0x0041FEE0
 bool AITriggerTypeClass::Can_Reach_Enemy(TeamTypeClass *team, HouseClass *house, HouseClass *enemy) const
 {
-	if (!team->IsReachCheckNeeded || enemy == NULL) {
+	if (!team->IsReachCheckNeeded || enemy == NULL ||
+		(team->Script && !team->Script->Requires_Enemy_Reachability())) {
 		return(true);
 	}
 	Cell a = house->Get_Base_Center();
 	Cell b = enemy->Get_Base_Center();
 	MZoneType mz = (MZoneType)team->TaskForceMZone;
-	if (team->HasNavalTransport) {
+	if (unsigned(mz) >= MZONE_COUNT) return false;
+	if (team->HasNavalTransport && mz != MZONE_AMPHIBIOUS && mz != MZONE_AMPHIBIOUS_CRUSHER &&
+		mz != MZONE_AMPHIBIOUS_DESTROYER && mz != MZONE_FLYER) {
 		int zb = Map.Get_Cell_Zone(&b, mz, false);
 		int za = Map.Get_Cell_Zone(&a, mz, false);
 		if (za != zb) {

@@ -12,6 +12,7 @@ class ScriptTypeClass;
 
 class ScriptClass : public AbstractClass
 {
+	friend struct SaveFields;
 		typedef AbstractClass BASECLASS;
 
 		friend class ScriptTypeClass;
@@ -80,6 +81,7 @@ class ScriptTypeClass : public AbstractTypeClass
 
 		static ScriptTypeClass * From_Name(char const * name);
 		static ScriptTypeClass * From_Given_Name(char const * name);
+		bool Requires_Enemy_Reachability() const;
 
 	public:
 

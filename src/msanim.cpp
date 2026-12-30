@@ -52,19 +52,11 @@ ConvertClass * Create_Drawer(Wstring const & palette_name)
 		return(NULL);
 	}
 
-	PaletteClass * palette = (PaletteClass *)Load_Alloc_Data(file);
-	if (palette == NULL) {
-		return(NULL);
+	PaletteClass palette;
+	if (file.Read(&palette, sizeof(palette)) != sizeof(palette)) return nullptr;
+	for (int i = 0; i < 256; ++i) {
+		CCPalette[i] = RGBClass(palette[i].Get_Red() << 2, palette[i].Get_Green() << 2, palette[i].Get_Blue() << 2);
 	}
-
-	for (int gindex = 0; gindex < 256; gindex++) {
-		CCPalette[gindex] = RGBClass(
-			((unsigned char *)*palette)[gindex*3]<<2,
-			((unsigned char *)*palette)[gindex*3+1]<<2,
-			((unsigned char *)*palette)[gindex*3+2]<<2);
-	}
-
-	delete palette;
 
 	return(new ConvertClass(CCPalette, CCPalette, *VisibleSurface));
 }
@@ -86,14 +78,14 @@ MSShapeAnim::MSShapeAnim(Wstring const & name, int x, int y, ConvertClass * draw
 {
 	Shape = static_cast<SHPStruct *>(Load_Cached_Or_Allocated_File_Wstring(name, &AllocLoaded));
 	StartFrame = 0;
-	StopFrame = Shape->Get_Count() - 1;
+	StopFrame = Shape && Shape->Get_Count() > 0 ? Shape->Get_Count() - 1 : 0;
 }
 
 // FUNCTION: GAMEMD 0x005CB750
 MSShapeAnim::~MSShapeAnim(void)
 {
 	if (Shape != NULL && AllocLoaded) {
-		delete (ShapeSet *)Shape;
+		delete[] reinterpret_cast<char *>(Shape);
 		Shape = NULL;
 		AllocLoaded = false;
 	}
@@ -102,6 +94,7 @@ MSShapeAnim::~MSShapeAnim(void)
 // FUNCTION: GAMEMD 0x005CB790
 void MSShapeAnim::Set_Frame(unsigned frame)
 {
+	if (!Shape || Shape->Get_Count() <= 0) return;
 	Rect rect = Get_Rect();
 	CurFrame = frame;
 	if (rect != Get_Rect()) {
@@ -115,6 +108,7 @@ void MSShapeAnim::Set_Frame(unsigned frame)
 // FUNCTION: GAMEMD 0x005CB840
 void MSShapeAnim::Set_Start_Frame(unsigned frame)
 {
+	if (!Shape || Shape->Get_Count() <= 0) return;
 	StartFrame = frame;
 	if (StartFrame >= (unsigned)Shape->Get_Count()) {
 		StartFrame = Shape->Get_Count() - 1;
@@ -124,6 +118,7 @@ void MSShapeAnim::Set_Start_Frame(unsigned frame)
 // FUNCTION: GAMEMD 0x005CB860
 void MSShapeAnim::Set_Stop_Frame(unsigned frame)
 {
+	if (!Shape || Shape->Get_Count() <= 0) return;
 	StopFrame = frame;
 	if (StopFrame >= (unsigned)Shape->Get_Count()) {
 		StopFrame = Shape->Get_Count() - 1;
@@ -133,6 +128,7 @@ void MSShapeAnim::Set_Stop_Frame(unsigned frame)
 // FUNCTION: GAMEMD 0x005CB880
 bool MSShapeAnim::Advance(Surface * surface, Rect & rect)
 {
+	if (!Shape || !Drawer || Shape->Get_Count() <= 0) { rect.Set(0, 0, 0, 0); return true; }
 	if (Active == true && Timer == 0) {
 
 		Timer = Rate;
@@ -176,6 +172,7 @@ bool MSShapeAnim::Advance(Surface * surface, Rect & rect)
 // FUNCTION: GAMEMD 0x005CBB80
 void MSShapeAnim::Redraw(Surface * surface, Rect const * rect)
 {
+	if (!Shape || !Drawer) return;
 	Rect shape_rect(0, 0, 0, 0);
 
 	if (rect != NULL) {
@@ -203,6 +200,7 @@ void MSShapeAnim::Redraw(Surface * surface, Rect const * rect)
 // FUNCTION: GAMEMD 0x005CBCB0
 Rect MSShapeAnim::Get_Rect(void) const
 {
+	if (!Shape) return Rect(0, 0, 0, 0);
 	Rect rect = Shape->Get_Rect(CurFrame);
 	rect.X += XPos;
 	rect.Y += YPos;
@@ -224,6 +222,7 @@ MSFadeAnim::MSFadeAnim(Wstring const & name, int x, int y, ConvertClass * drawer
 // FUNCTION: GAMEMD 0x005CBDA0
 bool MSFadeAnim::Advance(Surface * surface, Rect & rect)
 {
+	if (!Shape || !Drawer || Shape->Get_Count() <= 0) { rect.Set(0, 0, 0, 0); return true; }
 	if (Active == true && Timer == 0) {
 
 		Timer = Rate;
@@ -289,6 +288,7 @@ bool MSFadeAnim::Advance(Surface * surface, Rect & rect)
 // FUNCTION: GAMEMD 0x005CC110
 void MSFadeAnim::Redraw(Surface * surface, Rect const * rect)
 {
+	if (!Shape || !Drawer) return;
 	Rect shape_rect(0, 0, 0, 0);
 
 	if (rect != NULL) {
@@ -337,6 +337,7 @@ MSOverlayAnim::~MSOverlayAnim(void)
 // FUNCTION: GAMEMD 0x005CC330
 bool MSOverlayAnim::Advance(Surface * surface, Rect & rect)
 {
+	if (!Shape || !Drawer || Shape->Get_Count() <= 0) { rect.Set(0, 0, 0, 0); return true; }
 	if (Active == true && Timer == 0) {
 
 		Timer = Rate;
@@ -380,6 +381,7 @@ bool MSOverlayAnim::Advance(Surface * surface, Rect & rect)
 // FUNCTION: GAMEMD 0x005CC550
 void MSOverlayAnim::Redraw(Surface * surface, Rect const * rect)
 {
+	if (!Shape || !Drawer) return;
 	Rect shape_rect(0, 0, 0, 0);
 
 	if (Active) {
@@ -420,6 +422,7 @@ void MSOverlayAnim::Set_Frame(int frame)
 // FUNCTION: GAMEMD 0x005CC6C0
 void MSOverlayAnim::Restore(Rect const & rect)
 {
+	if (!Shape || !Drawer) return;
 	int fading_stage = MIN(FadeStage, ARRAY_SIZE(FadeStages) - 1);
 
 	if (Active) {

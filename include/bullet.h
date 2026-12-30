@@ -20,6 +20,7 @@ class Matrix3D;
 
 class BulletClass : public ObjectClass
 {
+	friend struct SaveFields;
 		typedef ObjectClass BASECLASS;
 
 	public:
@@ -33,6 +34,7 @@ class BulletClass : public ObjectClass
 	private:
 
 		TechnoClass * Payback;
+		HouseClass * FirerHouse;
 
 	public:
 
@@ -48,6 +50,7 @@ class BulletClass : public ObjectClass
 		virtual RTTIType Fetch_RTTI(void) const override;
 
 		void Set_Bullet_Data(BulletTypeClass const *type, AbstractClass *target, TechnoClass *payback, int strength, WarheadTypeClass const *warhead, int max_speed, bool bright);
+		HouseClass * Firer_House(void) const;
 		void LoseTarget(void);
 		bool Is_Forced_To_Explode(Coord & coord) const;
 		void Set_Weapon_Type(WeaponTypeClass * weapon);

@@ -15,13 +15,11 @@ LZOStraw::LZOStraw(CompControl control, int blocksize) :
 		Counter(0),
 		Buffer(NULL),
 		Buffer2(NULL),
-		BlockSize(blocksize)
+		BlockSize(blocksize > 0 && blocksize <= 61440 ? blocksize : 8192)
 {
-	SafetyMargin = BlockSize;
+	SafetyMargin = BlockSize < 256 ? 256 : BlockSize;
 	Buffer = new char[BlockSize+SafetyMargin];
-	if (control == COMPRESS) {
-		Buffer2 = new char[BlockSize+SafetyMargin];
-	}
+	Buffer2 = new char[BlockSize+SafetyMargin];
 }
 
 // FUNCTION: GAMEMD 0x0055C780
@@ -39,7 +37,7 @@ int LZOStraw::Get(void * destbuf, int slen)
 {
 	int total = 0;
 
-	if (destbuf == NULL || slen < 1) {
+	if (Counter < 0 || destbuf == NULL || slen < 1) {
 		return(0);
 	}
 
@@ -59,24 +57,23 @@ int LZOStraw::Get(void * destbuf, int slen)
 		if (slen == 0) break;
 
 		if (Control == DECOMPRESS) {
-			int incount = BASECLASS::Get(&BlockHeader, sizeof(BlockHeader));
-			if (incount != sizeof(BlockHeader)) break;
-
-			char *staging_buffer = new char [BlockHeader.CompCount];
-			incount = BASECLASS::Get(staging_buffer, BlockHeader.CompCount);
-			if (incount != BlockHeader.CompCount) {
-				if (staging_buffer != NULL) delete [] staging_buffer;
+			if (BASECLASS::Get(&BlockHeader, sizeof(BlockHeader)) != sizeof(BlockHeader)) break;
+			unsigned length = BlockHeader.UncompCount;
+			if (length == 0 || length > unsigned(BlockSize) || BlockHeader.CompCount < 3
+					|| BlockHeader.CompCount > BlockSize + SafetyMargin
+					|| BASECLASS::Get(Buffer2, BlockHeader.CompCount) != BlockHeader.CompCount
+					|| lzo1x_decompress((unsigned char *)Buffer2, BlockHeader.CompCount,
+						(unsigned char *)Buffer, &length, nullptr) != LZO_E_OK
+					|| length != BlockHeader.UncompCount) {
+				Counter = -1;
 				break;
 			}
-			unsigned int length = sizeof(Buffer);
-			lzo1x_decompress ((unsigned char*)staging_buffer, BlockHeader.CompCount, (unsigned char*)Buffer, &length, NULL);
-			delete [] staging_buffer;
 			Counter = BlockHeader.UncompCount;
 		} else {
 			BlockHeader.UncompCount = (unsigned short)BASECLASS::Get(Buffer, BlockSize);
 			if (BlockHeader.UncompCount == 0) break;
-			char *dictionary = new char [64*1024];
-			unsigned int length = sizeof (Buffer2) - sizeof (BlockHeader);
+			char *dictionary = new char [64*1024]();
+			unsigned int length = BlockSize + SafetyMargin - sizeof(BlockHeader);
 			lzo1x_1_compress ((unsigned char*)Buffer, BlockHeader.UncompCount, (unsigned char*)(&Buffer2[sizeof(BlockHeader)]), &length, dictionary);
 			BlockHeader.CompCount = (unsigned short)length;
 			delete [] dictionary;

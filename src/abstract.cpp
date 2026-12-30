@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "abstract.h"
 #include "vector.h"
 #include "geometry.h"
@@ -53,11 +54,11 @@
 // FUNCTION: GAMEMD 0x00410170
 AbstractClass::AbstractClass(void) :
 	ID(-1),
+	AbstractFlags(0),
 	unknown_18(0),
 	RefCount(0),
 	Dirty(false)
 {
-	AbstractFlags &= ~(ABSTRACT_TECHNO|ABSTRACT_OBJECT|ABSTRACT_FOOT);
 }
 
 // FUNCTION: GAMEMD 0x004101C0
@@ -131,47 +132,23 @@ ULONG STDMETHODCALLTYPE AbstractClass::Release(void)
 }
 
 // FUNCTION: GAMEMD 0x00410320
-HRESULT STDMETHODCALLTYPE AbstractClass::Save(IStream * stream, BOOL cleardirty)
+HRESULT STDMETHODCALLTYPE AbstractClass::Save(IStream *stream, BOOL cleardirty)
 {
-	if (stream == NULL) {
-		return(E_POINTER);
-	}
-
-	ULONG id = (ULONG)this;
-
-	HRESULT result = stream->Write(&id, sizeof(id), NULL);
-	if (SUCCEEDED(result)) {
-		result = stream->Write(this, Fetch_Object_Size(), NULL);
-		if (SUCCEEDED(result)) {
-
-			if (cleardirty) {
-				Dirty = false;
-			}
-		}
-		return(result);
-	}
-	return(result);
+	if (!stream) return E_POINTER;
+	HRESULT hr = save::WriteID(stream, this, true);
+	if (SUCCEEDED(hr)) hr = save::Write(stream, *this);
+	if (SUCCEEDED(hr) && cleardirty) Dirty = false;
+	return hr;
 }
 
-// FUNCTION: GAMEMD 0x00410380
-HRESULT STDMETHODCALLTYPE AbstractClass::Load(IStream * stream)
+HRESULT STDMETHODCALLTYPE AbstractClass::Load(IStream *stream)
 {
-	if (stream == NULL) {
-		return(E_POINTER);
-	}
-
-	ULONG id;
-
-	HRESULT result = stream->Read(&id, sizeof(id), NULL);
-	if (SUCCEEDED(result)) {
-		Swizzle_Here_I_Am(id, this);
-		int ref = RefCount;
-
-		result = stream->Read(this, Fetch_Object_Size(), NULL);
-
-		RefCount = ref;
-	}
-	return(result);
+	if (!stream) return E_POINTER;
+	unsigned id = 0;
+	HRESULT hr = save::ReadID(stream, id, true);
+	if (SUCCEEDED(hr)) hr = Swizzler.RegisterObject(id, this);
+	if (SUCCEEDED(hr)) hr = save::Read(stream, *this);
+	return hr;
 }
 
 // FUNCTION: GAMEMD 0x004103E0
@@ -181,8 +158,9 @@ HRESULT STDMETHODCALLTYPE AbstractClass::GetSizeMax(ULARGE_INTEGER *pcbSize)
 		return(E_POINTER);
 	}
 
-	pcbSize->QuadPart = sizeof(int) + Fetch_Object_Size();
-	return(S_OK);
+	// The serialized size depends on the field schema and dynamic collections.
+	pcbSize->QuadPart = 0;
+	return E_NOTIMPL;
 }
 
 // FUNCTION: GAMEMD 0x00410410

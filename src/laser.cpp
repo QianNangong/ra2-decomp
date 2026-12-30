@@ -243,16 +243,12 @@ void LaserDrawClass::Draw_It(void)
 // SYNTHETIC: GAMEMD 0x005509E0 SYMBOL
 // _$E115
 
-#include <d3d.h>
 #include "zbuffer.h"
 
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
 namespace Detail { unsigned GetMinFrameRate(void); }
-namespace Game { extern bool bDirect3DIsUseable; }
 
-#include "texture3d.h"
 
-extern Texture3DCache * TextureCache;
 
 // FUNCTION: GAMEMD 0x005509F0
 void LaserDrawClass::Draw_House_Color(void)
@@ -305,7 +301,7 @@ void LaserDrawClass::Draw_House_Color(void)
 		unsigned red = InnerColor.Get_Red() * 2;
 		unsigned green = InnerColor.Get_Green() * 2;
 		unsigned blue = InnerColor.Get_Blue() * 2;
-		bright.RGBClass::RGBClass(MIN(255, red), MIN(255, green), MIN(255, blue));
+		bright = RGBClass(MIN(255, red), MIN(255, green), MIN(255, blue));
 		color = bright;
 	} else {
 		bright = InnerColor;
@@ -314,12 +310,21 @@ void LaserDrawClass::Draw_House_Color(void)
 		color.Set_Blue(InnerColor.Get_Blue() >> 1);
 	}
 
+	const RGBClass edge = color;
+	const double step = Thickness > 1 ? 1.0 / Thickness : 0.0;
+	double falloff = 1.0;
 	Point2D start1 = start_pixel;
 	Point2D start0 = start_pixel;
 	Point2D end1 = end_pixel;
 	Point2D end0 = end_pixel;
 
 	for (int i = 1; i <= Thickness; i++) {
+		const double scale = (1.0 - step * (i - 1)) * falloff;
+		color.Set_Red(static_cast<unsigned char>(edge.Get_Red() * scale));
+		color.Set_Green(static_cast<unsigned char>(edge.Get_Green() * scale));
+		color.Set_Blue(static_cast<unsigned char>(edge.Get_Blue() * scale));
+		if (!color.Get_Red() && !color.Get_Green() && !color.Get_Blue()) break;
+		falloff *= 1.0 - step;
 		if (facing & 1) {
 			start0.X += _beam_offsets[facing * 2].X;
 			start0.Y += _beam_offsets[facing * 2].Y;
@@ -341,55 +346,20 @@ void LaserDrawClass::Draw_House_Color(void)
 			end1.X += _beam_offsets[facing * 2 + 1].X;
 		}
 
-		if (!Game::bDirect3DIsUseable) {
-			if (high_detail) {
-				LogicalSurface->DrawRGBMultiplyingLine(TacticalRect, start0, end0, color, current_intensity, start_z, end_z);
-				LogicalSurface->DrawRGBMultiplyingLine(TacticalRect, start1, end1, color, current_intensity, start_z, end_z);
-			} else {
-				adjusted = color;
-				adjusted.Adjust(ratio, white);
-				int pixel = DSurface::Build_Hicolor_Pixel(adjusted);
-				LogicalSurface->Draw_Depth_Shaded_Line(TacticalRect, start0, end0, pixel, start_z, end_z);
-				LogicalSurface->Draw_Depth_Shaded_Line(TacticalRect, start1, end1, pixel, start_z, end_z);
-			}
-
-			if (IsSupported && i == 1) {
-				color = InnerColor;
-			} else {
-				unsigned red = (unsigned)color.Get_Red() >> 1;
-				unsigned green = (unsigned)color.Get_Green() >> 1;
-				unsigned blue = (unsigned)color.Get_Blue() >> 1;
-				unsigned limit = high_detail ? 8 : 64;
-				if (red < limit && green < limit && blue < limit) break;
-				color.Set_Red(red);
-				color.Set_Green(green);
-				color.Set_Blue(blue);
-			}
+		if (high_detail) {
+			LogicalSurface->DrawRGBMultiplyingLine(TacticalRect, start0, end0, color, current_intensity, start_z, end_z);
+			LogicalSurface->DrawRGBMultiplyingLine(TacticalRect, start1, end1, color, current_intensity, start_z, end_z);
+		} else {
+			adjusted = color;
+			adjusted.Adjust(ratio, white);
+			int pixel = DSurface::Build_Hicolor_Pixel(adjusted);
+			LogicalSurface->Draw_Depth_Shaded_Line(TacticalRect, start0, end0, pixel, start_z, end_z);
+			LogicalSurface->Draw_Depth_Shaded_Line(TacticalRect, start1, end1, pixel, start_z, end_z);
 		}
+
 	}
 
-	if (Game::bDirect3DIsUseable && TextureCache != NULL && DepthBuffer != NULL) {
-		float start_depth = (((unsigned)(unsigned short)(DepthBuffer->Get_Scroll() + DepthBuffer->Bounds.Y - start_pixel.Y - TacticalRect.Y) + start_z) & 0xFFFF);
-		float start_zf = start_depth / 65535.0f;
-		float end_depth = (((unsigned)(unsigned short)(DepthBuffer->Get_Scroll() + DepthBuffer->Bounds.Y - end_pixel.Y - TacticalRect.Y) + end_z) & 0xFFFF);
-		float end_zf = end_depth / 65535.0f;
-
-		int red = bright.Get_Red() * ratio >> 8;
-		int green = bright.Get_Green() * ratio >> 8;
-		int blue = bright.Get_Blue() * ratio >> 8;
-
-		Triangle3D tri[2];
-		tri[0].Set_Color(red, green, blue);
-		tri[1].Set_Color(red, green, blue);
-		tri[0].Set_Vertex(0, start0.X, start0.Y, start_zf, 0.0f, 0.0f);
-		tri[0].Set_Vertex(1, start1.X, start1.Y, start_zf, 0.0f, 1.0f);
-		tri[0].Set_Vertex(2, end0.X, end0.Y, end_zf, 1.0f, 0.0f);
-		tri[1].Set_Vertex(0, start1.X, start1.Y, start_zf, 0.0f, 1.0f);
-		tri[1].Set_Vertex(1, end1.X, end1.Y, end_zf, 1.0f, 1.0f);
-		tri[1].Set_Vertex(2, end0.X, end0.Y, end_zf, 1.0f, 0.0f);
-		TextureCache->Add(tri[0]);
-		TextureCache->Add(tri[1]);
-	} else if (high_detail) {
+	if (high_detail) {
 		LogicalSurface->DrawRGBMultiplyingLine(TacticalRect, start_pixel, end_pixel, bright, current_intensity, start_z, end_z);
 	} else {
 		adjusted = bright;

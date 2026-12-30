@@ -309,12 +309,9 @@ CellClass & MapClass::operator[](Cell const & cell) const
 // FUNCTION: GAMEMD 0x005657E0
 bool MapClass::Is_Valid(Cell const & cell)
 {
-	int cellnum = cell.X + cell.Y * MAP_CELL_H;
-
-	if (Array[cellnum] != NULL) {
-		return(true);
-	}
-	return(false);
+	if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H) return false;
+	const int cellnum = cell.X + cell.Y * MAP_CELL_W;
+	return cellnum < Array.Length() && Array[cellnum] != nullptr;
 }
 
 // FUNCTION: GAMEMD 0x00565800
@@ -2046,15 +2043,21 @@ bool MapClass::Place_Random_Crate(void)
 		return(false);
 	}
 
+	if (LocalRect.Width <= 0 || LocalRect.Height <= 0) return false;
 	for (int index = 0; index < 1000; index++) {
-		Cell cell = Map.Pick_Random_Location();
+		// Sample in the visible isometric rectangle. Sampling the enclosing
+		// square and clamping to a nearby cell overweights the map edges.
+		const int across = 2 * LocalRect.X - PlayRect.Width + Random_Pick(0, 2 * LocalRect.Width);
+		const int down = 2 * LocalRect.Y + PlayRect.Width + Random_Pick(0, 2 * LocalRect.Height + 2);
+		Cell cell((across + down) / 2, (down - across) / 2);
+		if (!Is_Valid(cell) || !In_Local_Radar(cell)) continue;
 		if (Map[cell].Land_Type() == LAND_WATER) {
 			cell = Map.Nearby_Location(cell, SPEED_FLOAT);
 		} else {
 			cell = Map.Nearby_Location(cell, SPEED_TRACK);
 		}
 
-		if (Crates[crateindex].Create_Crate(cell)) {
+		if (cell != CELL_NONE && Is_Valid(cell) && In_Local_Radar(cell) && Crates[crateindex].Create_Crate(cell)) {
 			return(true);
 		}
 	}
@@ -2182,7 +2185,7 @@ int MapClass::Zone_Reset(void)
 
 	for (i = 0; i < MZONE_COUNT; i++) {
 		if (Zones[i] != NULL) {
-			delete Zones[i];
+			delete[] Zones[i];
 			Zones[i] = NULL;
 		}
 	}
@@ -2322,7 +2325,7 @@ int MapClass::Zone_Reset(void)
 	}
 
 	for (i = 0 ; i < ZoneCount; i++) {
-		delete zone_neighbors[i];
+		delete[] zone_neighbors[i];
 	}
 
 	delete [] zone_passability;
@@ -2850,7 +2853,7 @@ Cell MapClass::Nearby_Location(Cell const &cell, SpeedType speed, int zone, MZon
 				    ((MapClass *)this)
 				        ->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge,
 				                           checkoverlay)) {
-					if (!checkheight || abs(height - BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge - cellptr->Height) < 2) {
+					if (!checkheight || abs(height - (cellptr->IsUnderBridge ? int(BRIDGE_CELL_HEIGHT) : 0) - int(cellptr->Height)) < 2) {
 						if ((!checkburrow || cellptr->Can_Burrow_Here()) &&
 						    (allowunderbridge || !cellptr->IsUnderBridge)) {
 							if (!buildable || ((MapClass *)this)->Is_Area_Available(area, HOUSE_NONE)) {
@@ -2879,7 +2882,7 @@ Cell MapClass::Nearby_Location(Cell const &cell, SpeedType speed, int zone, MZon
 				    ((MapClass *)this)
 				        ->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge,
 				                           checkoverlay)) {
-					if (!checkheight || abs(height - BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge - cellptr->Height) < 2) {
+					if (!checkheight || abs(height - (cellptr->IsUnderBridge ? int(BRIDGE_CELL_HEIGHT) : 0) - int(cellptr->Height)) < 2) {
 						if ((!checkburrow || cellptr->Can_Burrow_Here()) &&
 						    (allowunderbridge || !cellptr->IsUnderBridge)) {
 							if (!buildable || ((MapClass *)this)->Is_Area_Available(area, HOUSE_NONE)) {
@@ -2915,7 +2918,7 @@ Cell MapClass::Nearby_Location(Cell const &cell, SpeedType speed, int zone, MZon
 				    ((MapClass *)this)
 				        ->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge,
 				                           checkoverlay)) {
-					if (!checkheight || abs(height - BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge - cellptr->Height) < 2) {
+					if (!checkheight || abs(height - (cellptr->IsUnderBridge ? int(BRIDGE_CELL_HEIGHT) : 0) - int(cellptr->Height)) < 2) {
 						if ((!checkburrow || cellptr->Can_Burrow_Here()) &&
 						    (allowunderbridge || !cellptr->IsUnderBridge)) {
 							if (!buildable || ((MapClass *)this)->Is_Area_Available(area, HOUSE_NONE)) {
@@ -2941,7 +2944,7 @@ Cell MapClass::Nearby_Location(Cell const &cell, SpeedType speed, int zone, MZon
 			if (In_Local_Radar(cellptr, true) && ((MapClass *)this)
 			                                         ->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed,
 			                                                            zone, check, -1, checkbridge, checkoverlay)) {
-				if (!checkheight || abs(height - BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge - cellptr->Height) < 2) {
+				if (!checkheight || abs(height - (cellptr->IsUnderBridge ? int(BRIDGE_CELL_HEIGHT) : 0) - int(cellptr->Height)) < 2) {
 					if ((!checkburrow || cellptr->Can_Burrow_Here()) && (allowunderbridge || !cellptr->IsUnderBridge)) {
 						if (!buildable || ((MapClass *)this)->Is_Area_Available(area, HOUSE_NONE)) {
 							candidates[count++] = newcell;
@@ -5746,6 +5749,17 @@ Cell MapClass::Pick_Random_Location(void) const
 	return(Cell(x, y));
 }
 
+// Spy satellites leave three edge cells untouched in competitive
+// multiplayer. Gap creation, removal and shroud resets must agree.
+bool MapClass::Excluded_Shroud_Cell(Cell const &cell) const
+{
+	if (Session.Type != GAME_IPX && Session.Type != GAME_INTERNET) return false;
+	if (!Session.MPGameMode || Session.MPGameMode->IsCooperative()) return false;
+	return (cell.X == 7 && cell.Y == PlayRect.Width + 5)
+		|| (cell.X == 13 && cell.Y == PlayRect.Width + 11)
+		|| (cell.X == PlayRect.Height + 13 && cell.Y == PlayRect.Width + PlayRect.Height - 15);
+}
+
 // FUNCTION: GAMEMD 0x00577AB0
 void MapClass::Reshroud(HouseClass * house)
 {
@@ -5759,15 +5773,14 @@ void MapClass::Reshroud(HouseClass * house)
 		}
 		Map.Update_Technos_Visibility(false, false);
 		Reset_Iterator();
-		CellClass * cellptr = Iterate();
-		while (cellptr != NULL) {
+		while (CellClass *cellptr = Iterate()) {
+			if (Excluded_Shroud_Cell(cellptr->CellID)) continue;
 			cellptr->IsMapped = false;
 			cellptr->IsVisible = false;
 			cellptr->ShroudCounter = 1;
 			cellptr->GapsCoveringThisCell = 0;
 			cellptr->IsFogMapped = false;
 			cellptr->IsFogVisible = false;
-			cellptr = Iterate();
 		}
 		Map.Reveal_Technos(false, false);
 		PlayerPtr->IsVisionary = false;
@@ -5788,13 +5801,12 @@ void MapClass::Shroud_The_Map(HouseClass * house)
 			DebugString("We tried to reset the shroud without an owner");
 		}
 		Reset_Iterator();
-		CellClass * cellptr = Iterate();
-		while (cellptr != NULL) {
+		while (CellClass *cellptr = Iterate()) {
+			if (Excluded_Shroud_Cell(cellptr->CellID)) continue;
 			cellptr->IsMapped = false;
 			cellptr->IsVisible = false;
 			cellptr->IsFogMapped = false;
 			cellptr->IsFogVisible = false;
-			cellptr = Iterate();
 		}
 		Map.All_To_Look(false, false);
 		PlayerPtr->IsVisionary = false;
@@ -5816,8 +5828,8 @@ void MapClass::Reset_Shroud_All(HouseClass * house)
 		}
 		Map.Update_Technos_Visibility(false, false);
 		Reset_Iterator();
-		CellClass * cellptr = Iterate();
-		while (cellptr != NULL) {
+		while (CellClass *cellptr = Iterate()) {
+			if (Excluded_Shroud_Cell(cellptr->CellID)) continue;
 			cellptr->IncreaseShroudCounter();
 			if (cellptr->ShroudCounter >= 0) {
 				cellptr->IsMapped = false;
@@ -5825,7 +5837,6 @@ void MapClass::Reset_Shroud_All(HouseClass * house)
 				cellptr->IsFogMapped = false;
 				cellptr->IsFogVisible = false;
 			}
-			cellptr = Iterate();
 		}
 		Map.Reveal_Technos(false, false);
 		PlayerPtr->IsVisionary = false;
@@ -5845,37 +5856,18 @@ void MapClass::Reveal(HouseClass * house)
 		if (house == NULL) {
 			DebugString("We tried to clear the shroud without an owner");
 		}
-		bool edge = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && !Session.MPGameMode->IsCooperative();
 		if (!PlayerPtr->IsVisionary) {
 			Map.Update_Technos_Visibility(false, false);
 			PlayerPtr->IsVisionary = true;
 			Map.Reset_Iterator();
 			for (CellClass * cellptr = Map.Iterate(); cellptr != NULL; cellptr = Map.Iterate()) {
-				if (edge) {
-					int x = cellptr->CellID.X;
-					int y = cellptr->CellID.Y;
-					if (x == 7) {
-						if (y == PlayRect.Width + 5) continue;
-					} else if (x == 13) {
-						if (y == PlayRect.Width + 11) continue;
-					}
-					if (x == PlayRect.Height + 13) {
-						if (y == PlayRect.Width + PlayRect.Height - 15) continue;
-					}
-					cellptr->ShroudCounter = 0;
-					cellptr->GapsCoveringThisCell = 0;
-					cellptr->IsMapped = true;
-					cellptr->IsVisible = true;
-					cellptr->IsFogMapped = true;
-					cellptr->IsFogVisible = true;
-				} else {
-					cellptr->ShroudCounter = 0;
-					cellptr->GapsCoveringThisCell = 0;
-					cellptr->IsMapped = true;
-					cellptr->IsVisible = true;
-					cellptr->IsFogMapped = true;
-					cellptr->IsFogVisible = true;
-				}
+				if (Excluded_Shroud_Cell(cellptr->CellID)) continue;
+				cellptr->ShroudCounter = 0;
+				cellptr->GapsCoveringThisCell = 0;
+				cellptr->IsMapped = true;
+				cellptr->IsVisible = true;
+				cellptr->IsFogMapped = true;
+				cellptr->IsFogVisible = true;
 			}
 			Map.Reveal_Technos(false, false);
 			Map.Complete_Radar_Refresh();
@@ -8676,7 +8668,7 @@ void MapClass::Shutdown(void)
 
 	for (index = 0; index < MZONE_COUNT; index++) {
 		if (Zones[index] != NULL) {
-			delete Zones[index];
+			delete[] Zones[index];
 			Zones[index] = NULL;
 		}
 	}

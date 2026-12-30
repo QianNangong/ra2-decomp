@@ -268,7 +268,6 @@ HRESULT STDMETHODCALLTYPE DiskLaserClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) DiskLaserClass(NoInitClass());
 		Swizzle_Pointer(&Owner);
 		Swizzle_Pointer(&Target);
 		Swizzle_Pointer(&Weapon);

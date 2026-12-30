@@ -5,7 +5,6 @@
 
 #include "always.h"
 #include "blowpipe.h"
-#include "assert.h"
 #include <cstring>
 
 // FUNCTION: GAMEMD 0x00438060
@@ -24,7 +23,7 @@ int BlowPipe::Flush(void)
 int BlowPipe::Put(void const * source, int slen)
 {
 	if (source == NULL || slen < 1) {
-		return(BASECLASS::Put(source, slen));
+		return 0;
 	}
 
 	if (BF == NULL) {
@@ -51,7 +50,7 @@ int BlowPipe::Put(void const * source, int slen)
 		}
 	}
 
-	while (slen >= sizeof(Buffer)) {
+	while (slen >= static_cast<int>(sizeof(Buffer))) {
 		if (Control == DECRYPT) {
 			BF->Decrypt(source, sizeof(Buffer), Buffer);
 		} else {

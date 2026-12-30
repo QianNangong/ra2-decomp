@@ -135,7 +135,7 @@ public:
 		void Mark_Interior_Cells(void);
 		double Get_Angle_Score(const Cell & cell1, const Cell & cell2, double ref_angle);
 		DynamicVectorClass<Cell> *Pick_Spread_Cells(DynamicVectorClass<Cell> &cells);
-		void Pick_Start_Points(int first_waypoint);
+		bool Pick_Start_Points(int first_waypoint);
 		void Place_Neutral_Building(void);
 
 		void Build_Neighbor_Regions(void);
@@ -269,7 +269,7 @@ class MapGeneratorClass
 		MapGeneratorClass(void);
 		~MapGeneratorClass(void);
 
-		void Generate_Random_Map(bool full_init, HWND dialog);
+		bool Generate_Random_Map(bool full_init, HWND dialog);
 		void Init_Map(bool full_init);
 		void Cleanup(void);
 		void Update_Progress(int percent_progress);

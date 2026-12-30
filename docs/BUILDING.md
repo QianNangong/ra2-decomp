@@ -1,5 +1,7 @@
 # Building and checking
 
+> **Historical document.** This describes the upstream VC6 reconstruction. See the [Windows port guide](../MODERN.md) and [contribution guide](../CONTRIBUTING.md) for the current engine and tests.
+
 Everything here runs on Linux with Wine; the compiler is the original Visual C++ 6.0. You
 need your own copy of the game (see the README).
 
@@ -62,7 +64,7 @@ with the original game as well.
   (`progress.csv`), proven names for globals (`names.csv`), and every attempt that fell
   short (`attempts.csv`).
 - `tools/`: the checker, the whole-executable link and their helpers.
-- `docs/`: see the README's Documentation section.
+- `docs/` contains the historical research notes listed in the [upstream documentation index](https://github.com/gibbo101/ra2-decomp/blob/0a083716e9b68eeb72e203baa6ed2f28aae4c87f/README.md#documentation).
 
 ## Verify a claim
 

@@ -8,6 +8,7 @@
 #include "assert.h"
 #include <cstdlib>
 #include "bsurface.h"
+#include "bufferdebug.h"
 #define ABUFFER_COLOR  0x007F
 #define ABUFFER_MAX    0x8000
 #define ABUFFER_BPP    2
@@ -37,24 +38,7 @@ ABuffer::ABuffer(Rect rect) :
 // FUNCTION: GAMEMD 0x00410DC0
 void ABuffer::Copy_To(Surface *surface, Rect rect)
 {
-	unsigned short *surfbuffptr = (unsigned short *)(surface->Lock(Point2D(rect.X, rect.Y)));
-
-	unsigned short *pixptr = (unsigned short *)(BufferStart + SurfaceOffset);
-
-	int steps = (surface->Stride() / ABUFFER_BPP) - rect.Width;
-
-	if (surfbuffptr != NULL) {
-		for (int i = 0; i < rect.Height; ++i) {
-			for (int j = 0; j < rect.Width; ++j) {
-				*surfbuffptr = *pixptr;
-				++surfbuffptr;
-				pixptr = (unsigned short *)((unsigned char *)pixptr + ABUFFER_BPP);
-				pixptr = (unsigned short *)Wrap_Overflow((unsigned int)pixptr);
-			}
-			surfbuffptr += steps;
-		}
-	}
-	surface->Unlock();
+	Display_Buffer(*this, surface, rect, 0);
 }
 
 // FUNCTION: GAMEMD 0x00410E50
@@ -67,32 +51,9 @@ void ABuffer::Release_Surface(void)
 // FUNCTION: GAMEMD 0x00410E70
 void ABuffer::Set(unsigned int dst, int size, unsigned short value)
 {
-	if ((unsigned int)dst & 2) {
-		if (size != 0) {
-			*(unsigned short *)dst = value;
-			dst = (unsigned int)((unsigned short *)dst + 1);
-			size--;
-		}
-	}
-
-	int size_half = size >> 1;
-	unsigned int *dst_ptr = NULL;
-
-	if (size_half) {
-		int val = (value * (2 * ABUFFER_MAX)) + value;
-		dst_ptr = (unsigned int *)dst;
-		while (size_half) {
-			*dst_ptr = val;
-			dst_ptr++;
-			size_half--;
-		}
-	}
-
-	if (size & 1) {
-		if (dst_ptr != NULL) {
-			*(unsigned short *)dst_ptr = value;
-		}
-	}
+	// A wrapped span may be just one sample, even at a DWORD boundary.
+	auto samples = reinterpret_cast<unsigned short *>(dst);
+	for (int i = 0; i < size; ++i) samples[i] = value;
 }
 
 // FUNCTION: GAMEMD 0x00410ED0
@@ -192,6 +153,8 @@ bool ABuffer::Fill(unsigned short value, Rect rect)
 // FUNCTION: GAMEMD 0x00411330
 void ABuffer::Update(Rect rect)
 {
+	rect = Intersect(rect, Rect(0, 0, BufferWidth, BufferHeight));
+	if (rect.Width <= 0 || rect.Height <= 0) return;
 	unsigned int buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
 
 	for (int i = 0; i < rect.Height; ++i) {
@@ -213,12 +176,16 @@ void ABuffer::Update(Rect rect)
 // FUNCTION: GAMEMD 0x004114B0
 unsigned int ABuffer::Get_Buffer_Offset(Point2D pos)
 {
-	unsigned int buffptr = (unsigned int)SurfacePtr->Lock(pos);
-
-	SurfacePtr->Unlock();
-
-	buffptr += SurfaceOffset;
-	return(Wrap_Overflow(buffptr));
+	// This is a scrolling ring. Clipped effects can request a position
+	// just outside the logical rectangle and still address a valid sample.
+	if (!BufferSize) return 0;
+	if (unsigned(pos.X) < unsigned(BufferWidth) && unsigned(pos.Y) < unsigned(BufferHeight)) {
+		const unsigned offset = SurfaceOffset + (pos.Y * BufferWidth + pos.X) * ABUFFER_BPP;
+		return BufferStart + (offset < BufferSize ? offset : offset - BufferSize);
+	}
+	auto offset = (SurfaceOffset + (1LL * pos.Y * BufferWidth + pos.X) * ABUFFER_BPP) % BufferSize;
+	if (offset < 0) offset += BufferSize;
+	return BufferStart + unsigned(offset);
 }
 
 // FUNCTION: GAMEMD 0x004114F0

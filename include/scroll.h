@@ -8,6 +8,7 @@
 
 class ScrollClass: public TabClass
 {
+	friend struct SaveFields;
 		typedef TabClass BASECLASS;
 
 		friend class RadarClass::RTacticalClass;

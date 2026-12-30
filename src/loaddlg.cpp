@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/game_driver.h"
+#include "dbgprint.h"
+#endif
 #include "loaddlg.h"
 #include "campaign.h"
 #include "cd.h"
@@ -34,6 +38,7 @@ namespace OwnerDraw {
 	HWND __fastcall Begin_Dialog(int resource, DLGPROC proc, int param);
 	void __fastcall End_Dialog(HWND window);
 	bool Dialog_Message_Handler(void);
+	void Draw_Message_Background(HWND window, Surface *fallback);
 }
 bool On_WM_MOVING(HWND window, WPARAM wparam, LPARAM lparam);
 void Slide_Pending_Dialog(HWND dialog);
@@ -127,6 +132,7 @@ bool LoadOptionsClass::Delete(void)
 void LoadOptionsClass::Load_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
 	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+	if (!_this) return;
 	switch ((int)wparam) {
 		case IDC_MISSION_LOAD_LIST:
 			if (id == 2 && ListBox_GetCount((HWND)lparam) > 0) {
@@ -140,6 +146,7 @@ void LoadOptionsClass::Load_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 			}
 			break;
 
+		case IDCANCEL:
 		case IDC_BACK:
 			_this->State = STATE_CLOSE;
 			break;
@@ -150,6 +157,7 @@ void LoadOptionsClass::Load_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 void LoadOptionsClass::Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
 	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+	if (!_this) return;
 	switch ((int)wparam) {
 		case IDC_MISSION_SAVE_LIST:
 			if (id == 1 && ListBox_GetCount((HWND)lparam) > 0) {
@@ -157,6 +165,7 @@ void LoadOptionsClass::Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 				int row = ListBox_GetCurSel(list);
 				if (row != LB_ERR) {
 					FileEntryClass * fdata = (FileEntryClass *)ListBox_GetItemData(list, row);
+					if (!fdata || fdata == (FileEntryClass *)LB_ERR) break;
 					if (!fdata->Valid || fdata->Old) {
 						wchar_t * text = _this->Description;
 						if (text != NULL) {
@@ -173,6 +182,7 @@ void LoadOptionsClass::Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 			}
 			break;
 
+		case IDCANCEL:
 		case IDC_BACK:
 			if (id == 0) {
 				_this->State = STATE_CLOSE;
@@ -191,7 +201,9 @@ void LoadOptionsClass::Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 void LoadOptionsClass::Delete_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
 	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+	if (!_this) return;
 	switch ((int)wparam) {
+		case IDCANCEL:
 		case IDC_BACK:
 			if (id == 0) {
 				_this->State = STATE_CLOSE;
@@ -226,9 +238,7 @@ LRESULT CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, W
 				break;
 
 			case OD_SUBCLASSED:
-				SendDlgItemMessage(window, IDC_MISSION_LOAD_LIST, OD_ADDCOLUMN, 0xF9, 2);
-				SendDlgItemMessage(window, IDC_MISSION_LOAD_LIST, OD_ADDCOLUMN, 0x38, 255);
-				SendDlgItemMessage(window, IDC_MISSION_LOAD_LIST, OD_ADDCOLUMN, 0, 315);
+				if (!Session.Is_In_Game()) ShowWindow(GetDlgItem(window, IDC_MISSION_PROMPT), SW_HIDE);
 				break;
 		}
 		return(FALSE);
@@ -255,15 +265,14 @@ LRESULT CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, W
 				Save_Dialog_On_WM_COMMAND(window, LOWORD(wparam), lparam, HIWORD(wparam));
 				break;
 
-			case OD_ENTERPRESSED:
-				((LoadOptionsClass *)GetWindowLong(window, DWL_USER))->State = STATE_OK;
+			case OD_ENTERPRESSED: {
+				auto options = reinterpret_cast<LoadOptionsClass *>(GetWindowLong(window, DWL_USER));
+				if (options) options->State = STATE_OK;
 				return(FALSE);
+			}
 
 			case OD_SUBCLASSED:
 				SendMessage(GetDlgItem(window, IDC_MISSION_SAVE_DESC), EM_SETLIMITTEXT, 79, 0);
-				SendDlgItemMessage(window, IDC_MISSION_SAVE_LIST, OD_ADDCOLUMN, 0xF9, 2);
-				SendDlgItemMessage(window, IDC_MISSION_SAVE_LIST, OD_ADDCOLUMN, 0x38, 255);
-				SendDlgItemMessage(window, IDC_MISSION_SAVE_LIST, OD_ADDCOLUMN, 0, 315);
 				break;
 		}
 		return(FALSE);
@@ -290,11 +299,6 @@ LRESULT CALLBACK LoadOptionsClass::Delete_Dialog_Proc(HWND window, UINT message,
 				Delete_Dialog_On_WM_COMMAND(window, LOWORD(wparam), lparam, HIWORD(wparam));
 				break;
 
-			case OD_SUBCLASSED:
-				SendDlgItemMessage(window, IDC_MISSION_DELETE_LIST, OD_ADDCOLUMN, 0xF9, 2);
-				SendDlgItemMessage(window, IDC_MISSION_DELETE_LIST, OD_ADDCOLUMN, 0x38, 255);
-				SendDlgItemMessage(window, IDC_MISSION_DELETE_LIST, OD_ADDCOLUMN, 0, 315);
-				break;
 		}
 		return(FALSE);
 	}
@@ -308,7 +312,7 @@ bool LoadOptionsClass::Dialog(void)
 	HWND list = 0;
 	HWND button = NULL;
 
-	wchar_t buffer[256];
+	wchar_t buffer[256]{};
 
 	switch (Style) {
 		case LOAD: {
@@ -317,10 +321,6 @@ bool LoadOptionsClass::Dialog(void)
 				button = GetDlgItem(dialog, IDC_MISSION_LOAD);
 				HWND title = GetDlgItem(dialog, IDC_DIALOG_TITLE);
 				SendMessage(title, OD_SETTEXTW, 0, (LPARAM)GetUIString_Load());
-				if (!Session.Is_In_Game()) {
-					HWND hide = GetDlgItem(dialog, IDC_MISSION_PROMPT);
-					ShowWindow(hide, SW_HIDE);
-				}
 			}
 			break;
 
@@ -370,9 +370,24 @@ bool LoadOptionsClass::Dialog(void)
 		}
 
 		OwnerDraw::Display_Dialog(dialog);
+#ifdef RA2_GAME_TESTS
+		const DWORD opened = GetTickCount();
+		bool check_load = GameTest::Load && Style == LOAD && !Session.Is_In_Game();
+#endif
 
 		do {
 			while (State == STATE_PENDING) {
+#ifdef RA2_GAME_TESTS
+				// Let the normal dialog loop reveal the caption before capture.
+				if (check_load && GetTickCount() - opened >= 500) {
+					check_load = false;
+					if (!GameTest::Select_Load_Game(dialog) || State != (LoadDialogState)IDC_MISSION_LOAD) {
+						DebugString("TEST front-end load selection failed\n");
+						State = STATE_CLOSE;
+					}
+					break;
+				}
+#endif
 				if (OwnerDraw::Dialog_Message_Handler() == true) {
 					State = STATE_CLOSE;
 				}
@@ -391,11 +406,16 @@ bool LoadOptionsClass::Dialog(void)
 
 				if (row != LB_ERR) {
 					FileEntryClass * entry = (FileEntryClass *)ListBox_GetItemData(list, row);
+					if (!entry || entry == (FileEntryClass *)LB_ERR) {
+						State = STATE_PENDING;
+						continue;
+					}
 
 					switch (Style) {
 						case LOAD: {
-							if (!entry->Old) {
-								DiskID old_disk = CD::Get_Current_Disk(TIMER_SECOND);
+							if (!entry->Old && entry->Num >= -1 && entry->Num < Campaigns.Count() &&
+								(entry->Num == -1 || Campaigns[entry->Num])) {
+								DiskID old_disk = CD::Get_Required_Disk();
 								CD::Set_Required_Disk(entry->Num == -1 ? DISK_ANY : (DiskID)Campaigns[entry->Num]->CDNumber);
 
 								if (!CD::Force_Available()) {
@@ -404,14 +424,18 @@ bool LoadOptionsClass::Dialog(void)
 								} else {
 									ShowWindow(dialog, SW_HIDE);
 									MouseCursor->Hide_Mouse();
+									if (Session.Is_In_Game()) OwnerDraw::Draw_Message_Background(dialog, nullptr);
 									if (!Load_File(entry->Filename)) {
+										CD::Set_Required_Disk(old_disk);
 										MouseCursor->Show_Mouse();
 										ShowWindow(dialog, SW_SHOW);
 										WWMessageBox().Process(StringTable::LoadString("TXT_ERROR_LOADING_GAME", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x226), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x226), NULL, NULL);
-										ShowWindow(dialog, SW_HIDE);
+										SetFocus(list);
 										State = STATE_PENDING;
 									}
 								}
+							} else {
+								State = STATE_PENDING;
 							}
 							break;
 						}
@@ -419,7 +443,9 @@ bool LoadOptionsClass::Dialog(void)
 						case SAVE: {
 							HWND savelist = GetDlgItem(dialog, IDC_MISSION_SAVE_LIST);
 							HWND frame = NULL;
-							if (savelist != NULL) {
+							// In-game message boxes pause the entire page themselves.
+							// Suppressing just its scrollbar would omit it on restore.
+							if (!Session.Is_In_Game() && savelist != NULL) {
 								frame = (HWND)SendMessage(savelist, OD_GETATTACHED, 0, 0);
 								if (frame != NULL) {
 									Set_Skip_Draw(frame, true);
@@ -431,6 +457,7 @@ bool LoadOptionsClass::Dialog(void)
 							wcstrim(buffer);
 
 							if (wcslen(buffer) == 0) {
+								if (frame) Set_Skip_Draw(frame, false);
 								WWMessageBox().Process(StringTable::LoadString("TXT_MUSTENTER_DESCRIPTION", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x23E), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x23E), NULL, NULL);
 								SetFocus(GetDlgItem(dialog, IDC_MISSION_SAVE_DESC));
 								Edit_SetSel(GetDlgItem(dialog, IDC_MISSION_SAVE_DESC), -1, -1);
@@ -438,30 +465,27 @@ bool LoadOptionsClass::Dialog(void)
 								break;
 							}
 
+							char test_filename[32]{};
 							const char * filename = NULL;
 
 							if (entry && entry->Valid) {
 								filename = entry->Filename;
 							} else {
-								char test_filename[256];
-
-								{
-									CCFileClass temp_file;
-									do {
-										sprintf(test_filename, "SAVE%04lX.%3s", rand(), Extension);
-										temp_file.Set_Name(test_filename);
-									} while (temp_file.Is_Available() == true);
-								}
-
+								Pick_Filename(test_filename);
 								filename = test_filename;
 							}
 
-							if (filename != NULL) {
+							if (!filename || !*filename) {
+								WWMessageBox().Process(StringTable::LoadString("TXT_ERROR_SAVING_GAME", NULL, __FILE__, __LINE__),
+									StringTable::LoadString("TXT_OK", NULL, __FILE__, __LINE__), NULL, NULL);
+								State = STATE_PENDING;
+							} else {
 								bool exists = RawFileClass(filename).Is_Available() == true;
 								if (exists && WWMessageBox().Process(StringTable::LoadString("TXT_CONFIRM_SAVE", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), StringTable::LoadString("TXT_YES", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), StringTable::LoadString("TXT_NO", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), NULL)) {
 									State = STATE_PENDING;
 								} else {
 									ShowWindow(dialog, SW_HIDE);
+									if (Session.Is_In_Game()) OwnerDraw::Draw_Message_Background(dialog, nullptr);
 									if (!Save_File(filename, buffer)) {
 										ShowWindow(dialog, SW_SHOW);
 										WWMessageBox().Process(StringTable::LoadString("TXT_ERROR_SAVING_GAME", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x261), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x261), NULL, NULL);
@@ -473,9 +497,6 @@ bool LoadOptionsClass::Dialog(void)
 										WWMessageBox().Process(saved, StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x269), NULL, NULL);
 										Enable_Dialog_Slide(dialog);
 										ShowWindow(dialog, SW_HIDE);
-										if (Description) {
-											wcscpy(buffer, Description);
-										}
 									}
 								}
 							}
@@ -487,11 +508,12 @@ bool LoadOptionsClass::Dialog(void)
 						}
 
 						case WWDELETE: {
-							swprintf(buffer, L"%s\n\n%s", StringTable::LoadString("TXT_DELETE_FILE_QUERY", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x27B), entry->Descr);
+							_snwprintf_s(buffer, ARRAY_SIZE(buffer), _TRUNCATE, L"%ls\n\n%ls",
+								StringTable::LoadString("TXT_DELETE_FILE_QUERY", NULL, __FILE__, __LINE__), entry->Descr);
 
 							HWND deletelist = GetDlgItem(dialog, IDC_MISSION_DELETE_LIST);
 							HWND frame = NULL;
-							if (deletelist != NULL) {
+							if (!Session.Is_In_Game() && deletelist != NULL) {
 								frame = (HWND)SendMessage(deletelist, OD_GETATTACHED, 0, 0);
 								if (frame != NULL) {
 									Set_Skip_Draw(frame, true);
@@ -499,10 +521,20 @@ bool LoadOptionsClass::Dialog(void)
 							}
 
 							if (!WWMessageBox().Process(buffer, StringTable::LoadString("TXT_YES", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x286), StringTable::LoadString("TXT_NO", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x286), NULL)) {
-								Delete_File(entry->Filename);
-								ListBox_DeleteString(list, row);
-								ListBox_SetCurSel(list, 0);
-								if (ListBox_GetCount(list) > 0) {
+								if (Delete_File(entry->Filename)) {
+									ListBox_DeleteString(list, row);
+									if (ListBox_GetCount(list) > 0) {
+										ListBox_SetCurSel(list, 0);
+										RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+										State = STATE_PENDING;
+									}
+								} else {
+									const DWORD error = GetLastError();
+									if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+										nullptr, error, 0, buffer, ARRAY_SIZE(buffer), nullptr)) {
+										_snwprintf_s(buffer, ARRAY_SIZE(buffer), _TRUNCATE, L"%hs (0x%08lX)", entry->Filename, error);
+									}
+									WWMessageBox().Process(buffer, StringTable::LoadString("TXT_OK", NULL, __FILE__, __LINE__), NULL, NULL);
 									State = STATE_PENDING;
 								}
 							} else {
@@ -526,17 +558,24 @@ bool LoadOptionsClass::Dialog(void)
 		OwnerDraw::End_Dialog(dialog);
 	}
 
-	return(State == (LoadDialogState)IDC_MISSION_LOAD ? true : false);
+	return State == STATE_OK || State == (LoadDialogState)IDC_MISSION_LOAD ||
+		State == (LoadDialogState)IDC_MISSION_SAVE || State == (LoadDialogState)IDC_MISSION_DELETE;
 }
 
 // FUNCTION: GAMEMD 0x005595F0
 void LoadOptionsClass::Pick_Filename(char * file_name)
 {
-	CCFileClass file;
-	do {
-		sprintf(file_name, "SAVE%04lX.%3s", rand(), Extension);
-		file.Set_Name(file_name);
-	} while (file.Is_Available() == true);
+	// Only local, writable slots belong in this list. Check every slot at
+	// most once and keep the selected name alive until Save_File returns.
+	const unsigned start = rand();
+	for (unsigned i = 0; i < 0x10000; ++i) {
+		sprintf(file_name, "SAVE%04X.%.3s", (start + i) & 0xffff, Extension);
+		if (GetFileAttributesA(file_name) == INVALID_FILE_ATTRIBUTES) {
+			if (GetLastError() == ERROR_FILE_NOT_FOUND) return;
+			break;
+		}
+	}
+	*file_name = '\0';
 }
 
 // FUNCTION: GAMEMD 0x00559670
@@ -559,17 +598,17 @@ void LoadOptionsClass::Fill_List(HWND window)
 
 	if (Style == SAVE) {
 		fdata = new FileEntryClass;
-		swprintf(fdata->Descr, StringTable::LoadString("TXT_EMPTY_SLOT", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x306));
+		wcsncpy_s(fdata->Descr, StringTable::LoadString("TXT_EMPTY_SLOT", NULL, __FILE__, __LINE__), _TRUNCATE);
 		if (PlayerPtr != NULL) {
 			fdata->Scenario = Scen->Scenario;
 			fdata->House = Scen->PlayerHouse;
 			fdata->Num = Scen->Campaign;
-			wcscpy(fdata->PlayerName, PlayerPtr->Class->UIName);
+			wcsncpy_s(fdata->PlayerName, PlayerPtr->Class->UIName, _TRUNCATE);
 		} else {
 			fdata->Scenario = 0;
 			fdata->House = (HousesType)Session.House;
 			fdata->Num = -1;
-			swprintf(fdata->PlayerName, L"%s", Narrow_To_Wide(Session.Handle));
+			wcsncpy_s(fdata->PlayerName, Narrow_To_Wide(Session.Handle), _TRUNCATE);
 		}
 		SYSTEMTIME time;
 		GetSystemTime(&time);
@@ -592,7 +631,7 @@ void LoadOptionsClass::Fill_List(HWND window)
 					fdata = new FileEntryClass;
 				}
 
-				if (Read_File(fdata, &ff) == true) {
+				if (Read_File(fdata, &ff) && !fdata->Old) {
 					Files.Add(fdata);
 					fdata = NULL;
 				}
@@ -610,68 +649,60 @@ void LoadOptionsClass::Fill_List(HWND window)
 		FindClose(hFind);
 	}
 
+	ListBox_ResetContent(window);
 	if (Files.Count() > 0) {
 
 		qsort((void *)(&Files[0]), Files.Count(), sizeof(class FileEntryClass *), LoadOptionsClass::Compare);
 
-		ListBox_ResetContent(window);
+		// Owner-draw column IDs are their x coordinates. Create all four
+		// after layout, including the marker for non-campaign games.
+		RECT area{};
+		GetClientRect(window, &area);
+		const int time_x = MAX(184, int(area.right) - 90);
+		const int date_x = time_x - 84;
+		const int marker_x = date_x - 16;
+		SendMessage(window, OD_ADDCOLUMN, marker_x - 6, 2);
+		SendMessage(window, OD_ADDCOLUMN, 12, marker_x);
+		SendMessage(window, OD_ADDCOLUMN, 80, date_x);
+		SendMessage(window, OD_ADDCOLUMN, 0, time_x);
 
 		for (int i = 0; i < Files.Count(); i++) {
 			fdata = Files[i];
 
 			if (!fdata->Old) {
 
-				int row = SendMessage(window, OD_ADDSTRINGW, 0, (LPARAM)fdata);
+				int row = SendMessage(window, OD_ADDSTRINGW, 0, (LPARAM)fdata->Descr);
+				if (row < 0) continue;
 
 				if (fdata->Type != GAME_NORMAL) {
 					thecell.type = OwnerDraw::CellData::TEXT;
 					thecell.string.set(L"*");
-					SendMessage(window, OD_SETCELL, MAKEWPARAM(200, row), (LPARAM)&thecell);
+					SendMessage(window, OD_SETCELL, MAKEWPARAM(marker_x, row), (LPARAM)&thecell);
 				}
 
-				if (fdata->DateTime.dwHighDateTime != -1 && fdata->DateTime.dwLowDateTime != -1) {
-					FILETIME ft;
-					SYSTEMTIME time;
+				FILETIME ft;
+				SYSTEMTIME time;
+				if (FileTimeToLocalFileTime(&fdata->DateTime, &ft) && FileTimeToSystemTime(&ft, &time)) {
 					wchar_t wbuffer[128];
-					FileTimeToLocalFileTime(&fdata->DateTime, &ft);
-					FileTimeToSystemTime(&ft, &time);
-					GetDateFormat(LANG_USER_DEFAULT, TIME_NOMINUTESORSECONDS, &time, NULL, buffer, sizeof(buffer));
+					if (!GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &time, NULL, wbuffer, ARRAY_SIZE(wbuffer)))
+						wbuffer[0] = 0;
 					thecell.type = OwnerDraw::CellData::TEXT;
-					int length = MultiByteToWideChar(CP_ACP, 0, buffer, -1, wbuffer, ARRAY_SIZE(wbuffer));
-					wbuffer[ARRAY_SIZE(wbuffer) - 1] = 0;
-					wbuffer[length] = 0;
 					thecell.string.set(wbuffer);
-					SendMessage(window, OD_SETCELL, MAKEWPARAM(255, row), (LPARAM)&thecell);
-					GetTimeFormat(LANG_USER_DEFAULT, 0, &time, NULL, buffer, sizeof(buffer));
+					SendMessage(window, OD_SETCELL, MAKEWPARAM(date_x, row), (LPARAM)&thecell);
+					if (!GetTimeFormatW(LOCALE_USER_DEFAULT, 0, &time, NULL, wbuffer, ARRAY_SIZE(wbuffer)))
+						wbuffer[0] = 0;
 					thecell.type = OwnerDraw::CellData::TEXT;
-					length = MultiByteToWideChar(CP_ACP, 0, buffer, -1, wbuffer, ARRAY_SIZE(wbuffer));
-					wbuffer[ARRAY_SIZE(wbuffer) - 1] = 0;
-					wbuffer[length] = 0;
 					thecell.string.set(wbuffer);
-					SendMessage(window, OD_SETCELL, MAKEWPARAM(315, row), (LPARAM)&thecell);
+					SendMessage(window, OD_SETCELL, MAKEWPARAM(time_x, row), (LPARAM)&thecell);
 				}
 
 				ListBox_SetItemData(window, row, (LPARAM)fdata);
 			}
 		}
 
-		switch (Style) {
-			case LOAD: {
-					for (int i = 0; i < Files.Count(); i++) {
-						if (Files[i]->Valid && !Files[i]->Old) {
-							ListBox_SetCurSel(window, i);
-							ListBox_SetTopIndex(window, i);
-							break;
-						}
-					}
-				}
-				break;
-
-			case SAVE:
-			case WWDELETE:
-				ListBox_SetCurSel(window, 0);
-				ListBox_SetTopIndex(window, 0);
-				break;
+		if (ListBox_GetCount(window) > 0) {
+			ListBox_SetCurSel(window, 0);
+			ListBox_SetTopIndex(window, 0);
 		}
 	}
 }
@@ -703,9 +734,8 @@ bool LoadOptionsClass::Files_Present(void)
 				break;
 			}
 		}
+		FindClose(hFind);
 	}
-
-	FindClose(hFind);
 
 	return(files_found);
 }
@@ -718,6 +748,8 @@ int __cdecl LoadOptionsClass::Compare(const void * p1, const void * p2)
 	fe1 = *((FileEntryClass **)p1);
 	fe2 = *((FileEntryClass **)p2);
 
+	// Keep the new-save entry first even if a real file's clock is ahead.
+	if (fe1->Valid != fe2->Valid) return fe1->Valid ? 1 : -1;
 	int res = CompareFileTime(&fe1->DateTime, &fe2->DateTime);
 	return(-res);
 }
@@ -731,9 +763,6 @@ bool LoadOptionsClass::Load_File(const char * file_name)
 	if (dialog != 0) {
 		OwnerDraw::Display_Dialog(dialog);
 	}
-	ScenarioActive = false;
-	TacticalActive = false;
-	Session.Pause();
 	bool loaded = Load_Game(file_name);
 	while (Get_Mouse_State() < hidden) {
 		Show_Mouse();
@@ -775,7 +804,7 @@ bool LoadOptionsClass::Delete_File(const char * file_name)
 // FUNCTION: GAMEMD 0x00559ED0
 bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 {
-	if (fdata == NULL && ff == NULL) {
+	if (!fdata || !ff || strlen(ff->cFileName) >= sizeof(fdata->Filename)) {
 		return(false);
 	}
 
@@ -788,22 +817,16 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 			return(false);
 		}
 
-		if (savever.Get_Internal_Version() != ExpectedGameVersion) {
-			wcscpy(fdata->Descr, savever.Get_Scenario_Description());
-			fdata->Old = true;
-		} else {
-			wcscpy(fdata->Descr, savever.Get_Scenario_Description());
-			fdata->Old = false;
-		}
-
+		wcsncpy_s(fdata->Descr, savever.Get_Scenario_Description(), _TRUNCATE);
+		fdata->Old = savever.Get_Internal_Version() != ExpectedGameVersion;
 		fdata->Valid = ok;
 		fdata->Scenario = savever.Get_Scenario_Number();
 		fdata->Num = savever.Get_Campaign_Number();
 		fdata->Type = (GameType)savever.Get_Game_Type();
-		strcpy(fdata->Filename, ff->cFileName);
-		wcscpy(fdata->PlayerName, savever.Get_Player_House());
+		strcpy_s(fdata->Filename, ff->cFileName);
+		wcsncpy_s(fdata->PlayerName, savever.Get_Player_House(), _TRUNCATE);
 		if (strlen(fdata->Filename) == 0) {
-			strcpy(fdata->Filename, ff->cAlternateFileName);
+			strcpy_s(fdata->Filename, ff->cAlternateFileName);
 		}
 		fdata->DateTime.dwHighDateTime = ff->ftLastWriteTime.dwHighDateTime;
 		fdata->DateTime.dwLowDateTime = ff->ftLastWriteTime.dwLowDateTime;

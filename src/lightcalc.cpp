@@ -6,6 +6,7 @@
 #include "always.h"
 #include "rect.h"
 #include "lightcalc.h"
+#include "terrain_light.h"
 #include "globals.h"
 #include "goptions.h"
 #include "sun.h"
@@ -16,74 +17,8 @@
 // FUNCTION: GAMEMD 0x005558E0
 void Adjust_Tile_RGB(int & intensity, int & light, int & red, int & green, int & blue)
 {
-	double temp;
-
-	red = max(red, 0);
-	green = max(green, 0);
-	blue = max(blue, 0);
-
-	red = min(red, 2 * NORMAL_LIGHT);
-	green = min(green, 2 * NORMAL_LIGHT);
-	blue = min(blue, 2 * NORMAL_LIGHT);
-
-	intensity = 65536;
-
-	if (red != NORMAL_LIGHT || green != red || blue != red) {
-		if (green <= red && red >= blue) {
-			temp = ((double)red * 65536) * 0.001;
-			intensity = temp;
-
-			if (intensity < 66) {
-				intensity = 65536;
-				red = NORMAL_LIGHT;
-				green = NORMAL_LIGHT;
-				blue = NORMAL_LIGHT;
-				light = 0;
-			} else {
-				red = NORMAL_LIGHT;
-				green = (((double)green * 65536) / (double)temp);
-				blue = (((double)blue * 65536) / (double)temp);
-				light *= intensity;
-				light >>= 16;
-			}
-		} else if (green >= red && green >= blue) {
-			temp = ((double)green * 65536) * 0.001;
-			intensity = temp;
-
-			if (intensity < 66) {
-				intensity = 65536;
-				red = NORMAL_LIGHT;
-				green = NORMAL_LIGHT;
-				blue = NORMAL_LIGHT;
-				light = 0;
-			} else {
-				green = NORMAL_LIGHT;
-				red = (((double)red * 65536) / (double)intensity);
-				blue = (((double)blue * 65536) / (double)intensity);
-				light *= intensity;
-				light >>= 16;
-			}
-		} else {
-			temp = ((double)blue * 65536) * 0.001;
-			intensity = temp;
-
-			if (intensity < 66) {
-				intensity = 65536;
-				red = NORMAL_LIGHT;
-				green = NORMAL_LIGHT;
-				blue = NORMAL_LIGHT;
-				light = 0;
-			} else {
-				blue = NORMAL_LIGHT;
-				red = (((double)red * 65536) / (double)intensity);
-				green = (((double)green * 65536) / (double)intensity);
-				light *= intensity;
-				light >>= 16;
-			}
-		}
-	}
-
-	light = light >= 2000 ? 2000 : light;
+	intensity = TerrainLight::Normalize(red, green, blue);
+	light = TerrainLight::Limit(int((1LL * light * intensity) >> 16));
 }
 
 // FUNCTION: GAMEMD 0x00555AC0

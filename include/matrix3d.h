@@ -14,6 +14,7 @@
 
 class Matrix3D
 {
+	friend struct SaveFields;
 	friend class Quaternion;
 
 	public:

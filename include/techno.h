@@ -3,6 +3,7 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
+#include "pixel32.h"
 
 #include "geometry.h"
 #include "_voxel.h"
@@ -267,7 +268,7 @@ class TechnoClass : public RadioClass, public FlasherClass, public StageClass
 		bool IsDiscoveredByComputer;
 		bool IsALemon;
 		unsigned char UnusedCooldown;
-		bool Unused1;
+		bool CanCloakDuringRearm;
 
 		char SightIncrease;
 
@@ -348,6 +349,7 @@ class TechnoClass : public RadioClass, public FlasherClass, public StageClass
 		virtual bool Can_Scatter(void) const;
 		virtual bool Is_In_Team(void) const;
 		virtual bool Should_Self_Heal_Now(void) const;
+		void Apply_Repair_Step(int step);
 		virtual bool Is_Voxel_Loaded(void) const;
 		virtual bool Is_Ready_To_Move(void) const;
 		virtual bool Is_Ready_To_Cloak(void) const;
@@ -385,6 +387,7 @@ class TechnoClass : public RadioClass, public FlasherClass, public StageClass
 		bool Next_Planning_Node(void);
 		bool TryNextPlanningTokenNode(void);
 		void Set_Current_Weapon(int which);
+		Pixel32 GetEffectTintColor(bool includeBerserk = false) const;
 		int GetEffectTintIntensity(int brightness) const;
 		int GetInvulnerabilityTintIntensity(int brightness) const;
 		int GetAirstrikeTintIntensity(int brightness) const;
@@ -500,9 +503,10 @@ class TechnoClass : public RadioClass, public FlasherClass, public StageClass
 		virtual bool IsNotWarpingIn(void) const;
 		virtual bool vt_entry_434(unsigned) const;
 		virtual void Draw_Action_Line(bool force, int dashed) const;
+		bool Can_Blink_Disguise(HouseClass * viewer) const;
 		virtual unsigned GetDisguiseFlags(unsigned flags) const;
 		virtual bool IsClearlyVisibleTo(HouseClass * house) const;
-		virtual void Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int key, VoxelIndexClass * cache, Rect const & cliprect, Point2D const & point, Matrix3D const & matrix, int brightness, unsigned short tint, ShapeFlags_Type negflags) const;
+		virtual void Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int key, VoxelIndexClass * cache, Rect const & cliprect, Point2D const & point, Matrix3D const & matrix, int brightness, Pixel32 tint, ShapeFlags_Type negflags) const;
 		virtual void Draw_Health_Bar_Old(Point2D const & point, Rect const & cliprect) const;
 		virtual void Draw_Health_Bar(Point2D const & point, Rect const & rect, bool sensed_underground) const;
 		virtual void Draw_Pips(Point2D const & bottomleft, Point2D const & bottomright, Rect const & rect) const;
@@ -658,15 +662,15 @@ class TechnoClass : public RadioClass, public FlasherClass, public StageClass
 		virtual void Debug_Dump(MonoClass *mono) const override;
 #endif
 
-		void Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, Point2D const & drawpoint, Rect const & rect, Dir256 rotation=DIR_N, int scale=0x0100, int zadjust=0, ZGradientType zgrad=ZGRAD_GROUND, bool zwrite=false, int brightness=0, unsigned short tint=0, ShapeSet const * zshapefile=0, int zshapenum=0, Point2D zoff = Point2D(0,0), ShapeFlags_Type negflags=SHAPE_NORMAL) const;
+		void Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, Point2D const & drawpoint, Rect const & rect, Dir256 rotation=DIR_N, int scale=0x0100, int zadjust=0, ZGradientType zgrad=ZGRAD_GROUND, bool zwrite=false, int brightness=0, Pixel32 tint=0, ShapeSet const * zshapefile=0, int zshapenum=0, Point2D zoff = Point2D(0,0), ShapeFlags_Type negflags=SHAPE_NORMAL) const;
 
 		virtual void Draw_Pre_Render(Point2D const & point, Rect const & cliprect) const override;
 		virtual void Draw_Post_Render(Point2D const & point, Rect const & cliprect) const override;
 
 
-		void Techno_Blit_Voxel(StaticBufferClass::Entry const & cache, Point2D const & point, Rect const & cliprect, ShapeFlags_Type flags, int brightness, unsigned short tint) const;
+		void Techno_Blit_Voxel(StaticBufferClass::Entry const & cache, Point2D const & point, Rect const & cliprect, ShapeFlags_Type flags, int brightness, Pixel32 tint) const;
 		void Techno_Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_index, int key, VoxelIndexClass * cache, Rect const & cliprect, Point2D const & point, Matrix3D const & matrix, bool force_cache, Surface * surface, int shadow_x, int shadow_y) const;
-		SurfaceRegion Techno_Render_Voxel_Object(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, Point2D const & point, Rect const & cliprect, int frame, ShapeFlags_Type flags, int brightness, unsigned short tint) const;
+		SurfaceRegion Techno_Render_Voxel_Object(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, Point2D const & point, Rect const & cliprect, int frame, ShapeFlags_Type flags, int brightness, Pixel32 tint) const;
 		SurfaceRegion Techno_Render_Voxel_Shadow(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, Point2D const & point, Rect const & cliprect, int layer_index, ShapeFlags_Type flags, bool cached, Surface * surface, int shadow_x, int shadow_y) const;
 
 		virtual void Hidden(void) override;
@@ -677,6 +681,7 @@ class TechnoClass : public RadioClass, public FlasherClass, public StageClass
 		void Calculate_Sinking_Offset(short height, int y);
 		void Draw_Target_Laser(void) const;
 		void ClearSidebarTabObject(void);
+		static void ClearSidebarTabObjects(void);
 		static void Draw_Double_Selection_Bracket(Coord const & coord1, Coord const & coord2, int color);
 		static void Draw_Single_Selection_Bracket(Coord const & coord1, Coord const & coord2, int color);
 

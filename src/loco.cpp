@@ -4,11 +4,13 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "rect.h"
 #include "geometry.h"
 #include "_map.h"
 #include "tactical.h"
 #include "loco.h"
+#include "movement.h"
 #include "_tactica.h"
 #include "assert.h"
 #include "cell.h"
@@ -23,6 +25,16 @@
 #include "zgrad.hh"
 
 EXTERN_C const IID IID_ILocomotion = {0x070F3290, 0x9841, 0x11D1, {0xB7, 0x09, 0x00, 0xA0, 0x24, 0xDD, 0xAF, 0xD1}};
+
+void LocomotionClass::Restore_Power(ILocomotion *locomotion) const
+{
+	if (!LinkedTo || !locomotion) return;
+	if (Movement::Powered(LinkedTo->Deactivated, LinkedTo->IsUnderEMP())) {
+		locomotion->Power_On();
+	} else {
+		locomotion->Power_Off();
+	}
+}
 
 // SYNTHETIC: GAMEMD 0x0055A4B0 SYMBOL
 // _$E2
@@ -195,49 +207,23 @@ LONG STDMETHODCALLTYPE LocomotionClass::QueryInterface(REFIID riid, LPVOID *ppvO
 }
 
 // FUNCTION: GAMEMD 0x0055AA60
-HRESULT STDMETHODCALLTYPE LocomotionClass::Save(IStream * stream, BOOL cleardirty)
+HRESULT STDMETHODCALLTYPE LocomotionClass::Save(IStream *stream, BOOL cleardirty)
 {
-	if (stream == NULL) {
-		return(E_POINTER);
-	}
-
-	ULONG id = (ULONG)(this);
-
-	HRESULT result = stream->Write(&id, sizeof(id), NULL);
-	if (SUCCEEDED(result)) {
-		result = stream->Write(this, Fetch_Object_Size(), NULL);
-		if (SUCCEEDED(result)) {
-			if (cleardirty) {
-				Dirty = false;
-			}
-		}
-		return(result);
-	}
-	return(result);
+	if (!stream) return E_POINTER;
+	HRESULT hr = save::WriteID(stream, this, true);
+	if (SUCCEEDED(hr)) hr = save::Write(stream, *this);
+	if (SUCCEEDED(hr) && cleardirty) Dirty = false;
+	return hr;
 }
 
-// FUNCTION: GAMEMD 0x0055AAC0
-HRESULT STDMETHODCALLTYPE LocomotionClass::Load(IStream * stream)
+HRESULT STDMETHODCALLTYPE LocomotionClass::Load(IStream *stream)
 {
-	if (stream == NULL) {
-		return(E_POINTER);
-	}
-
-	ULONG id;
-	HRESULT result = stream->Read(&id, sizeof(id), NULL);
-	if (SUCCEEDED(result)) {
-		Swizzle_Here_I_Am(id, this);
-
-		LONG prev_refcount = RefCount;
-
-		result = stream->Read((void *)this, Fetch_Object_Size(), NULL);
-
-		RefCount = prev_refcount;
-		Swizzle_Pointer(&LinkedTo);
-		Swizzle_Pointer(&Owner);
-		return(result);
-	}
-	return(result);
+	if (!stream) return E_POINTER;
+	unsigned id = 0;
+	HRESULT hr = save::ReadID(stream, id, true);
+	if (SUCCEEDED(hr)) hr = Swizzler.RegisterObject(id, this);
+	if (SUCCEEDED(hr)) hr = save::Read(stream, *this);
+	return hr;
 }
 
 // FUNCTION: GAMEMD 0x0055AB40
@@ -246,8 +232,8 @@ LONG STDMETHODCALLTYPE LocomotionClass::GetSizeMax(ULARGE_INTEGER *pcbSize)
 	if (pcbSize == NULL) {
 		return(E_POINTER);
 	}
-	pcbSize->QuadPart = Fetch_Object_Size() + sizeof(FootClass *);
-	return(S_OK);
+	pcbSize->QuadPart = 0;
+	return E_NOTIMPL;
 }
 
 // FUNCTION: GAMEMD 0x0055AB70

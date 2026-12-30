@@ -20,6 +20,7 @@
 #include "infantry.h"
 #include "inline.h"
 #include "scenario.h"
+#include "session.h"
 #include "script.h"
 #include "taskforc.h"
 #include "team.h"
@@ -173,10 +174,23 @@ static bool _Create_Paradrop(TeamTypeClass const * teamtype, FootClass * object,
 	return false;
 }
 
+namespace {
+bool HasReinforcementOwner(const TeamTypeClass *type)
+{
+	if (!type || !type->TaskForce || type->TaskForce->ClassCount <= 0 ||
+		type->TaskForce->ClassCount > MAX_TEAM_CLASSCOUNT) return false;
+	const HouseClass *owner = type->Get_House();
+	if (!owner || (!type->House && Session.Type != GAME_NORMAL && owner->IsDefeated)) return false;
+	for (int i = 0; i < type->TaskForce->ClassCount; ++i)
+		if (!type->TaskForce->Members[i].Class) return false;
+	return true;
+}
+}
+
 // FUNCTION: GAMEMD 0x0065D8E0
 bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 {
-	if (!teamtype || !teamtype->TaskForce->ClassCount) return false;
+	if (!HasReinforcementOwner(teamtype)) return false;
 	if (teamtype->Script == NULL || teamtype->Script->MissionCount == 0) {
 		TeamMissionClass mission(TMISSION_GUARD, 0);
 		if (teamtype->Script == NULL) {
@@ -194,8 +208,8 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 		drop_pod = true;
 	}
 	FootClass * object = _Create_Group(teamtype);
+	if (!object || !object->Team) return false;
 	object->Team->IsDeleteTypeWhenDone = false;
-	if (!object) return false;
 	bool atwaypoint = wp != -1;
 	Cell origin;
 	if (atwaypoint) {
@@ -219,7 +233,7 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 	if (ok && teamtype->Get_House() != NULL && teamtype->Get_House()->Is_Ally(PlayerPtr)) {
 		Remember_Radar_Event_Cell(origin);
 	}
-	return true;
+	return ok;
 }
 
 // FUNCTION: GAMEMD 0x0065DD30
@@ -266,7 +280,7 @@ FootClass * _Create_Group(TeamTypeClass const * teamtype)
 					temp->Storage.Increase_Amount(tclass->Capacity, 0);
 				}
 
-				switch (teamtype->VeteranLevel) {
+				if (tclass->IsTrainable) switch (teamtype->VeteranLevel) {
 					case 0:
 						temp->Veterancy.Set_Dumbass(true);
 						break;
@@ -280,8 +294,12 @@ FootClass * _Create_Group(TeamTypeClass const * teamtype)
 
 				if (team != NULL) {
 					ScenarioInit++;
-					team->Add(temp, false);
+					const bool joined = team->Add(temp, false);
 					ScenarioInit--;
+					if (!joined) {
+						delete temp;
+						continue;
+					}
 					temp->IsInitiated = true;
 				}
 
@@ -526,7 +544,8 @@ int __fastcall Create_Paradrop_Planes(HouseClass * house, int air, int number, M
 // FUNCTION: GAMEMD 0x0065E850
 int __fastcall Create_Airstrike_Planes(HouseClass * house, int air, int number, MissionType mission, AbstractClass * tarcom, AbstractClass * navcom, int passenger, int passengers, AirstrikeClass * sender)
 {
-	TechnoTypeClass const * type = (TechnoTypeClass *)AircraftTypes[air];
+	if (!house || air < 0 || air >= AircraftTypes.Count() || !AircraftTypes[air]) return 0;
+	TechnoTypeClass const * type = AircraftTypes[air];
 
 	int edge = house->Control.Edge;
 	if (edge < SOURCE_NORTH || edge > SOURCE_WEST) edge = house->Get_Edge();
@@ -539,14 +558,7 @@ int __fastcall Create_Airstrike_Planes(HouseClass * house, int air, int number, 
 		ScenarioInit--;
 		if (!obj) break;
 
-		obj->Airstrike = sender;
 		obj->IsALoaner = true;
-		FootClass * foot = (obj->AbstractFlags & ABSTRACT_FOOT) ? (FootClass *)obj : NULL;
-		if (sender != NULL && foot != NULL) {
-			foot->Member = sender->FirstObject;
-			sender->FirstObject = foot;
-		}
-
 		Cell newcell = Map.Nearby_Location(edgecell, SPEED_WINGED, -1, MZONE_NORMAL, false, Point2D(1, 1), false, false, false, true, Cell(0, 0), false, false);
 
 		obj->QueueMission(mission, false);
@@ -559,8 +571,16 @@ int __fastcall Create_Airstrike_Planes(HouseClass * house, int air, int number, 
 
 		int placed = _Place_Reinforcement(obj, newcell);
 		if (!placed) {
-			if (obj) delete obj;
-			return sub - 1;
+			delete obj;
+			return sub;
+		}
+
+		// Failed placements must never enter the linked formation.
+		obj->Airstrike = sender;
+		FootClass * foot = (obj->AbstractFlags & ABSTRACT_FOOT) ? (FootClass *)obj : NULL;
+		if (sender != NULL && foot != NULL) {
+			foot->Member = sender->FirstObject;
+			sender->FirstObject = foot;
 		}
 
 		if (obj->RTTI == RTTI_AIRCRAFT && passenger != -1 && passengers != 0) {
@@ -628,7 +648,7 @@ void __fastcall Remember_Radar_Event_Cell(Cell const & cell);
 // FUNCTION: GAMEMD 0x0065EC30
 bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 {
-	if (!teamtype || !teamtype->TaskForce->ClassCount) return(false);
+	if (!HasReinforcementOwner(teamtype)) return false;
 
 	ScriptTypeClass * script = teamtype->Script;
 	if (!script || script->MissionCount == 0) {
@@ -645,10 +665,8 @@ bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOIN
 	}
 
 	FootClass * object = _Create_Group(teamtype);
+	if (!object || !object->Team) return false;
 	object->Team->IsDeleteTypeWhenDone = false;
-	if (!object) {
-		return(false);
-	}
 
 	Cell origin = teamtype->Get_Origin();
 	if (wp != -1) {

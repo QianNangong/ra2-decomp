@@ -90,8 +90,6 @@ HRESULT STDMETHODCALLTYPE SideClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) SideClass(NoInitClass());
-
 		Houses.Load(stream);
 
 		result = S_OK;

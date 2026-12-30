@@ -8,6 +8,7 @@ class NoInitClass;
 
 class UnitTrackerClass
 {
+	friend struct SaveFields;
 	public:
 		UnitTrackerClass(void);
 		UnitTrackerClass(NoInitClass const &) {}

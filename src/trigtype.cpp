@@ -23,6 +23,8 @@
 #include "tracker.h"
 #include "persist.hh"
 #include <cstdio>
+#include <memory>
+#include <vector>
 
 // SYNTHETIC: GAMEMD 0x00726A70 SYMBOL
 // _$E2
@@ -281,89 +283,70 @@ AttachType TriggerTypeClass::Attaches_To(void) const
 // FUNCTION: GAMEMD 0x00727240
 bool TriggerTypeClass::Read_INI(CCINIClass & ini)
 {
-	char buffer[INIClass::MAX_LINE_LENGTH];
-
 	ini.Reset();
-	if (ini.Get_String(INI_NAME, IniName, "", buffer, sizeof(buffer))) {
-		char * token = strtok(buffer, ",");
-		if (stricmp(token, "<none>") == 0) {
-			House = HouseTypes[HOUSE_FIRST];
-		} else {
-			House = HouseTypes[HouseTypeClass::From_Name(token)];
-		}
-		token = strtok(NULL, ",");
-		LinkedTo = NULL;
-		if (stricmp(token, "<none>") != 0) {
-			LinkedTo = TFind_Or_Make<TriggerTypeClass>(token, TriggerTypes);
-		}
-		GivenName = strtok(NULL, ",");
+	IniText::Tokens fields(ini.Get_Value(INI_NAME, IniName));
+	const char *owner = fields.Next();
+	const char *link = fields.Next();
+	const char *name = fields.Next();
+	if (!owner || !link || !name) return false;
 
-		token = strtok(NULL, ",");
-		if (token != NULL && atoi(token) == 0) {
-			IsEnabled = true;
-		} else {
-			IsEnabled = false;
+	const HousesType type = stricmp(owner, "<none>") ? HouseTypeClass::From_Name(owner) : HOUSE_FIRST;
+	if (type < HOUSE_FIRST || type >= HouseTypes.Count()) return false;
+
+	// Install only complete lists. A short line must not leave a partially
+	// initialized action reachable by the scenario, or spin on a negative count.
+	std::vector<std::unique_ptr<TEventClass>> events;
+	std::vector<std::unique_ptr<TActionClass>> actions;
+	IniText::Tokens event_fields(ini.Get_Value(INI_EVENT_NAME, IniName));
+	IniText::Tokens action_fields(ini.Get_Value(INI_ACTION_NAME, IniName));
+	int count;
+	if (!event_fields.Empty()) {
+		if (!event_fields.Integer(count) || count < 0) return false;
+		for (int i = 0; i < count; ++i) {
+			auto event = std::make_unique<TEventClass>();
+			if (!event->Read_INI(event_fields)) return false;
+			events.push_back(std::move(event));
 		}
-
-		token = strtok(NULL, ",");
-		if (token != NULL && atoi(token) != 0) {
-			IsEnabledOnEasy = true;
-		} else {
-			IsEnabledOnEasy = false;
-		}
-
-		token = strtok(NULL, ",");
-		if (token != NULL && atoi(token) != 0) {
-			IsEnabledOnMedium = true;
-		} else {
-			IsEnabledOnMedium = false;
-		}
-
-		token = strtok(NULL, ",");
-		if (token != NULL && atoi(token) != 0) {
-			IsEnabledOnHard = true;
-		} else {
-			IsEnabledOnHard = false;
-		}
-
-		token = strtok(NULL, ",");
-		if (token != NULL && atoi(token) != 0) {
-			Set_To_Inherit(true);
-		}
-
-		if (ini.Get_String(INI_EVENT_NAME, IniName, "", buffer, sizeof(buffer))) {
-			int count = atoi(strtok(buffer, ","));
-			while (count) {
-				TEventClass * tevent = new TEventClass;
-				tevent->Read_INI();
-				tevent->Next = FirstEvent;
-				FirstEvent = tevent;
-				count--;
-			}
-		}
-
-		if (ini.Get_String(INI_ACTION_NAME, IniName, "", buffer, sizeof(buffer))) {
-			int count = atoi(strtok(buffer, ","));
-			FirstAction = NULL;
-			TActionClass * last = NULL;
-
-			while (count) {
-				TActionClass * taction = new TActionClass;
-				taction->Read_INI();
-				if (FirstAction == NULL) {
-					FirstAction = taction;
-					last = FirstAction;
-				} else {
-					last->Next = taction;
-					last = taction;
-				}
-				count--;
-			}
-		}
-
-		return(true);
 	}
-	return(false);
+	if (!action_fields.Empty()) {
+		if (!action_fields.Integer(count) || count < 0) return false;
+		for (int i = 0; i < count; ++i) {
+			auto action = std::make_unique<TActionClass>();
+			if (!action->Read_INI(action_fields)) return false;
+			actions.push_back(std::move(action));
+		}
+	}
+
+	House = HouseTypes[type];
+	LinkedTo = TFind_Or_Make<TriggerTypeClass>(link, TriggerTypes);
+	GivenName = name;
+	int flag;
+	IsEnabled = fields.Integer(flag) && flag == 0;
+	IsEnabledOnEasy = fields.Integer(flag) && flag != 0;
+	IsEnabledOnMedium = fields.Integer(flag) && flag != 0;
+	IsEnabledOnHard = fields.Integer(flag) && flag != 0;
+	if (fields.Integer(flag) && flag != 0) Set_To_Inherit(true);
+
+	while (FirstEvent) {
+		auto *event = FirstEvent;
+		FirstEvent = event->Next;
+		delete event;
+	}
+	while (FirstAction) {
+		auto *action = FirstAction;
+		FirstAction = action->Next;
+		delete action;
+	}
+	for (auto &event : events) {
+		event->Next = FirstEvent;
+		FirstEvent = event.release();
+	}
+	TActionClass **tail = &FirstAction;
+	for (auto &action : actions) {
+		*tail = action.release();
+		tail = &(*tail)->Next;
+	}
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x007275D0
@@ -380,9 +363,9 @@ void TriggerTypeClass::Read_All(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x007276A0
 bool TriggerTypeClass::Write_INI(CCINIClass & ini) const
 {
-	char buffer[INIClass::MAX_LINE_LENGTH];
+	std::string buffer;
 
-	sprintf(buffer, "%s,%s,%s,%d,%d,%d,%d,%d",
+	IniText::Append(buffer, "%s,%s,%s,%d,%d,%d,%d,%d",
 		(House != NULL) ? (char const *)House->IniName : "<none>",
 		(LinkedTo != NULL) ? (char const *)LinkedTo->IniName : "<none>",
 		(char const *)GivenName,
@@ -392,40 +375,26 @@ bool TriggerTypeClass::Write_INI(CCINIClass & ini) const
 		IsEnabledOnHard ? 1 : 0,
 		IsToInherit ? 1 : 0);
 
-	ini.Put_String(INI_NAME, IniName, buffer);
+	if (!ini.Put_String(INI_NAME, IniName, buffer.c_str())) return false;
 
-	TEventClass const * tevent = FirstEvent;
+	// Read_INI prepends events, so emit them tail first to round trip the order.
+	std::vector<const TEventClass *> events;
+	for (auto *event = FirstEvent; event; event = event->Next) events.push_back(event);
+	buffer = std::to_string(events.size());
+	for (auto it = events.rbegin(); it != events.rend(); ++it) {
+		buffer += ',';
+		(*it)->Build_INI_Entry(buffer);
+	}
+	if (!ini.Put_String(INI_EVENT_NAME, IniName, buffer.c_str())) return false;
+
 	int count = 0;
-	while (tevent != NULL) {
-		count++;
-		tevent = tevent->Next;
+	for (auto *action = FirstAction; action; action = action->Next) ++count;
+	buffer = std::to_string(count);
+	for (auto *action = FirstAction; action; action = action->Next) {
+		buffer += ',';
+		action->Build_INI_Entry(buffer);
 	}
-	sprintf(buffer, "%d", count);
-
-	tevent = FirstEvent;
-	while (tevent != NULL) {
-		strcat(buffer, ",");
-		tevent->Build_INI_Entry(buffer);
-		tevent = tevent->Next;
-	}
-	ini.Put_String(INI_EVENT_NAME, IniName, buffer);
-
-	TActionClass const * taction = FirstAction;
-	count = 0;
-	while (taction != NULL) {
-		count++;
-		taction = taction->Next;
-	}
-	sprintf(buffer, "%d", count);
-
-	taction = FirstAction;
-	while (taction != NULL) {
-		strcat(buffer, ",");
-		taction->Build_INI_Entry(buffer);
-		taction = taction->Next;
-	}
-	ini.Put_String(INI_ACTION_NAME, IniName, buffer);
-	return(true);
+	return ini.Put_String(INI_ACTION_NAME, IniName, buffer.c_str());
 }
 
 // FUNCTION: GAMEMD 0x00727880
@@ -537,8 +506,6 @@ HRESULT STDMETHODCALLTYPE TriggerTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TriggerTypeClass(NoInitClass());
-
 		Swizzle_Pointer(&LinkedTo);
 		Swizzle_Pointer(&FirstEvent);
 		Swizzle_Pointer(&FirstAction);
@@ -552,11 +519,7 @@ HRESULT STDMETHODCALLTYPE TriggerTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x00727C80
 HRESULT STDMETHODCALLTYPE TriggerTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x00727CA0

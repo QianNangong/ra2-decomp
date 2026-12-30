@@ -10,6 +10,7 @@
 
 class TerrainClass : public ObjectClass, public StageClass
 {
+	friend struct SaveFields;
 		typedef ObjectClass BASECLASS;
 
 	public:
@@ -49,6 +50,7 @@ class TerrainClass : public ObjectClass, public StageClass
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source=0, bool forced=false, bool no_crew=false, HouseClass * house = 0) override;
 		virtual void Set_Occupy_Bit(Coord const & coord) override;
 		virtual void Clear_Occupy_Bit(Coord const & coord) override;
+		unsigned Occupation_Mask() const;
 
 		virtual void AI(void) override;
 

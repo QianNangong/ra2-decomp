@@ -14,14 +14,13 @@
 #include "movies.h"
 #include "session.h"
 #include "geometry.h"
-#include "setpal.h"
-#include "unvqtblc.h"
+#include "movie_pixels.h"
+#include "surface.h"
 #include "vector.h"
 #include "vqoption.h"
 #include "win.h"
 #include "special.hh"
 #include "ahandle.h"
-#include <unvq.h>
 #include <vqaplay.h>
 #include <vqaplayp.h>
 #include <cmath>
@@ -90,18 +89,16 @@ bool VQA_Message_Handler(void)
 }
 
 // FUNCTION: GAMEMD 0x00759260
-VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surface_lock, VQA_SURF_UNLOCK_CALLBACK surface_unlock, VQA_SURF_DRAW_CALLBACK surface_draw, int frame_rate, int draw_rate)
+VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_DRAW_CALLBACK surface_draw, int frame_rate, int draw_rate)
 {
-	unsigned char buffer;
 	VQA_DefaultConfig(&Config);
 
 	Flags = flags;
 	Config.Owner = this;
-	Config.ImageBuf  = (unsigned char *)&buffer;
-	Config.DrawFlags = 0;
-	if (Get_Option(OPTION_NO_BUFFER) == false) {
-		Config.DrawFlags |= VQACFGF_BUFFER;
-	}
+	// VQALib owns a persistent, zeroed decode buffer. The game consumes it
+	// after page flip, when the palette for the current frame is available.
+	Config.ImageBuf = nullptr;
+	Config.DrawFlags = VQACFGF_BUFFER;
 
 	if (Get_Option(OPTION_1) == false) {
 		Config.DrawFlags |= VQACFGF_NOSKIP;
@@ -178,16 +175,11 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 
 	Event3Frame = 0;
 	TotalFrames = 0;
-	strcpy(Filename, filename);
+	strncpy_s(Filename, filename, _TRUNCATE);
+	Handle = nullptr;
 
 	Width = 0;
 	Height = 0;
-	DrawBufferWidth = 0;
-	DrawBufferHeight = 0;
-	PrimaryColorMode = -1;
-	HasPaletteChanged = false;
-	SurfaceLockCallback = surface_lock;
-	SurfaceUnlockCallback = surface_unlock;
 	SurfaceDrawCallback = surface_draw;
 	IsFileOpen = false;
 	IsOpen = false;
@@ -200,7 +192,7 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 // FUNCTION: GAMEMD 0x00759510
 VQAClass::~VQAClass(void)
 {
-	Hicolor_Clear_Table();
+	Close_And_Free_VQA();
 }
 
 // FUNCTION: GAMEMD 0x00759540
@@ -301,16 +293,29 @@ long VQAClass::CacheHandler(long action, void * buffer, long nbytes)
 }
 
 // FUNCTION: GAMEMD 0x00759760
-void VQAClass::Handle_Palette_Event(void *buffer)
+void VQAClass::Handle_Palette_Event(void const *buffer, int bytes)
 {
-	memcpy(Palette, buffer, sizeof(Palette));
-	HasPaletteChanged = true;
+	if (buffer) MoviePixels::UpdatePalette(Palette, static_cast<unsigned char const *>(buffer), bytes);
 }
 
-// FUNCTION: GAMEMD 0x00759790
-void VQAClass::Set_DirectDraw_Palette(void)
+bool VQAClass::Copy_Frame(Surface &target, int x, int y) const
 {
-	Set_Palette(Palette);
+	if (!IsOpen || target.Bytes_Per_Pixel() != sizeof(Pixel32)) return false;
+
+	auto const *vqa = reinterpret_cast<VQAHandleP const *>(Handle);
+	if (!vqa->Drawer.ImageBuf) return false;
+	Rect area = Intersect(target.Get_Rect(), Rect(x, y, Width, Height));
+	if (area.Width <= 0 || area.Height <= 0) return false;
+
+	auto *dest = static_cast<unsigned char *>(target.Lock(Point2D(area.X, area.Y)));
+	if (!dest) return false;
+	const int sample_size = DesiredColorMode == 0 ? 1 : 2;
+	const int pitch = vqa->Drawer.ImageWidth * sample_size;
+	auto const *src = vqa->Drawer.ImageBuf + (area.Y - y) * pitch + (area.X - x) * sample_size;
+	for (int row = 0; row < area.Height; ++row, dest += target.Stride(), src += pitch) {
+		MoviePixels::ExpandRow(reinterpret_cast<Pixel32 *>(dest), src, area.Width, sample_size == 1 ? Palette : nullptr);
+	}
+	return target.Unlock();
 }
 
 // FUNCTION: GAMEMD 0x007597A0
@@ -325,6 +330,10 @@ bool VQAClass::Open_And_Load_Buffers(void)
 	DesiredColorMode = vqap->ColorMode;
 	Width = vqap->ImageWidth;
 	Height = vqap->ImageHeight;
+	if (DesiredColorMode == 0 && vqap->Header.BlockHeight == 4 && (Config.DrawFlags & VQACFGF_HALFSIZE)) {
+		Width /= 2;
+		Height /= 2;
+	}
 
 	IsOpen = true;
 
@@ -425,26 +434,6 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 	}
 	VQA_SetStop(Handle, last_frame_to_play);
 
-	if (PrimaryColorMode != -1) {
-		long blockw;
-		long blockh;
-		long cmode;
-		VQA_GetBlockInfo(Handle, blockw, blockh, cmode);
-		if (cmode == 1) {
-			Hicolor_Init_Table(PrimaryColorMode);
-			if (Get_Option(OPTION_ALTERNATE_UNVQ)) {
-				VQA_SetUnVQ(Handle, ASM_UnVQ1_C1_TABLE_ALT, UnVQ2_4x2_Table);
-			} else {
-				VQA_SetUnVQ(Handle, ASM_UnVQ1_C1_TABLE, UnVQ2_4x4_Table);
-			}
-		} else if (cmode == 4) {
-			Hicolor_Init_Table(PrimaryColorMode);
-			if (Get_Option(OPTION_ALTERNATE_UNVQ)) {
-				VQA_SetUnVQ(Handle, UnVQ1_4x4_Table, UnVQ1_4x2_Table);
-			}
-		}
-	}
-
 	errval = 0;
 
 	while (errval >= VQAERR_OK || errval == VQAERR_NOT_TIME || errval == VQAERR_NOBUFFER || errval == VQAERR_SLEEPING || errval == VQAERR_NONE) {
@@ -469,10 +458,6 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 			errval = VQA_Play(Handle, VQAMODE_WALK, 0);
 
 			if (errval >= VQAERR_OK) {
-				if (HasPaletteChanged) {
-					Set_DirectDraw_Palette();
-					HasPaletteChanged = false;
-				}
 				if (Subtitles != NULL) {
 					Subtitles->Process(VQA_GetMovieTime(Handle));
 				}
@@ -534,18 +519,6 @@ bool VQAClass::Advance_Frame(bool & finished)
 
 	if (!IsAdvanceReady) {
 		VQA_SetStop(Handle, TotalFrames);
-		if (PrimaryColorMode != -1) {
-			long blockw;
-			long blockh;
-			long cmode;
-			VQA_GetBlockInfo(Handle, blockw, blockh, cmode);
-			if (cmode == 1 || cmode == 4) {
-				Hicolor_Init_Table(PrimaryColorMode);
-				if (cmode == 1) {
-					VQA_SetUnVQ(Handle, ASM_UnVQ1_C1_TABLE, UnVQ2_4x4_Table);
-				}
-			}
-		}
 		DebugString("VQAClass::Advance_Frame() - Ready\n");
 		IsAdvanceReady = true;
 	}
@@ -560,10 +533,6 @@ bool VQAClass::Advance_Frame(bool & finished)
 	if (GameInFocus == true && !IsPaused) {
 		int res = VQA_Play(Handle, VQAMODE_WALK, 0);
 		if (res >= VQAERR_OK) {
-			if (HasPaletteChanged) {
-				Set_DirectDraw_Palette();
-				HasPaletteChanged = false;
-			}
 			if (Subtitles != NULL) {
 				Subtitles->Process(VQA_GetMovieTime(Handle));
 			}
@@ -613,6 +582,8 @@ void VQAClass::Close_And_Free_VQA(void)
 {
 	if (IsOpen) {
 		VQA_Close(Handle);
+		Handle = nullptr;
+		IsOpen = false;
 	}
 }
 
@@ -625,53 +596,9 @@ void VQAClass::Reset_VQA(void)
 	}
 }
 
-// FUNCTION: GAMEMD 0x00759EA0
-int VQAClass::Get_Desired_Color_Mode(void)
-{
-	return(DesiredColorMode);
-}
-
-
-// FUNCTION: GAMEMD 0x00759EB0
-bool VQAClass::Set_Draw_Buffer(void * buffer, int buffer_width, int buffer_height, int x_offset, int y_offset)
-{
-	if (buffer_width == -1) {
-		buffer_width = DrawBufferWidth;
-	} else {
-		DrawBufferWidth = buffer_width;
-	}
-	if (buffer_height == -1) {
-		buffer_height = DrawBufferHeight;
-	} else {
-		DrawBufferHeight = buffer_height;
-	}
-	if (x_offset == -1) {
-		x_offset = 0;
-	}
-	if (y_offset == -1) {
-		y_offset = 0;
-	}
-	long rc = VQA_Set_DrawBuffer(Handle, (unsigned char *)buffer, buffer_width, buffer_height, x_offset, y_offset);
-	if (rc == VQAERR_NONE) {
-		return(true);
-	}
-	return(false);
-}
-
-
-// FUNCTION: GAMEMD 0x00759F20
-void VQAClass::Set_Primary_Color_Mode(int mode)
-{
-	PrimaryColorMode = mode;
-}
-
-
 // FUNCTION: GAMEMD 0x00759F30
 void VQAClass::Handle_Codebook_Event(void *buf, unsigned int num)
 {
-	if (PrimaryColorMode != -1) {
-		Hicolor_Translate(buf, num >> 1);
-	}
 	Event3Frame = CurrentFrame;
 }
 
@@ -687,20 +614,6 @@ int VQAClass::Get_VQA_Width(void) const
 int VQAClass::Get_VQA_Height(void) const
 {
 	return(Height);
-}
-
-
-// FUNCTION: GAMEMD 0x00759F90
-void *VQAClass::Handle_Lock_Event(void)
-{
-	return(SurfaceLockCallback());
-}
-
-
-// FUNCTION: GAMEMD 0x00759FA0
-bool VQAClass::Handle_Unlock_Event(void)
-{
-	return(SurfaceUnlockCallback());
 }
 
 
@@ -777,67 +690,9 @@ long __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long 
 // FUNCTION: GAMEMD 0x0075A120
 long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 {
-	long error = 1;
-	unsigned char tmp;
-	switch (action) {
-		case VQACMD_OPEN: {
-			int offset = 0;
-			MixFileClass * mixfile = NULL;
-			if (MixFileClass::Offset(Filename, NULL, &mixfile, &offset)) {
-				IsFileOpen = FileHandle.Open(mixfile->Filename, FileClass::READ) != 0;
-				error = FileHandle.Seek(offset, SEEK_CUR) == 0;
-			} else {
-				error = 1;
-			}
-			break;
-		}
-		case VQACMD_READ:
-			if (FileHandle.Read(buffer, nbytes) != nbytes) {
-				error = 1;
-			} else {
-				error = 0;
-			}
-			break;
-		case VQACMD_WRITE:
-			error = 1;
-			break;
-		case VQACMD_SEEK:
-			error = (FileHandle.Seek(nbytes, (int)buffer) == 0);
-			break;
-		case VQACMD_SEEKPEEK:
-			if (nbytes > 0) {
-				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)buffer) == 0;
-				if (error == 0) {
-					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
-				}
-			} else {
-				error = FileHandle.Seek(nbytes, (int)buffer) == 0;
-				if (error == 0) {
-					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
-					if (error == 0) {
-						error = FileHandle.Seek(-((int)sizeof(tmp)), SEEK_CUR) == 0;
-					}
-				}
-			}
-			break;
-		case VQACMD_SIZE:
-			*((int *)buffer) = FileHandle.Size();
-			error = 0;
-			break;
-		case VQACMD_CLOSE:
-			FileHandle.Close();
-			IsFileOpen = false;
-			error = 0;
-			break;
-		case VQACMD_INIT:
-		case VQACMD_CLEANUP:
-			error = 0;
-			break;
-		default:
-			//error = 1;
-			break;
-	}
-	return(error);
+	// CCFileClass already bounds reads and seeks to the selected MIX member.
+	// The VQA stream may pass a null buffer for the initial open action.
+	return CCFileHandler(action, action == VQACMD_OPEN ? (void *)Filename : buffer, nbytes);
 }
 
 
@@ -893,13 +748,6 @@ long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long 
 	return(error);
 }
 
-static void VQAScalePalette(unsigned char *palette)
-{
-	for (int i = 0; i < SIZE_OF_PALETTE; i++) {
-		palette[i] <<= 2;
-	}
-}
-
 // FUNCTION: GAMEMD 0x0075A350
 long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 {
@@ -911,22 +759,12 @@ long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long n
 
 	switch (action) {
 		case VQAEVENT_PALETTE:
-			VQAScalePalette((unsigned char *)buffer);
-			_this->Handle_Palette_Event((unsigned char *)buffer);
+			_this->Handle_Palette_Event(buffer, nbytes);
 			error = 0;
 			break;
 
 		case VQAEVENT_CODEBOOK:
 			_this->Handle_Codebook_Event(buffer, nbytes);
-			error = 0;
-			break;
-
-		case VQAEVENT_LOCK:
-			error = (int)_this->Handle_Lock_Event();
-			break;
-
-		case VQAEVENT_UNLOCK:
-			_this->Handle_Unlock_Event();
 			error = 0;
 			break;
 

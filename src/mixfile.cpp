@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include <memory>
 #include "rect.h"
 #include "mixfile.h"
 #include "bsearch.h"
@@ -51,11 +52,20 @@ int __cdecl compfunc(void const * ptr1, void const * ptr2)
 	return(0);
 }
 
+MixFileClass * MixFileClass::Open_Required(char const *filename, PKey const *key)
+{
+	CCFileClass file(filename);
+	if (!file.Require()) return nullptr;
+	auto *archive = new MixFileClass(file.File_Name(), key);
+	if (archive->HeaderBuffer) return archive;
+	delete archive;
+	return nullptr;
+}
+
 // FUNCTION: GAMEMD 0x005B3C20
 MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 	IsDigest(false),
 	IsEncrypted(false),
-	IsAllocated(false),
 	Filename(NULL),
 	Count(0),
 	DataSize(0),
@@ -63,10 +73,12 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 	HeaderBuffer(NULL),
 	Data(NULL)
 {
+#if RA2_REQUIRE_CD
 	if (!CD::Force_Available()) {
 		Emergency_Exit();
 		Exit_Process(EXIT_FAILURE);
 	}
+#endif
 
 	CCFileClass file(filename);
 	Filename = strdup(file.File_Name());
@@ -82,7 +94,7 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 		short Second;
 	} alternate;
 
-	straw->Get(&alternate, sizeof(alternate));
+	if (straw->Get(&alternate, sizeof(alternate)) != sizeof(alternate)) return;
 
 	if (alternate.First == 0) {
 		IsDigest = ((alternate.Second & 0x01) != 0);
@@ -93,20 +105,38 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 			pstraw.Get_From(&fstraw);
 			straw = &pstraw;
 		}
-		straw->Get(&fileheader, sizeof(fileheader));
+		if (straw->Get(&fileheader, sizeof(fileheader)) != sizeof(fileheader)) return;
 
 	} else {
 		memmove(&fileheader, &alternate, sizeof(alternate));
-		straw->Get(((char*)&fileheader)+sizeof(alternate), sizeof(fileheader)-sizeof(alternate));
+		const int extra = sizeof(fileheader) - sizeof(alternate);
+		if (straw->Get(reinterpret_cast<char *>(&fileheader) + sizeof(alternate), extra) != extra) return;
 	}
 
+	if (fileheader.count <= 0 || fileheader.size < 0) return;
+	const int indexBytes = fileheader.count * sizeof(SubBlock);
+	const int size = file.Size();
+	if (size < indexBytes || fileheader.size > size - indexBytes) return;
+	auto index = std::make_unique<SubBlock[]>(fileheader.count);
+	if (straw->Get(index.get(), indexBytes) != indexBytes) return;
+	const int start = file.Seek(0, SEEK_CUR);
+	if (start < 0 || start > size - fileheader.size) return;
+	for (int i = 0; i < fileheader.count; ++i) {
+		const auto &entry = index[i];
+		if (entry.Offset < 0 || entry.Size < 0 || entry.Size > fileheader.size - entry.Offset) return;
+	}
+	if (file.BiasStart) {
+		MixFileClass *parent = nullptr;
+		if (!Offset(filename, nullptr, &parent) || !parent) return;
+		Storage = parent->Storage;
+	} else {
+		Storage = file.File_Name();
+	}
+	if (start > INT_MAX - file.BiasStart || fileheader.size > INT_MAX - start - file.BiasStart) return;
 	Count = fileheader.count;
 	DataSize = fileheader.size;
-	HeaderBuffer = new SubBlock [Count];
-	if (HeaderBuffer == NULL) return;
-	straw->Get(HeaderBuffer, Count * sizeof(SubBlock));
-
-	DataStart = file.Seek(0, SEEK_CUR) + file.BiasStart;
+	HeaderBuffer = index.release();
+	DataStart = start + file.BiasStart;
 
 	List.Add_Tail(this);
 }
@@ -129,11 +159,7 @@ MixFileClass::~MixFileClass(void)
 	if (Filename) {
 		free((char *)Filename);
 	}
-	if (Data != NULL && IsAllocated) {
-		delete [] Data;
-		IsAllocated = false;
-	}
-	Data = NULL;
+	Free();
 
 	if (HeaderBuffer != NULL) {
 		delete [] HeaderBuffer;
@@ -265,25 +291,46 @@ MixFileClass * MixFileClass::Finder(char const * filename)
 }
 
 // FUNCTION: GAMEMD 0x005B43E0
-bool MixFileClass::Cache(char const *, Buffer const *)
+bool MixFileClass::Cache(char const *filename, Buffer const *buffer)
 {
-	return(true);
+	auto *archive = filename ? Finder(filename) : nullptr;
+	return archive && archive->Cache(buffer);
 }
 
 // FUNCTION: GAMEMD 0x005B43F0
-bool MixFileClass::Cache(Buffer const *)
+bool MixFileClass::Cache(Buffer const *buffer)
 {
-	return(true);
+	if (!Is_Valid_Archive()) return false;
+	if (Data || !DataSize) return true;
+	RawFileClass file(Storage_Name());
+	if (!file.Open(FileClass::READ) || file.Size() < DataStart + DataSize) return false;
+	if (buffer) {
+		if (!buffer->Is_Valid() || buffer->Get_Size() < DataSize ||
+			file.Seek(DataStart, SEEK_SET) != DataStart ||
+			file.Read(buffer->Get_Buffer(), DataSize) != DataSize) return false;
+		Data = buffer->Get_Buffer();
+		return true;
+	}
+	// Map only the requested nested archive, not the full disc image.
+	// A fragmented 32-bit address space can fall back to streaming.
+	SYSTEM_INFO system;
+	GetSystemInfo(&system);
+	const DWORD prefix = DWORD(DataStart) % system.dwAllocationGranularity;
+	const HANDLE mapping = CreateFileMapping(file.Get_File_Handle(), nullptr, PAGE_READONLY, 0, 0, nullptr);
+	if (mapping) {
+		MappedView = MapViewOfFile(mapping, FILE_MAP_READ, 0, DataStart - prefix, prefix + DataSize);
+		CloseHandle(mapping);
+		if (MappedView) Data = static_cast<char *>(MappedView) + prefix;
+	}
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x005B4400
 void MixFileClass::Free(void)
 {
-	if (Data != NULL && IsAllocated) {
-		delete [] Data;
-	}
-	Data = NULL;
-	IsAllocated = false;
+	if (MappedView) UnmapViewOfFile(MappedView);
+	MappedView = nullptr;
+	Data = nullptr;
 }
 
 // FUNCTION: GAMEMD 0x005B4430
@@ -291,7 +338,7 @@ bool MixFileClass::Offset(char const * filename, void ** realptr, MixFileClass *
 {
 	MixFileClass * ptr;
 
-	if (filename == NULL) {
+	if (filename == NULL || strlen(filename) >= _MAX_PATH) {
 		return(false);
 	}
 
@@ -318,9 +365,7 @@ bool MixFileClass::Offset(char const * filename, void ** realptr, MixFileClass *
 			if (realptr != NULL && ptr->Data != NULL) {
 				*realptr = (char *)ptr->Data + block->Offset;
 			}
-			if (ptr->Data == NULL && offset != NULL) {
-				*offset += ptr->DataStart;
-			}
+			if (offset != NULL) *offset += ptr->DataStart;
 			return(true);
 		}
 

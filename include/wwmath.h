@@ -21,6 +21,7 @@
 
 #pragma once
 #include "always.h"
+#include <cmath>
 
 class WWMath
 {
@@ -28,21 +29,7 @@ public:
 	static WWINLINE long Float_To_Long(float f);
 };
 
-#if defined(_MSC_VER) && defined(_M_IX86)
 WWINLINE long WWMath::Float_To_Long(float f)
 {
-	long i;
-
-	__asm {
-		fld [f]
-		fistp [i]
-	}
-
-	return i;
+	return std::lrintf(f);
 }
-#else 
-WWINLINE long WWMath::Float_To_Long(float f)
-{
-	return (long) f;
-}
-#endif

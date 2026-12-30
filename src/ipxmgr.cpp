@@ -463,11 +463,9 @@ int IPXManagerClass::Index_Of_Connection(IPXConnClass * connection)
 // FUNCTION: GAMEMD 0x005410C0
 void IPXManagerClass::Set_Connection_Parms(int index, int id, wchar_t *name)
 {
-	if (index >= NumConnections)
-		return;
-
+	if (index < 0 || index >= NumConnections || !name) return;
 	Connection[index]->ID = id;
-	wcscpy(Connection[index]->Name, name);
+	wcsncpy_s(Connection[index]->Name, name, _TRUNCATE);
 }
 
 // FUNCTION: GAMEMD 0x005410F0
@@ -538,7 +536,7 @@ int IPXManagerClass::Get_Global_Message(void *buf, int *buflen,
 }
 
 // FUNCTION: GAMEMD 0x005413B0
-int IPXManagerClass::Peek_Global_Message(int index, int buf, int buflen, int address, int product_id, int packet_id)
+int IPXManagerClass::Peek_Global_Message(int index, void *buf, int *buflen, IPXAddressClass *address, unsigned short *product_id, unsigned int *packet_id)
 {
 	if (!IPXStatus || !Listening) return 0;
 
@@ -584,7 +582,7 @@ int IPXManagerClass::Send_Private_Message(void *buf, int buflen, int ack_req,
 	int i;
 	int connect_idx;
 
-	if (!IPXStatus || !Listening || (NumConnections == 0)) {
+	if (!IPXStatus || !Listening || (NumConnections == 0) || !buf || buflen <= 0 || buflen > Pvt_MaxPacketLen) {
 		return 0;
 	}
 
@@ -619,8 +617,7 @@ int IPXManagerClass::Send_Private_Message(void *buf, int buflen, int ack_req,
 		SendOverflows++;
 		return 0;
 	}
-	Connection[connect_idx]->Send_Packet(buf, buflen, ack_req, 0);
-	return 1;
+	return Connection[connect_idx]->Send_Packet(buf, buflen, ack_req, 0);
 }
 
 // FUNCTION: GAMEMD 0x005415F0
@@ -711,18 +708,27 @@ int IPXManagerClass::Service(void)
 	char temp_address[128];
 	char name[22];
 
-	if (PacketTransport) {
-
+	if (PacketTransport && GlobalChannel && LobbyChannel) {
+		int remaining = 256;
 		do {
 			temp_receive_buffer_len = sizeof(temp_receive_buffer);
 			temp_address_len = sizeof(temp_address);
 			port = 0;
 			packetlen = PacketTransport->Read(temp_receive_buffer, temp_receive_buffer_len, temp_address, temp_address_len, port);
 			if (packetlen) {
+				if (packetlen < int(sizeof(CommHeaderType)) || temp_address_len < int(sizeof(address))) continue;
 				CurDataBuf = (char *)temp_receive_buffer;
-				address = *((IPXAddressClass *)temp_address);
+				memcpy(&address, temp_address, sizeof(address));
 
 				packet = (CommHeaderType *)CurDataBuf;
+				if (Session.Type == GAME_IPX) {
+					if (packet->Code >= ConnectionClass::PACKET_COUNT || packet->ForwardPort ||
+						packet->ForwardAddress || packet->DestSet) continue;
+					const bool global = packet->MagicNumber == GlobalChannel->Magic_Num();
+					const int header = global ? sizeof(GlobalHeaderType) : sizeof(CommHeaderType);
+					if (packetlen < header || (packet->Code == ConnectionClass::PACKET_ACK) != (packetlen == header)) continue;
+					if (global && reinterpret_cast<GlobalHeaderType *>(packet)->ProductID != ProductID) continue;
+				}
 				if (packet->MagicNumber == GlobalChannel->Magic_Num()) {
 
 					if (Forward_Router_Packet(packet, temp_receive_buffer, packetlen, temp_address, port)) {
@@ -892,7 +898,7 @@ int IPXManagerClass::Service(void)
 					}
 				}
 			}
-		} while (packetlen);
+		} while (packetlen && --remaining);
 
 	}
 

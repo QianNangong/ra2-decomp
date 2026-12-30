@@ -13,6 +13,7 @@ class MissionControlClass;
 
 class MissionClass : public ObjectClass
 {
+	friend struct SaveFields;
 		typedef ObjectClass BASECLASS;
 
 	public:

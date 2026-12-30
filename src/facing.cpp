@@ -353,7 +353,8 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 		DebugString("Exception code is %d\n", e_info->ExceptionRecord->ExceptionCode);
 	}
 
-	for (int i = 0; _codes[i] != 0xffffffff; i++) {
+	int i = 0;
+	for (; _codes[i] != 0xffffffff; i++) {
 		if (_codes[i] == e_info->ExceptionRecord->ExceptionCode) {
 			DebugString("Found exception description\n");
 			break;
@@ -413,7 +414,7 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 	int cpu_type = 5;
 	bool mmx = false;
 	Get_CPU_Type(cpu_type, mmx, NULL, 0);
-	wsprintf(scrap, "CPU %s, MMX %s, Vendor: %s\r\n", Get_CPU_Type_Name(), mmx ? "Yes" : "No", &VendorID);
+	wsprintf(scrap, "CPU %s, MMX %s, Vendor: %s\r\n", Get_CPU_Type_Name(), mmx ? "Yes" : "No", VendorID);
 	Add_Txt(scrap);
 
 	Add_Txt("\r\nDetails:\r\n");

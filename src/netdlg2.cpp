@@ -4,9 +4,11 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "d2d_display.h"
 
 int Channel_Version(void);
 #include "netdlg2.h"
+#include "lansession.h"
 #include "_map.h"
 #include "_rand.h"
 #include "_rules.h"
@@ -115,7 +117,6 @@ void __fastcall DisplayGameopts(HWND window, int init);
 
 unsigned int __fastcall Compute_Name_CRC_W(wchar_t * name);
 bool __fastcall Find_Local_Scenario(char * name, unsigned int length, char * digest, bool official, bool checkcd);
-bool __fastcall Get_File_From_Host(char * name, int type, bool show_progress);
 void Clear_Starting_Points(void);
 
 int __fastcall Player_Side_Combo_ID(int index);
@@ -138,7 +139,7 @@ void __fastcall Enable_Player_Combos(HWND window, bool enable);
 wchar_t * __fastcall Narrow_To_Wide(char const * text);
 char * __fastcall Wide_To_Narrow(wchar_t const * text);
 bool __fastcall Is_Slot_Tag(Wstring const & name);
-char SerialNumber[SERIAL_MAX];
+static char LanSessionID[SERIAL_MAX];
 extern wchar_t const * OpenText;
 extern wchar_t const * ClosedText;
 extern wchar_t const * EasyAIText;
@@ -714,7 +715,45 @@ bool __fastcall Is_Seated_Entry(NodeNameType * slot);
 void Send_Slot_Names(void);
 void PregameSetup(void);
 
-// True unless every player shares one team and the game mode forbids that.
+bool lan::New_Session_ID(char (&id)[SERIAL_MAX])
+{
+	GUID guid{};
+	if (FAILED(CoCreateGuid(&guid))) return false;
+	static_assert(SERIAL_MAX - 1 <= 2 * sizeof(guid));
+	const auto *bytes = reinterpret_cast<const unsigned char *>(&guid);
+	for (int i = 0; i < SERIAL_MAX - 1; ++i) {
+		id[i] = "0123456789abcdef"[(bytes[i / 2] >> (i % 2 ? 0 : 4)) & 15];
+	}
+	id[SERIAL_MAX - 1] = 0;
+	return true;
+}
+
+void lan::Set_Join_Version(GlobalPacketType &packet, int rules, int art, int ai)
+{
+	packet.PlayerInfo.MinVersion = VerNum.Min_Version();
+	packet.PlayerInfo.MaxVersion = VerNum.Max_Version();
+	packet.PlayerInfo.CheatCheck = rules;
+	packet.PlayerInfo.ArtCheatCheck = art;
+	packet.PlayerInfo.AICheatCheck = ai;
+	packet.PlayerInfo.BuildNumber = Channel_Version();
+}
+
+int lan::Join_Error(const GlobalPacketType &packet, int rules, int art, int ai, unsigned &version)
+{
+	const auto &player = packet.PlayerInfo;
+	if (packet.Command != NET_QUERY_JOIN || !packet.Name[0] ||
+		!std::memchr(packet.Name, 0, sizeof(packet.Name)) ||
+		!packet.Serial[0] || !std::memchr(packet.Serial, 0, sizeof(packet.Serial)) ||
+		player.MinVersion > player.MaxVersion || player.CheatCheck != rules ||
+		player.ArtCheatCheck != art || player.AICheatCheck != ai ||
+		player.BuildNumber != unsigned(Channel_Version())) return REJECT_MISMATCH;
+	const unsigned selected = VerNum.Clip_Version(player.MinVersion, player.MaxVersion);
+	if (selected == 0) return REJECT_VERSION_TOO_OLD;
+	if (selected == 0xffffffff) return REJECT_VERSION_TOO_NEW;
+	version = selected;
+	return -1;
+}
+
 // FUNCTION: GAMEMD 0x005DC350
 bool Net2Remote_Connect(void)
 {
@@ -724,7 +763,7 @@ bool Net2Remote_Connect(void)
 	RulesClass::Load_Art_INI();
 	ArtID = RulesClass::Get_Art_Unique_ID();
 	AIID = RulesClass::Get_AI_Unique_ID();
-	Decrypt_Serial(SerialNumber);
+	if (!lan::New_Session_ID(LanSessionID)) return false;
 
 	Ipx.Set_Timing(TIMER_SECOND / 2, (unsigned int)-1, 10 * TIMER_SECOND);
 
@@ -980,7 +1019,7 @@ bool Net2Remote_Connect(void)
 				NodeNameType * who = new NodeNameType;
 				memset(who, 0, sizeof(*who));
 				wcscpy(who->Name, Narrow_To_Wide(Session.Handle));
-				strcpy(who->Player.Serial, SerialNumber);
+				strcpy(who->Player.Serial, LanSessionID);
 				who->Set_Country(Session.Chosen_House());
 				who->Set_Color(Session.Chosen_Color());
 				who->Set_Start(LOBBY_RANDOM);
@@ -1295,9 +1334,9 @@ bool Net2ReadyToGo(int load_game)
 			failed = true;
 		} else {
 			Clear_Starting_Points();
-			if (!Get_File_From_Host(Session.ScenarioFileName, GAME_IPX, true)) {
+			if (!Get_File_From_Host(Session.ScenarioFileName, sizeof(Session.ScenarioFileName), GAME_IPX, true, DownloadKind::Scenario)) {
 				failed = true;
-			} else if (Session.Is_Random_Map() && !Get_File_From_Host(preview_name, GAME_IPX, true)) {
+			} else if (Session.Is_Random_Map() && !Get_File_From_Host(preview_name, sizeof(preview_name), GAME_IPX, true, DownloadKind::RandomImage)) {
 				failed = true;
 			}
 		}
@@ -1516,13 +1555,7 @@ BOOL CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wp
 		if (tip == NULL) {
 			return(0);
 		}
-		POINT pt;
-		pt.x = LOWORD(lparam);
-		pt.y = HIWORD(lparam);
-		RECT rect;
-		GetWindowRect(window, &rect);
-		pt.x -= rect.left;
-		pt.y -= rect.top;
+		POINT pt = {short(LOWORD(lparam)), short(HIWORD(lparam))};
 		wchar_t const * text = L"";
 		HWND child = ChildWindowFromPointEx(window, pt, CWP_SKIPINVISIBLE);
 		if (child) {
@@ -1681,13 +1714,8 @@ BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 		if (tip == NULL) {
 			break;
 		}
-		POINT pt;
-		pt.x = LOWORD(lparam);
-		pt.y = HIWORD(lparam);
-		RECT rect;
-		GetWindowRect(window, &rect);
-		pt.x -= rect.left;
-		pt.y -= rect.top;
+		POINT pt = Display::LogicalScreenPoint(lparam);
+		ScreenToClient(window, &pt);
 		wchar_t const * text = L"";
 		HWND child = ChildWindowFromPointEx(window, pt, CWP_SKIPINVISIBLE);
 		if (child) {
@@ -2078,15 +2106,10 @@ int __fastcall Request_To_Join(int index, char observer)
 	memset(&packet, 0, sizeof(GlobalPacketType));
 	packet.Command = NET_QUERY_JOIN;
 	strcpy(packet.Name, Session.Handle);
-	strcpy(packet.Serial, SerialNumber);
+	strcpy(packet.Serial, LanSessionID);
 	packet.PlayerInfo.House = Session.Chosen_House();
 	packet.PlayerInfo.Color = Session.Chosen_Color();
-	packet.PlayerInfo.MinVersion = VerNum.Min_Version();
-	packet.PlayerInfo.MaxVersion = VerNum.Max_Version();
-	packet.PlayerInfo.CheatCheck = RulesID;
-	packet.PlayerInfo.ArtCheatCheck = ArtID;
-	packet.PlayerInfo.AICheatCheck = AIID;
-	packet.PlayerInfo.BuildNumber = Channel_Version();
+	lan::Set_Join_Version(packet, RulesID, ArtID, AIID);
 	packet.PlayerInfo.Flag = (unsigned char)observer;
 
 	Ipx.Send_Global_Message(&packet, sizeof(GlobalPacketType), 1, &(Session.Games[index]->Address));
@@ -2238,7 +2261,7 @@ bool Process_Global_Packet(GlobalPacketType * packet, IPXAddressClass * address)
 
 		mypacket.Command = NET_ANSWER_PLAYER;
 		strcpy(mypacket.Name, Session.Handle);
-		strcpy(mypacket.Serial, SerialNumber);
+		strcpy(mypacket.Serial, LanSessionID);
 		mypacket.PlayerInfo.House = Session.Chosen_House();
 		mypacket.PlayerInfo.Color = Session.Chosen_Color();
 		mypacket.PlayerInfo.NameCRC = Compute_Name_CRC_W(Session.GameName);
@@ -2300,6 +2323,13 @@ static void Get_Join_Responses(void)
 
 		if (Session.GProductID != IPXGlobalConnClass::COMMAND_AND_CONQUER4) {
 			continue;
+		}
+		Session.GPacket.Serial[sizeof(Session.GPacket.Serial) - 1] = 0;
+		if (Session.GPacket.Command == NET_ANSWER_PLAYER &&
+			unsigned(Session.GPacket.PlayerInfo.Slot) >= MAX_PLAYERS) continue;
+		if (Session.GPacket.Command == NET_MESSAGE) {
+			auto &message = Session.GPacket.Message.Buf;
+			message[sizeof(message) - 1] = message[sizeof(message) - 2] = 0;
 		}
 
 		if (Process_Global_Packet(&Session.GPacket, &Session.GAddress)) {
@@ -2849,55 +2879,26 @@ static void Get_Join_Responses(void)
 					}
 				}
 
-				bool match = true;
-				if (!resend) {
-					if (Session.GPacket.PlayerInfo.CheatCheck != RulesID) { match = false; }
-					if (Session.GPacket.PlayerInfo.AICheatCheck != RulesClass::Get_AI_Unique_ID()) { match = false; }
-					if (Session.GPacket.PlayerInfo.ArtCheatCheck != ArtID) { match = false; }
-					if (Session.GPacket.PlayerInfo.BuildNumber != Channel_Version()) { match = false; }
-				}
-				int dups = 0;
-				for (i = 0; i < Session.Players.Count(); i++) {
-					if (!strcmp(Session.Players[i]->Player.Serial, Session.GPacket.Serial)) {
-						dups++;
+				int reject = lan::Join_Error(Session.GPacket, RulesID, ArtID, AIID, version);
+				if (reject < 0) {
+					for (i = 0; i < Session.Players.Count(); ++i) {
+						const bool same_id = !strcmp(Session.Players[i]->Player.Serial, Session.GPacket.Serial);
+						const bool same_peer = i != 0 && Session.Players[i]->Address == Session.GAddress;
+						if ((same_id || same_peer) && !(resend && same_id && same_peer)) {
+							reject = REJECT_DUPLICATE_NAME;
+							break;
+						}
 					}
 				}
-
-				if (dups >= 1 && !resend) {
-					memset(&packet, 0, sizeof(GlobalPacketType));
+				if (reject >= 0) {
+					memset(&packet, 0, sizeof(packet));
 					packet.Command = NET_REJECT_JOIN;
-					packet.Reject.Why = REJECT_DUPLICATE_SERIAL;
-					Ipx.Send_Global_Message(&packet, sizeof(GlobalPacketType), 1, &Session.GAddress);
+					packet.Reject.Why = reject;
+					Ipx.Send_Global_Message(&packet, sizeof(packet), 1, &Session.GAddress);
 					continue;
 				}
-
-				if (!match) {
-					memset(&packet, 0, sizeof(GlobalPacketType));
-					packet.Command = NET_REJECT_JOIN;
-					packet.Reject.Why = REJECT_MISMATCH;
-					Ipx.Send_Global_Message(&packet, sizeof(GlobalPacketType), 1, &Session.GAddress);
-					continue;
-				}
-
 				if (!resend) {
-					version = VerNum.Clip_Version(Session.GPacket.PlayerInfo.MinVersion, Session.GPacket.PlayerInfo.MaxVersion);
 					Session.PlayingAgainstVersion = version;
-
-					if (version == 0) {
-						memset(&packet, 0, sizeof(GlobalPacketType));
-						packet.Command = NET_REJECT_JOIN;
-						packet.Reject.Why = REJECT_VERSION_TOO_OLD;
-						Ipx.Send_Global_Message(&packet, sizeof(GlobalPacketType), 1, &Session.GAddress);
-						continue;
-					}
-
-					if (version == 0xffffffff) {
-						memset(&packet, 0, sizeof(GlobalPacketType));
-						packet.Command = NET_REJECT_JOIN;
-						packet.Reject.Why = REJECT_VERSION_TOO_NEW;
-						Ipx.Send_Global_Message(&packet, sizeof(GlobalPacketType), 1, &Session.GAddress);
-						continue;
-					}
 
 					Session.CommProtocol = VerNum.Version_Protocol(version);
 
@@ -3012,13 +3013,8 @@ BOOL CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 		if (tip == NULL) {
 			return(0);
 		}
-		POINT pt;
-		pt.x = LOWORD(lparam);
-		pt.y = HIWORD(lparam);
-		RECT rect;
-		GetWindowRect(window, &rect);
-		pt.x -= rect.left;
-		pt.y -= rect.top;
+		POINT pt = Display::LogicalScreenPoint(lparam);
+		ScreenToClient(window, &pt);
 		wchar_t const * text = L"";
 		HWND child = ChildWindowFromPointEx(window, pt, CWP_SKIPINVISIBLE);
 		if (child) {

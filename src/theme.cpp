@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "geometry.h"
 #include "theme.h"
 #include "ccfile.h"
@@ -374,9 +375,9 @@ bool ThemeClass::Still_Playing(void) const
 // FUNCTION: GAMEMD 0x00721010
 long ThemeClass::Save(IStream * stream)
 {
-	long hr = stream->Write(&Score, sizeof(Score), NULL);
+	long hr = save::Write(stream, Score);
 	if (SUCCEEDED(hr)) {
-		hr = stream->Write(&Pending, sizeof(Pending), NULL);
+		hr = save::Write(stream, Pending);
 	}
 	return hr;
 }
@@ -386,9 +387,9 @@ long ThemeClass::Load(IStream * stream)
 {
 	int score;
 	int pending;
-	long hr = stream->Read(&score, sizeof(score), NULL);
+	long hr = save::Read(stream, score);
 	if (SUCCEEDED(hr)) {
-		hr = stream->Read(&pending, sizeof(pending), NULL);
+		hr = save::Read(stream, pending);
 		if (SUCCEEDED(hr) && Options.InGameMusic) {
 			Theme.Play_Song((ThemeType)score);
 			Theme.Queue_Song((ThemeType)pending);

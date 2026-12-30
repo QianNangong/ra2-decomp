@@ -232,10 +232,8 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsAllowedToStartInMultiplayer(true),
 	CameoFilename(""),
 	CameoData(NULL),
-	CameoAllocated(false),
 	AltCameoFilename(""),
 	AltCameoData(NULL),
-	AltCameoAllocated(false),
 	Rotation(0),
 	ROT(0),
 	TurretOffset(0),
@@ -461,16 +459,7 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x00711AE0
 TechnoTypeClass::~TechnoTypeClass(void)
 {
-	if (CameoAllocated && CameoData != NULL) {
-		delete (char *)CameoData;
-		CameoData = NULL;
-		CameoAllocated = false;
-	}
-	if (AltCameoAllocated && AltCameoData != NULL) {
-		delete (char *)AltCameoData;
-		AltCameoData = NULL;
-		AltCameoAllocated = false;
-	}
+	// The shared file cache owns both cameo images.
 	AbstractTypePtrTracker.Delete(this);
 	TechnoTypes.Delete(this);
 }
@@ -567,14 +556,16 @@ void const * TechnoTypeClass::Get_Cameo_Data(void) const
 // FUNCTION: GAMEMD 0x007120D0
 int TechnoTypeClass::Repair_Cost(void) const
 {
-	int cost = (Raw_Cost()/(MaxStrength/Rule->RepairStep)) * Rule->RepairPercent;
+	// Preserve the original integer pricing, including a final partial step.
+	const int steps = MaxStrength / Repair_Step();
+	int cost = (Raw_Cost() / MAX(1, steps)) * Rule->RepairPercent;
 	return(MAX(cost, 1));
 }
 
 // FUNCTION: GAMEMD 0x00712120
 int TechnoTypeClass::Repair_Step(void) const
 {
-	return(Rule->RepairStep);
+	return MAX(1, Rule->RepairStep);
 }
 
 // FUNCTION: GAMEMD 0x00712130
@@ -676,7 +667,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 
 		HasTurretTooltips = ini.Get_Bool(IniName, "HasTurretTooltips", HasTurretTooltips);
 		TurretCount = ini.Get_Int(IniName, "TurretCount", TurretCount);
-		WeaponCount = ini.Get_Int(IniName, "WeaponCount", WeaponCount);
+		WeaponCount = std::clamp(ini.Get_Int(IniName, "WeaponCount", WeaponCount), 0, int(MAX_WEAPONS));
 		IsChargeTurret = ini.Get_Bool(IniName, "IsChargeTurret", IsChargeTurret);
 		ClearAllWeapons = ini.Get_Bool(IniName, "ClearAllWeapons", ClearAllWeapons);
 		if (TurretCount > 0) {
@@ -910,6 +901,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		SlavesNumber = ini.Get_Int(IniName, "SlavesNumber", SlavesNumber);
 		SlaveReloadRate = ini.Get_Int(IniName, "SlaveReloadRate", SlaveReloadRate);
 		OpenTransportWeapon = ini.Get_Int(IniName, "OpenTransportWeapon", OpenTransportWeapon);
+		if (unsigned(OpenTransportWeapon) >= MAX_WEAPONS) OpenTransportWeapon = -1;
 		Spawned = ini.Get_Bool(IniName, "Spawned", Spawned);
 		Spawns = TGet_Class(ini, IniName, "Spawns", Spawns);
 		SpawnRegenRate = ini.Get_Int(IniName, "SpawnRegenRate", SpawnRegenRate);
@@ -946,12 +938,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		turret->Set_Compress_Frames(ini.Get_Int(IniName, "TurretCompressFrames", turret->Get_Compress_Frames()));
 		turret->Set_Hold_Frames(ini.Get_Int(IniName, "TurretHoldFrames", turret->Get_Hold_Frames()));
 		turret->Set_Recover_Frames(ini.Get_Int(IniName, "TurretRecoverFrames", turret->Get_Recover_Frames()));
+		// A partial map override must retain the barrel's own recoil settings.
 		TurretAnimControl * barrel = &BarrelAnimData;
-		*barrel = *turret;
-		barrel->Set_Travel(ini.Get_Int(IniName, "BarrelTravel", turret->Get_Travel()));
-		barrel->Set_Compress_Frames(ini.Get_Int(IniName, "BarrelCompressFrames", turret->Get_Compress_Frames()));
-		barrel->Set_Hold_Frames(ini.Get_Int(IniName, "BarrelHoldFrames", turret->Get_Hold_Frames()));
-		barrel->Set_Recover_Frames(ini.Get_Int(IniName, "BarrelRecoverFrames", turret->Get_Recover_Frames()));
+		barrel->Set_Travel(ini.Get_Int(IniName, "BarrelTravel", barrel->Get_Travel()));
+		barrel->Set_Compress_Frames(ini.Get_Int(IniName, "BarrelCompressFrames", barrel->Get_Compress_Frames()));
+		barrel->Set_Hold_Frames(ini.Get_Int(IniName, "BarrelHoldFrames", barrel->Get_Hold_Frames()));
+		barrel->Set_Recover_Frames(ini.Get_Int(IniName, "BarrelRecoverFrames", barrel->Get_Recover_Frames()));
 		IsTiltsWhenCrushes = ini.Get_Bool(IniName, "TiltsWhenCrushes", IsTiltsWhenCrushes);
 		IsAccelerates = ini.Get_Bool(IniName, "Accelerates", IsAccelerates);
 		ZFudgeCliff = ini.Get_Int(IniName, "ZFudgeCliff", ZFudgeCliff);
@@ -974,11 +966,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		}
 		char filename[512];
 		_makepath(filename, NULL, NULL, GraphicName, ".SHP");
-		if (ImageAllocated && ImageData) {
-			delete (char *)ImageData;
-			ImageData = NULL;
-			ImageAllocated = false;
-		}
+		if (ImageAllocated) Release_Image();
 		if (Fetch_RTTI() != RTTI_BUILDINGTYPE) {
 			ImageData = FileSystem::LoadFile(filename, false);
 		}
@@ -1124,7 +1112,7 @@ int TechnoTypeClass::Max_Pips(void) const
 			return(MaxAmmo);
 
 		case PIPSCALE_CHARGE:
-			return(Weapons[0].Weapon->Attack);
+			return Weapons[0].Weapon ? Weapons[0].Weapon->Attack : 0;
 
 		case PIPSCALE_TIBERIUM:
 			return(Fetch_RTTI() == RTTI_INFANTRYTYPE ? 3 : 5);
@@ -1427,13 +1415,13 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x007177C0
 YRWeaponDataStruct const * TechnoTypeClass::Get_Weapon(int index) const
 {
-	return(&Weapons[index]);
+	return unsigned(index) < MAX_WEAPONS ? &Weapons[index] : nullptr;
 }
 
 // FUNCTION: GAMEMD 0x007177E0
 YRWeaponDataStruct * TechnoTypeClass::GetEliteWeapon(int index)
 {
-	return(&EliteWeapons[index]);
+	return unsigned(index) < MAX_WEAPONS ? &EliteWeapons[index] : nullptr;
 }
 
 // FUNCTION: GAMEMD 0x00717800

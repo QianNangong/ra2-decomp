@@ -240,22 +240,14 @@ void MSEngine::Add_Update_Rect(Rect const & rect)
 // FUNCTION: GAMEMD 0x005D2260
 void MSEngine::Blit_All(Surface * surface)
 {
-	RECT client_rect;
-
 	if (RectCount > 0) {
-
-		GetClientRect(MainWindow, (LPRECT)&client_rect);
-		ClientToScreen(MainWindow, (LPPOINT)&client_rect.left);
 
 		if (MouseCursor) {
 			MouseCursor->Draw_Mouse(surface);
 		}
 
 		for (int i = 0; i < RectCount; i++) {
-			Rect offset_rect = Rects[i];
-			offset_rect.X += client_rect.left;
-			offset_rect.Y += client_rect.top;
-			VisibleSurface->Blit_From(offset_rect, *surface, Rects[i]);
+			VisibleSurface->Blit_From(Rects[i], *surface, Rects[i]);
 		}
 
 		RectCount = 0;
@@ -269,21 +261,13 @@ void MSEngine::Blit_All(Surface * surface)
 // FUNCTION: GAMEMD 0x005D2350
 void MSEngine::Blit_Rect(Surface * surface, Rect const & rect)
 {
-	RECT client_rect;
-
 	if (rect.Is_Valid()) {
-
-		GetClientRect(MainWindow, (LPRECT)&client_rect);
-		ClientToScreen(MainWindow, (LPPOINT)&client_rect.left);
 
 		if (MouseCursor) {
 			MouseCursor->Draw_Mouse(surface);
 		}
 
-		Rect offset_rect = rect;
-		offset_rect.X += client_rect.left;
-		offset_rect.Y += client_rect.top;
-		VisibleSurface->Blit_From(offset_rect, *surface, rect);
+		VisibleSurface->Blit_From(rect, *surface, rect);
 
 		if (MouseCursor) {
 			MouseCursor->Erase_Mouse(surface);

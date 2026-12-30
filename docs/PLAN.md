@@ -1,5 +1,7 @@
 # Red Alert 2: a matching decompilation of Yuri's Revenge
 
+> **Historical document.** This describes the upstream VC6 reconstruction. See the [Windows port guide](../MODERN.md) and [contribution guide](../CONTRIBUTING.md) for the current engine and tests.
+
 Status, 21 December 2026: every function is matched or reconstructed: 99.9% of game code by size
 matches (19,347 of 19,353 functions; the other 6 are reconstructed assembly), landed in batches module by module.
 The pinned link in `tools/exelink/`, with the CD release's link metadata put back, rebuilds the

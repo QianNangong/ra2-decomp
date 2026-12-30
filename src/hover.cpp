@@ -957,11 +957,7 @@ HRESULT STDMETHODCALLTYPE HoverLocomotionClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x005170B0
 HRESULT STDMETHODCALLTYPE HoverLocomotionClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) HoverLocomotionClass(NoInitClass());
-	}
-	return(result);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x00517100

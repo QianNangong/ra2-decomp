@@ -33,12 +33,12 @@ T * TFind_Or_Make(char const * name, DynamicVectorClass<T *> const & vector)
 template<class T>
 TypeList<T const *> TGet_TypeList(CCINIClass const & ini, char const * section, char const * entry, TypeList<T const *> const & defvalue)
 {
-	char buffer[128];
+	IniText::Tokens tokens(ini.Get_Value(section, entry));
 
-	if (ini.Get_String(section, entry, "", buffer, sizeof(buffer)) != 0) {
+	if (!tokens.Empty()) {
 		TypeList<T const *> list;
 
-		const char * token = strtok(buffer, ",");
+		const char * token = tokens.Next();
 
 		while (token && *token) {
 			T const * ptr = T::Find_Or_Make(token);
@@ -47,7 +47,7 @@ TypeList<T const *> TGet_TypeList(CCINIClass const & ini, char const * section, 
 				list.Add(ptr);
 			}
 
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(list);
 	}

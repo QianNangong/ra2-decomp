@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 #include "ftimer.h"
 #include "slavemgr.h"
 #include "geometry.h"
@@ -691,30 +692,8 @@ HRESULT STDMETHODCALLTYPE SlaveManagerClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x006B1170
 HRESULT STDMETHODCALLTYPE SlaveManagerClass::Load(IStream * stream)
 {
-	int count;
 	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) SlaveManagerClass(NoInitClass());
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (SUCCEEDED(result)) {
-			new (&SlaveNodes) DynamicVectorClass<SlaveControl *>();
-			int index;
-			for (index = 0; index < count; index++) {
-				SlaveControl * node = new SlaveControl;
-				result = stream->Read(node, sizeof(SlaveControl), NULL);
-				if (FAILED(result)) {
-					return result;
-				}
-				SlaveNodes.Add(node);
-			}
-			for (index = 0; index < count; index++) {
-				Swizzle_Pointer(&SlaveNodes[index]->Slave);
-			}
-			Swizzle_Pointer(&Owner);
-			Swizzle_Pointer(&SlaveType);
-		}
-	}
-	return result;
+	return FAILED(result) ? result : save::ReadRecords(stream, SlaveNodes);
 }
 
 // FUNCTION: GAMEMD 0x006B1300
@@ -723,10 +702,10 @@ HRESULT STDMETHODCALLTYPE SlaveManagerClass::Save(IStream * stream, BOOL cleardi
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int count = SlaveNodes.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (SUCCEEDED(result)) {
 			for (int index = 0; index < count; index++) {
-				result = stream->Write(SlaveNodes[index], sizeof(SlaveControl), NULL);
+				result = save::Write(stream, *SlaveNodes[index]);
 				if (FAILED(result)) {
 					break;
 				}

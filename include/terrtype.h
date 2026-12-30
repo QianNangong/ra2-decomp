@@ -13,6 +13,7 @@
 
 class TerrainTypeClass : public ObjectTypeClass
 {
+	friend struct SaveFields;
 		typedef ObjectTypeClass BASECLASS;
 
 	public:

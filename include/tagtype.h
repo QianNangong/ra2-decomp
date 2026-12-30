@@ -16,6 +16,7 @@ class TriggerTypeClass;
 
 class TagTypeClass : public AbstractTypeClass
 {
+	friend struct SaveFields;
 		typedef AbstractTypeClass BASECLASS;
 		friend class TagClass;
 

@@ -24,7 +24,14 @@ class MotionLibrary
 		bool Load_Failed() const { return(LoadFailed); }
 		int Get_Layer_Count() const { return(LayerCount); }
 		int Get_Frame_Count() const { return(FrameCount); }
-		Matrix3D const & Get_Layer_Matrix(int layer, unsigned frame) const {return(LayerMatrices[layer + Get_Layer_Count() * (frame % Get_Frame_Count())]);}
+		Matrix3D const & Get_Layer_Matrix(int layer, unsigned frame) const
+		{
+			if (static_cast<unsigned>(layer) >= LayerCount || !FrameCount || !LayerMatrices) {
+				static const Matrix3D identity(true);
+				return identity;
+			}
+			return LayerMatrices[layer + LayerCount * (frame % FrameCount)];
+		}
 
 	private:
 

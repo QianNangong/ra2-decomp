@@ -37,13 +37,10 @@ class StaticBufferClass
 
 		unsigned char * Reserve(int size)
 		{
-			unsigned char * new_cursor = Cursor + size;
-			if (new_cursor <= Buffer + Size) {
-				unsigned char * old_cursor = Cursor;
-				Cursor = new_cursor;
-				return(old_cursor);
-			}
-			return(NULL);
+			if (!Buffer || size < 0 || unsigned(size) > Size - unsigned(Cursor - Buffer)) return nullptr;
+			auto *old = Cursor;
+			Cursor += size;
+			return old;
 		}
 
 		void Reset(void) { Cursor = Buffer; }

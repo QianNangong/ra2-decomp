@@ -20,6 +20,7 @@ GetCDClass::GetCDClass(void)
 
 	memset(CDDrives, NO_CD_DRIVE, MAX_CD_DRIVES);
 
+#if RA2_REQUIRE_CD
 	for (char i = 'c'; i <= 'z'; i++) {
 		path[0] = i;
 		if (GetDriveType(path) == DRIVE_CDROM) {
@@ -40,6 +41,7 @@ GetCDClass::GetCDClass(void)
 	if (CDCount == 0) {
 		DebugString("No CD drives found\n");
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004E6140

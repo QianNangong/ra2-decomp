@@ -77,13 +77,11 @@ void ShapeButtonClass::Set_Shape(ShapeSet const * data, int override_width, int 
 // FUNCTION: GAMEMD 0x0069DE70
 void ShapeButtonClass::ClearShape(void)
 {
-	if (IsShapeLoaded && ShapeData) {
-		delete (void *)ShapeData;
-		ShapeData = NULL;
-		IsShapeLoaded = false;
-		Width = 0;
-		Height = 0;
-	}
+	if (IsShapeLoaded) delete[] reinterpret_cast<const char *>(ShapeData);
+	ShapeData = nullptr;
+	IsShapeLoaded = false;
+	Width = 0;
+	Height = 0;
 }
 
 // FUNCTION: GAMEMD 0x0069DEA0

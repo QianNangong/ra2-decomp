@@ -16,6 +16,7 @@
 #include "swizzle.h"
 #include "houstype.h"
 #include "ccini.h"
+#include "disguise_visibility.h"
 #include "crc.h"
 #include "side.h"
 #include "sun.h"
@@ -63,6 +64,7 @@ HouseTypeClass::HouseTypeClass(char const * ininame) :
 	House(HOUSE_NONE),
 	Side(SIDE_NONE),
 	Scheme(0),
+	DisguiseBlinkingVisibility(-1),
 	FirepowerBias(1.0),
 	GroundspeedBias(1.0),
 	AirspeedBias(1.0),
@@ -152,6 +154,7 @@ bool HouseTypeClass::Read_INI(CCINIClass & ini)
 		ParentCountry = CountryName(buffer);
 
 		Scheme = ini.Get_Scheme_Index(Name(), "Color", Scheme);
+		DisguiseBlinkingVisibility = DisguiseVisibility::Read(ini, Name(), DisguiseBlinkingVisibility);
 
 		char prefix[2];
 		buffer[0] = Prefix;
@@ -245,8 +248,6 @@ HRESULT STDMETHODCALLTYPE HouseTypeClass::Load(IStream * stream)
 	VeteranAircraft.Clear();
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) HouseTypeClass(NoInitClass());
-
 		VeteranInfantry.Load(stream);
 		VeteranUnits.Load(stream);
 		VeteranAircraft.Load(stream);

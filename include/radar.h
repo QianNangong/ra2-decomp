@@ -46,6 +46,7 @@ typedef HashTableClass<RadarTrackingStruct, TechnoClass *> RADAR_HASH_TABLE;
 
 class RadarClass: public DisplayClass
 {
+	friend struct SaveFields;
 		typedef DisplayClass BASECLASS;
 		friend class RadarEventClass;
 

@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "saverefs.h"
 #include "bomb.h"
 #include "ftimer.h"
 #include "globals.h"
@@ -195,7 +196,6 @@ HRESULT STDMETHODCALLTYPE BombClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) BombClass(NoInitClass());
 		Audio.Init();
 		ShouldPlayTickingSound = false;
 		Swizzle_Pointer(&OwnerHouse);
@@ -343,20 +343,21 @@ void BombListClass::PointerGotInvalid(AbstractClass * target)
 // FUNCTION: GAMEMD 0x004391C0
 HRESULT BombListClass::Save(IStream * stream)
 {
+	if (FAILED(save::Write(stream, UpdateDelay))) return save::Error(stream, STG_E_WRITEFAULT);
 	int count = Bombs.Count();
-	HRESULT result = stream->Write(&count, sizeof(count), NULL);
+	HRESULT result = save::WriteCount(stream, count);
 	if (SUCCEEDED(result)) {
 		for (int index = 0; index < count; index++) {
-			result = stream->Write(&Bombs[index], sizeof(BombClass *), NULL);
+			result = save::Write(stream, Bombs[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 		count = Detectors.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (SUCCEEDED(result)) {
 			for (int index = 0; index < count; index++) {
-				result = stream->Write(&Detectors[index], sizeof(TechnoClass *), NULL);
+				result = save::Write(stream, Detectors[index]);
 				if (FAILED(result)) {
 					return(result);
 				}
@@ -369,39 +370,9 @@ HRESULT BombListClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x00439260
 HRESULT BombListClass::Load(IStream * stream)
 {
-	int count;
-	int index;
-	BombClass * bomb;
-	TechnoClass * detector;
-	HRESULT result = stream->Read(&count, sizeof(count), NULL);
-	if (FAILED(result)) {
-		return(result);
-	}
-	for (index = 0; index < count; index++) {
-		result = stream->Read(&bomb, sizeof(bomb), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		Bombs.Add(bomb);
-	}
-	for (index = 0; index < count; index++) {
-		Swizzle_Pointer(&Bombs[index]);
-	}
-
-	result = stream->Read(&count, sizeof(count), NULL);
-	if (SUCCEEDED(result)) {
-		for (int item = 0; item < count; item++) {
-			result = stream->Read(&detector, sizeof(detector), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			Detectors.Add(detector);
-		}
-		for (index = 0; index < count; index++) {
-			Swizzle_Pointer(&Detectors[index]);
-		}
-	}
-	return(result);
+	if (FAILED(save::Read(stream, UpdateDelay)) || UpdateDelay < 0 || UpdateDelay > 100) return save::Error(stream);
+	HRESULT hr = save::ReadReferences(stream, Bombs);
+	return FAILED(hr) ? hr : save::ReadReferences(stream, Detectors);
 }
 
 // FUNCTION: GAMEMD 0x004393D0

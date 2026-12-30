@@ -7,6 +7,7 @@
 #include "rect.h"
 #include "voxlib.h"
 #include "voxdrsys.h"
+#include "voxelspan.h"
 #include "wwfile.h"
 #include <climits>
 #include "surface.h"
@@ -14,7 +15,6 @@
 // SYNTHETIC: GAMEMD 0x00755C90 SYMBOL
 // _$E2
 
-short VoxelPixelDeltaTable[VOXEL_BITMAP_WIDTH][2] = {0};
 unsigned char VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE] = {0};
 
 extern const Vector3 * VoxelNormalTables[];
@@ -22,121 +22,25 @@ extern int VoxelNormalTableEntryCount[];
 
 typedef void (__cdecl *VoxelFuncPtr)(VoxelFuncArgumentStruct *);
 
-void __cdecl Draw_Voxel_Regular_Normals(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Reverse_Normals(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Regular_Normals_ZBuffer(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Reverse_Normals_ZBuffer(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Regular_Normals_Lighting(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Reverse_Normals_Lighting(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Regular_Normals_ZBuffer_Lighting(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Reverse_Normals_ZBuffer_Lighting(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Regular(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Reverse(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Regular_ZBuffer(VoxelFuncArgumentStruct * state);
-
-void __cdecl Draw_Voxel_Reverse_ZBuffer(VoxelFuncArgumentStruct * state);
-
-extern "C" {
-void __cdecl Draw_Voxel_Regular_Normals_ASM(VoxelFuncArgumentStruct * state);
-void __cdecl Draw_Voxel_Reverse_Normals_ASM(VoxelFuncArgumentStruct * state);
-void __cdecl Draw_Voxel_Regular_Lighting_Normals_ASM(VoxelFuncArgumentStruct * state);
-void __cdecl Draw_Voxel_Reverse_Lighting_Normals_ASM(VoxelFuncArgumentStruct * state);
-void __cdecl Draw_Voxel_Regular_ASM(VoxelFuncArgumentStruct * state);
-void __cdecl Draw_Voxel_Reverse_ASM(VoxelFuncArgumentStruct * state);
-void __cdecl Draw_Voxel_UNUSED1_ASM(VoxelFuncArgumentStruct * state);
-void __cdecl Draw_Voxel_UNUSED2_ASM(VoxelFuncArgumentStruct * state);
-}
-
-VoxelFuncPtr VoxelDrawFunctions[32] = {
-	&Draw_Voxel_Regular_Normals_ASM,
-	&Draw_Voxel_Reverse_Normals_ASM,
-	&Draw_Voxel_Regular_Normals_ZBuffer,
-	&Draw_Voxel_Reverse_Normals_ZBuffer,
-	&Draw_Voxel_Regular_Lighting_Normals_ASM,
-	&Draw_Voxel_Reverse_Lighting_Normals_ASM,
-	&Draw_Voxel_Regular_Normals_ZBuffer_Lighting,
-	&Draw_Voxel_Reverse_Normals_ZBuffer_Lighting,
-	&Draw_Voxel_Regular_ASM,
-	&Draw_Voxel_Reverse_ASM,
-	&Draw_Voxel_Regular_ZBuffer,
-	&Draw_Voxel_Reverse_ZBuffer,
-	&Draw_Voxel_Regular_ASM,
-	&Draw_Voxel_Reverse_ASM,
-	&Draw_Voxel_Regular_ZBuffer,
-	&Draw_Voxel_Reverse_ZBuffer,
-
-	&Draw_Voxel_Regular_Normals,
-	&Draw_Voxel_Reverse_Normals,
-	&Draw_Voxel_Regular_Normals_ZBuffer,
-	&Draw_Voxel_Reverse_Normals_ZBuffer,
-	&Draw_Voxel_Regular_Normals_Lighting,
-	&Draw_Voxel_Reverse_Normals_Lighting,
-	&Draw_Voxel_Regular_Normals_ZBuffer_Lighting,
-	&Draw_Voxel_Reverse_Normals_ZBuffer_Lighting,
-	&Draw_Voxel_Regular,
-	&Draw_Voxel_Reverse,
-	&Draw_Voxel_Regular_ZBuffer,
-	&Draw_Voxel_Reverse_ZBuffer,
-	&Draw_Voxel_Regular,
-	&Draw_Voxel_Reverse,
-	&Draw_Voxel_Regular_ZBuffer,
-	&Draw_Voxel_Reverse_ZBuffer,
+// Bit order follows Render_Object. Reverse, Z, lighting, palette only.
+static constexpr VoxelFuncPtr VoxelDrawFunctions[] = {
+	&Draw_Voxel_Packed<false, true, false, false>,
+	&Draw_Voxel_Packed<true, true, false, false>,
+	&Draw_Voxel_Packed<false, true, false, true>,
+	&Draw_Voxel_Packed<true, true, false, true>,
+	&Draw_Voxel_Packed<false, true, true, false>,
+	&Draw_Voxel_Packed<true, true, true, false>,
+	&Draw_Voxel_Packed<false, true, true, true>,
+	&Draw_Voxel_Packed<true, true, true, true>,
+	&Draw_Voxel_Packed<false, false, false, false>,
+	&Draw_Voxel_Packed<true, false, false, false>,
+	&Draw_Voxel_Packed<false, false, false, true>,
+	&Draw_Voxel_Packed<true, false, false, true>,
+	&Draw_Voxel_Packed<false, false, false, false>,
+	&Draw_Voxel_Packed<true, false, false, false>,
+	&Draw_Voxel_Packed<false, false, false, true>,
+	&Draw_Voxel_Packed<true, false, false, true>,
 };
-
-inline void Fill_Delta_Table1(VoxelFuncArgumentStruct * state)
-{
-	short (&ztable)[VOXEL_BITMAP_WIDTH][2] = VoxelPixelDeltaTable;
-
-	ztable[0][0] = 0;
-	ztable[0][1] = 0;
-
-	Vector3i16 & step_z = state->TransformMatrix[3];
-
-	for (unsigned int z = 1; z < state->ZSize; z++) {
-		ztable[z][0] = ztable[z - 1][0] + step_z.I;
-		ztable[z][1] = ztable[z - 1][1] + step_z.J;
-	}
-}
-
-inline void Fill_Delta_Table3(VoxelFuncArgumentStruct * state)
-{
-	short (&ztable)[VOXEL_BITMAP_WIDTH][2] = VoxelPixelDeltaTable;
-
-	ztable[0][0] = 0;
-	ztable[0][1] = 0;
-
-	Vector3i16 & step_z = state->TransformMatrix[3];
-
-	for (unsigned int z = 1; z < state->ZSize; z++) {
-		ztable[z][0] = ztable[z - 1][0] + step_z.I;
-		VoxelPixelDeltaTable[z][1] = ztable[z - 1][1] + step_z.J;
-	}
-}
-
-inline void Fill_Delta_Table2(VoxelFuncArgumentStruct * state)
-{
-	short (&ztable)[VOXEL_BITMAP_WIDTH][2] = VoxelPixelDeltaTable;
-
-	ztable[0][0] = 0;
-	ztable[0][1] = 0;
-
-	Vector3i16 & step_z = state->TransformMatrix[3];
-
-	for (unsigned int z = 1; z < state->ZSize; z++) {
-		VoxelPixelDeltaTable[z][0] = ztable[z - 1][0] + step_z.I;
-		VoxelPixelDeltaTable[z][1] = ztable[z - 1][1] + step_z.J;
-	}
-}
 
 // FUNCTION: GAMEMD 0x00755CB0
 VoxelLibrary::VoxelLibrary(void) :
@@ -188,6 +92,8 @@ void VoxelLibrary::Clear(void)
 		delete [] Data;
 	}
 	Data = NULL;
+	LayerCount = LayerInfoCount = 0;
+	DataSize = 0;
 }
 
 // FUNCTION: GAMEMD 0x00755DB0
@@ -196,13 +102,28 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 	unsigned int i = 0;
 
 	Clear();
+	LoadFailed = true;
 
 	if (!file.Open(FileClass::READ)) {
 		return(false);
 	}
 
 	VoxelHeaderStruct hdr;
-	file.Read(&hdr, sizeof(hdr));
+	const int size = file.Size();
+	if (file.Read(&hdr, sizeof(hdr)) != sizeof(hdr) || hdr.PaletteCount < (load_file_palette ? 1 : 0) ||
+		hdr.LayerCount <= 0 || hdr.LayerInfoCount <= 0 || hdr.DataSize <= 0 ||
+		hdr.LayerInfoCount > INT_MAX / sizeof(LayerInfoStruct)) {
+		file.Close();
+		return false;
+	}
+	constexpr int palette_size = 2 + VOXEL_PALETTE_SIZE * 3;
+	const long long needed = sizeof(hdr) + 1LL * palette_size * hdr.PaletteCount +
+		1LL * hdr.LayerCount * sizeof(VoxelLayerHeaderStruct) + hdr.DataSize +
+		1LL * hdr.LayerInfoCount * sizeof(VoxelLayerInfoStruct);
+	if (needed > size) {
+		file.Close();
+		return false;
+	}
 
 	LayerCount = hdr.LayerCount;
 	LayerInfoCount = hdr.LayerInfoCount;
@@ -240,19 +161,17 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 		vpl.Header.RemapStart = remap_start;
 		vpl.Header.RemapEnd = remap_end;
 
-		// Read the raw palette data.
-		for (i = 0; i < VOXEL_PALETTE_SIZE; i++) {
-			file.Read(&VoxelRGBColors[i].Red, sizeof(VoxelRGBColors[i].Red));
-			file.Read(&VoxelRGBColors[i].Green, sizeof(VoxelRGBColors[i].Green));
-			file.Read(&VoxelRGBColors[i].Blue, sizeof(VoxelRGBColors[i].Blue));
+		static_assert(sizeof(RGBStruct) == 3);
+		if (file.Read(VoxelRGBColors, palette_size - 2) != palette_size - 2) {
+			Clear();
+			file.Close();
+			return false;
 		}
 
 		if (hdr.PaletteCount > 1) {
 
 			// Skip past any additional palettes as we only support one per voxel object.
-			int palette_size = (VOXEL_PALETTE_SIZE*sizeof(RGBStruct));
-			int skip_size = (palette_size * hdr.PaletteCount) - palette_size;
-			file.Seek(skip_size);
+			file.Seek(palette_size * (hdr.PaletteCount - 1));
 		}
 
 		vpl.Calculate_Lookup_Table();
@@ -261,17 +180,14 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 
 		// Skip past the palette data.
 
-		int remap_start_size = sizeof(unsigned char);
-		int remap_end_size = sizeof(unsigned char);
-		int palette_size = (VOXEL_PALETTE_SIZE*sizeof(RGBStruct));
-		int skip_size = (remap_start_size + remap_end_size + palette_size) * hdr.PaletteCount;
-		file.Seek(skip_size);
+		file.Seek(palette_size * hdr.PaletteCount);
 	}
 
 	VoxelLayerHeaderStruct lyrhdr;
 	for (i = 0; i < LayerCount; i++) {
 
-		if (file.Read(&lyrhdr, sizeof(lyrhdr)) != sizeof(lyrhdr)) {
+		if (file.Read(&lyrhdr, sizeof(lyrhdr)) != sizeof(lyrhdr) ||
+			static_cast<unsigned>(lyrhdr.InfoIndex) >= LayerInfoCount) {
 			Clear();
 			file.Close();
 			return(false);
@@ -291,7 +207,8 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 	VoxelLayerInfoStruct layerinfo;
 	for (i = 0; i < LayerInfoCount; i++) {
 
-		if (file.Read(&layerinfo, sizeof(layerinfo)) != sizeof(layerinfo)) {
+		if (file.Read(&layerinfo, sizeof(layerinfo)) != sizeof(layerinfo) ||
+			!Valid_Voxel_Layer(Data, DataSize, layerinfo)) {
 			Clear();
 			file.Close();
 			return(false);
@@ -302,7 +219,8 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 		LayerInfos[i].ZSize = layerinfo.ZSize;
 		LayerInfos[i].NormalType = layerinfo.NormalType;
 		LayerInfos[i].Scale = layerinfo.Scale;
-		LayerInfos[i].Transform = (Matrix3DStruct &)Matrix3D(layerinfo.Transform);
+		static_assert(sizeof(LayerInfos[i].Transform.Data) == sizeof(layerinfo.Transform));
+		memcpy(LayerInfos[i].Transform.Data, layerinfo.Transform, sizeof(layerinfo.Transform));
 
 		Vector3 min;
 		min.X = layerinfo.MinBounds.X;
@@ -326,18 +244,24 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 
 	file.Close();
 
+	LoadFailed = false;
 	return(true);
 }
 
 // FUNCTION: GAMEMD 0x007564A0
 VoxelLibrary::LayerStruct const & VoxelLibrary::Get_Layer(int layer)
 {
+	static const LayerStruct empty{};
+	if (static_cast<unsigned>(layer) >= LayerCount) return empty;
 	return(LayerHeaders[layer]);
 }
 
 // FUNCTION: GAMEMD 0x007564B0
 VoxelLibrary::LayerInfoStruct const & VoxelLibrary::Get_Layer_Info(int layer, int info)
 {
+	static const LayerInfoStruct empty{};
+	if (static_cast<unsigned>(layer) >= LayerCount ||
+		static_cast<unsigned>(info) >= LayerInfoCount - LayerHeaders[layer].InfoIndex) return empty;
 	return(LayerInfos[LayerHeaders[layer].InfoIndex + info]);
 }
 
@@ -362,6 +286,7 @@ void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
 {
 	LayerInfoStruct const & layerinfo = Get_Layer_Info(voxel.Layer, voxel.Info);
 	int orientation = voxel.AnchorCornerIndex;
+	if (static_cast<unsigned>(orientation) >= VOXEL_BOUNDS_COUNT) return;
 
 	VoxelFuncArgumentStruct arg;
 
@@ -369,6 +294,7 @@ void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
 	unsigned char y_size = layerinfo.YSize;
 	unsigned char z_size = layerinfo.ZSize;
 
+	if (!x_size || !y_size || !z_size) return;
 	arg.XSize = x_size;
 	arg.YSize = y_size;
 	arg.ZSize = z_size;
@@ -386,22 +312,22 @@ void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
 	arg.StrideY = x_size * VoxelRenderOrientations[orientation].YIndexStride;
 	arg.StartIndex = (x_size - 1) * VoxelRenderOrientations[orientation].ZIndexFactor + x_size * (y_size - 1) * VoxelRenderOrientations[orientation].YIndexFactor;
 
-	arg.TransformMatrix[0].I = short(float(corner_0.X + 128 - center.X) * 256);
-	arg.TransformMatrix[0].J = short(float(corner_0.Y + 128 - center.Y) * 256);
-	arg.TransformMatrix[0].K = short(float(corner_0.Z + 128 - center.Z) * 256);
+	arg.TransformMatrix[0].I = Voxel_Fixed(corner_0.X + 128 - center.X);
+	arg.TransformMatrix[0].J = Voxel_Fixed(corner_0.Y + 128 - center.Y);
+	arg.TransformMatrix[0].K = Voxel_Fixed(corner_0.Z + 128 - center.Z);
 
-	arg.TransformMatrix[1].I = short(float(corner_x.X - corner_0.X) / x_size * 256);
-	arg.TransformMatrix[2].I = short(float(corner_y.X - corner_0.X) / y_size * 256);
-	arg.TransformMatrix[3].I = short(float(corner_z.X - corner_0.X) / z_size * 256);
+	arg.TransformMatrix[1].I = Voxel_Fixed((corner_x.X - corner_0.X) / x_size);
+	arg.TransformMatrix[2].I = Voxel_Fixed((corner_y.X - corner_0.X) / y_size);
+	arg.TransformMatrix[3].I = Voxel_Fixed((corner_z.X - corner_0.X) / z_size);
 
-	arg.TransformMatrix[1].J = short(float(corner_x.Y - corner_0.Y) / x_size * 256);
-	arg.TransformMatrix[2].J = short(float(corner_y.Y - corner_0.Y) / y_size * 256);
-	arg.TransformMatrix[3].J = short(float(corner_z.Y - corner_0.Y) / z_size * 256);
+	arg.TransformMatrix[1].J = Voxel_Fixed((corner_x.Y - corner_0.Y) / x_size);
+	arg.TransformMatrix[2].J = Voxel_Fixed((corner_y.Y - corner_0.Y) / y_size);
+	arg.TransformMatrix[3].J = Voxel_Fixed((corner_z.Y - corner_0.Y) / z_size);
 
 	if (VoxelDrawSystem::EnableZBuffer) {
-		arg.TransformMatrix[1].K = short(float(corner_x.Z - corner_0.Z) / x_size * 256);
-		arg.TransformMatrix[2].K = short(float(corner_y.Z - corner_0.Z) / y_size * 256);
-		arg.TransformMatrix[3].K = short(float(corner_z.Z - corner_0.Z) / z_size * 256);
+		arg.TransformMatrix[1].K = Voxel_Fixed((corner_x.Z - corner_0.Z) / x_size);
+		arg.TransformMatrix[2].K = Voxel_Fixed((corner_y.Z - corner_0.Z) / y_size);
+		arg.TransformMatrix[3].K = Voxel_Fixed((corner_z.Z - corner_0.Z) / z_size);
 	}
 
 	int funcnum = VoxelRenderOrientations[orientation].Reversed;
@@ -421,62 +347,37 @@ void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
 	VoxelDrawFunctions[funcnum](&arg);
 }
 
-inline void Draw_Shadow(VoxelFuncArgumentStruct * state, Surface * surface, int left, int top)
+inline void Draw_Shadow(const VoxelFuncArgumentStruct * state, Surface * surface, int left, int top)
 {
-	unsigned short x = state->TransformMatrix[0].I;
-	unsigned short y = state->TransformMatrix[0].J;
-	unsigned row;
-	unsigned row_index;
-	unsigned short row_x;
-	unsigned short row_y;
-	if (surface) {
-		for (row = 0; row < state->YSize; row++) {
-			row_index = state->StartIndex;
-			row_x = x;
-			row_y = y;
-			for (unsigned column = 0; column < state->XSize; column++) {
-				unsigned offset = ((unsigned *)state->EndOffset)[state->StartIndex];
-				unsigned short column_x = x;
-				unsigned short column_y = y;
-				if (offset != 0xFFFFFFFF) {
-					unsigned index = (x >> 8) | (y & 0xFF00);
-					unsigned short pixel_x = left + (x >> 8);
-					unsigned short pixel_y = top + (y >> 8);
-					int pixel = surface->Get_Pixel(Point2D(pixel_x, pixel_y));
-					int next = surface->Get_Pixel(Point2D(pixel_x + 1, pixel_y));
-					VoxelDrawBuffer[index] = pixel == 0;
-					VoxelDrawBuffer[index + 1] = next == 0;
-				}
-				x = column_x + state->TransformMatrix[1].I;
-				y = column_y + state->TransformMatrix[1].J;
-				state->StartIndex = state->StrideX + state->StartIndex;
+	const int width = surface ? surface->Get_Width() : 0;
+	const int height = surface ? surface->Get_Height() : 0;
+	auto empty = [&](unsigned index) {
+		const long long x = static_cast<long long>(left) + (index & 255);
+		const long long y = static_cast<long long>(top) + (index >> 8);
+		return x < 0 || y < 0 || x >= width || y >= height ||
+			surface->Get_Pixel(Point2D(static_cast<int>(x), static_cast<int>(y))) == 0;
+	};
+
+	unsigned short row_x = state->TransformMatrix[0].I;
+	unsigned short row_y = state->TransformMatrix[0].J;
+	int start = state->StartIndex;
+	for (unsigned row = 0; row < state->YSize; ++row, start += state->StrideY) {
+		unsigned short x = row_x;
+		unsigned short y = row_y;
+		int cell = start;
+		for (unsigned column = 0; column < state->XSize; ++column, cell += state->StrideX) {
+			int offset;
+			memcpy(&offset, state->EndOffset + cell * sizeof(int), sizeof(offset));
+			if (offset >= 0) {
+				const unsigned index = (x >> 8) | (y & 0xff00);
+				VoxelDrawBuffer[index] = !surface || empty(index);
+				if ((index & 255) != 255) VoxelDrawBuffer[index + 1] = !surface || empty(index + 1);
 			}
-			x = row_x + state->TransformMatrix[2].I;
-			y = row_y + state->TransformMatrix[2].J;
-			state->StartIndex = state->StrideY + row_index;
+			x += state->TransformMatrix[1].I;
+			y += state->TransformMatrix[1].J;
 		}
-	} else {
-		for (row = 0; row < state->YSize; row++) {
-			row_index = state->StartIndex;
-			row_x = x;
-			row_y = y;
-			for (unsigned column = 0; column < state->XSize; column++) {
-				unsigned offset = ((unsigned *)state->EndOffset)[state->StartIndex];
-				unsigned short column_x = x;
-				unsigned short column_y = y;
-				if (offset != 0xFFFFFFFF) {
-					unsigned index = (x >> 8) | (y & 0xFF00);
-					VoxelDrawBuffer[index] = 1;
-					VoxelDrawBuffer[index + 1] = 1;
-				}
-				x = column_x + state->TransformMatrix[1].I;
-				y = column_y + state->TransformMatrix[1].J;
-				state->StartIndex = state->StrideX + state->StartIndex;
-			}
-			x = row_x + state->TransformMatrix[2].I;
-			y = row_y + state->TransformMatrix[2].J;
-			state->StartIndex = state->StrideY + row_index;
-		}
+		row_x += state->TransformMatrix[2].I;
+		row_y += state->TransformMatrix[2].J;
 	}
 }
 
@@ -488,6 +389,7 @@ void VoxelLibrary::Render_Shadow(VoxelShadowRenderStruct & voxel, Vector3 & cent
 	unsigned char x_size = layerinfo.XSize;
 	unsigned char y_size = layerinfo.YSize;
 	unsigned char z_size = 1;
+	if (!x_size || !y_size || !z_size) return;
 	arg.XSize = x_size;
 	arg.YSize = y_size;
 	arg.ZSize = z_size;
@@ -500,14 +402,14 @@ void VoxelLibrary::Render_Shadow(VoxelShadowRenderStruct & voxel, Vector3 & cent
 	arg.StrideX = 1;
 	arg.StrideY = x_size;
 	arg.StartIndex = 0;
-	arg.TransformMatrix[0].I = short(float(corner_0.X + 128 - center.X) * 256);
-	arg.TransformMatrix[0].J = short(float(corner_0.Y + 128 - center.Y) * 256);
+	arg.TransformMatrix[0].I = Voxel_Fixed(corner_0.X + 128 - center.X);
+	arg.TransformMatrix[0].J = Voxel_Fixed(corner_0.Y + 128 - center.Y);
 	voxel.ShadowX = voxel.ShadowX + center.X;
 	voxel.ShadowY = voxel.ShadowY + center.Y;
-	arg.TransformMatrix[1].I = (short)((corner_x.X - corner_0.X) / x_size * 256.0f);
-	arg.TransformMatrix[2].I = (short)((corner_y.X - corner_0.X) / y_size * 256.0f);
-	arg.TransformMatrix[1].J = (short)((corner_x.Y - corner_0.Y) / x_size * 256.0f);
-	arg.TransformMatrix[2].J = (short)((corner_y.Y - corner_0.Y) / y_size * 256.0f);
+	arg.TransformMatrix[1].I = Voxel_Fixed((corner_x.X - corner_0.X) / x_size);
+	arg.TransformMatrix[2].I = Voxel_Fixed((corner_y.X - corner_0.X) / y_size);
+	arg.TransformMatrix[1].J = Voxel_Fixed((corner_x.Y - corner_0.Y) / x_size);
+	arg.TransformMatrix[2].J = Voxel_Fixed((corner_y.Y - corner_0.Y) / y_size);
 	Draw_Shadow(&arg, voxel.ShadowSurface, voxel.ShadowX, voxel.ShadowY);
 }
 
@@ -528,853 +430,20 @@ void VoxelLibrary::Compute_Bounding_Box(void)
 	}
 }
 
-// FUNCTION: GAMEMD 0x00756DD0
-void __cdecl Draw_Voxel_Regular_Normals(VoxelFuncArgumentStruct * state)
+
+
+static unsigned char Voxel_Light_Index(float brightness)
 {
-	Fill_Delta_Table2(state);
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned char delta = *ptr;
-					ptr++;
-
-					pixel_x += VoxelPixelDeltaTable[delta][0];
-					pixel_y += VoxelPixelDeltaTable[delta][1];
-
-					remaining -= delta;
-
-					unsigned int run_length = *ptr;
-					ptr++;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							unsigned char color_index = *ptr;
-							ptr++;
-
-							ptr++;
-
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							VoxelDrawBuffer[buffer_index] = color_index;
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							run_length--;
-						}
-					}
-
-					ptr++;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00756F80
-void __cdecl Draw_Voxel_Reverse_Normals(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table1(state);
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned int run_length = *ptr;
-					ptr--;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							ptr--;
-
-							unsigned char color_index = *ptr;
-							ptr--;
-
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							VoxelDrawBuffer[buffer_index] = color_index;
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							run_length--;
-						}
-					}
-
-					ptr--;
-
-					unsigned char delta = *ptr;
-					ptr--;
-
-					pixel_x += VoxelPixelDeltaTable[delta][0];
-					pixel_y += VoxelPixelDeltaTable[delta][1];
-
-					remaining -= delta;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00757120
-void __cdecl Draw_Voxel_Regular_Normals_ZBuffer(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table3(state);
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-	unsigned short pixel_z = state->TransformMatrix[0].K;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-		unsigned short row_start_z = pixel_z;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-			unsigned short column_start_z = pixel_z;
-			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned char value = *ptr;
-					ptr++;
-
-					pixel_x += VoxelPixelDeltaTable[value][0];
-					pixel_y += VoxelPixelDeltaTable[value][1];
-					pixel_z += state->TransformMatrix[3].K * value;
-
-					remaining -= value;
-
-					unsigned int run_length = *ptr;
-					ptr++;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							value = *ptr;
-							ptr++;
-
-							ptr++;
-
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							if ((pixel_z >> 8) > VoxelDrawZBuffer[buffer_index]) {
-								VoxelDrawZBuffer[buffer_index] = (pixel_z >> 8);
-								VoxelDrawBuffer[buffer_index] = value;
-								VoxelDrawBuffer[buffer_index + 1] = value;
-								VoxelDrawZBuffer[buffer_index + 1] = (pixel_z >> 8);
-							}
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							pixel_z += state->TransformMatrix[3].K;
-							run_length--;
-						}
-					}
-
-					ptr++;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			pixel_z = column_start_z + state->TransformMatrix[1].K;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		pixel_z = row_start_z + state->TransformMatrix[2].K;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00757360
-void __cdecl Draw_Voxel_Reverse_Normals_ZBuffer(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table2(state);
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-	unsigned short pixel_z = state->TransformMatrix[0].K;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-		unsigned short row_start_z = pixel_z;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-			unsigned short column_start_z = pixel_z;
-			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned int run_length = *ptr;
-					ptr--;
-
-					unsigned char value;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							ptr--;
-
-							value = *ptr;
-							ptr--;
-
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							if ((pixel_z >> 8) > VoxelDrawZBuffer[buffer_index]) {
-								VoxelDrawZBuffer[buffer_index] = (pixel_z >> 8);
-								VoxelDrawBuffer[buffer_index] = value;
-								VoxelDrawBuffer[buffer_index + 1] = value;
-								VoxelDrawZBuffer[buffer_index + 1] = (pixel_z >> 8);
-							}
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							pixel_z += state->TransformMatrix[3].K;
-							run_length--;
-						}
-					}
-
-					ptr--;
-
-					value = *ptr;
-					ptr--;
-
-					pixel_x += VoxelPixelDeltaTable[value][0];
-					pixel_y += VoxelPixelDeltaTable[value][1];
-					pixel_z += state->TransformMatrix[3].K * value;
-
-					remaining -= value;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			pixel_z = column_start_z + state->TransformMatrix[1].K;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		pixel_z = row_start_z + state->TransformMatrix[2].K;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x007575A0
-void __cdecl Draw_Voxel_Regular_Normals_Lighting(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table2(state);
-
-	unsigned char value;
-	unsigned char normal_index;
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					value = *ptr;
-					ptr++;
-
-					pixel_x += VoxelPixelDeltaTable[value][0];
-					pixel_y += VoxelPixelDeltaTable[value][1];
-
-					remaining -= value;
-
-					unsigned int run_length = *ptr;
-					ptr++;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							value = *ptr;
-							ptr++;
-							normal_index = *ptr;
-							ptr++;
-							normal_index = VoxelNormalTranslateTable[normal_index];
-
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							VoxelDrawBuffer[buffer_index] = VoxelPaletteTranslateTable[normal_index][value];
-							VoxelDrawBuffer[buffer_index + 1] = VoxelPaletteTranslateTable[normal_index][value];
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							run_length--;
-						}
-					}
-
-					ptr++;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00757790
-void __cdecl Draw_Voxel_Reverse_Normals_Lighting(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table2(state);
-
-	unsigned char value;
-	unsigned char normal_index;
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-				while (remaining) {
-					unsigned int run_length = *ptr;
-					ptr--;
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							normal_index = *ptr;
-							ptr--;
-							normal_index = VoxelNormalTranslateTable[normal_index];
-							value = *ptr;
-							ptr--;
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							VoxelDrawBuffer[buffer_index] = VoxelPaletteTranslateTable[normal_index][value];
-							VoxelDrawBuffer[buffer_index + 1] = VoxelPaletteTranslateTable[normal_index][value];
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							run_length--;
-						}
-					}
-					ptr--;
-					value = *ptr;
-					ptr--;
-					pixel_x += VoxelPixelDeltaTable[value][0];
-					pixel_y += VoxelPixelDeltaTable[value][1];
-					remaining -= value;
-				}
-			}
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00757980
-void __cdecl Draw_Voxel_Regular_Normals_ZBuffer_Lighting(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table2(state);
-
-	unsigned char value;
-	unsigned char normal_index;
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-	unsigned short pixel_z = state->TransformMatrix[0].K;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-		unsigned short row_start_z = pixel_z;
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-			unsigned short column_start_z = pixel_z;
-			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-				while (remaining) {
-					value = *ptr;
-					ptr++;
-					pixel_x += VoxelPixelDeltaTable[value][0];
-					pixel_y += VoxelPixelDeltaTable[value][1];
-					pixel_z += state->TransformMatrix[3].K * value;
-					remaining -= value;
-					unsigned int run_length = *ptr;
-					ptr++;
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							if ((pixel_z >> 8) > VoxelDrawZBuffer[buffer_index]) {
-								value = *ptr;
-								ptr++;
-								normal_index = *ptr;
-								ptr++;
-								normal_index = VoxelNormalTranslateTable[normal_index];
-								VoxelDrawBuffer[buffer_index] = VoxelPaletteTranslateTable[normal_index][value];
-								VoxelDrawBuffer[buffer_index + 1] = VoxelPaletteTranslateTable[normal_index][value];
-								VoxelDrawZBuffer[buffer_index] = (pixel_z >> 8);
-								VoxelDrawZBuffer[buffer_index + 1] = (pixel_z >> 8);
-							} else {
-								ptr++;
-								ptr++;
-							}
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							pixel_z += state->TransformMatrix[3].K;
-							run_length--;
-						}
-					}
-					ptr++;
-				}
-			}
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			pixel_z = column_start_z + state->TransformMatrix[1].K;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		pixel_z = row_start_z + state->TransformMatrix[2].K;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00757BF0
-void __cdecl Draw_Voxel_Reverse_Normals_ZBuffer_Lighting(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table3(state);
-
-	unsigned char value;
-	unsigned char normal_index;
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-	unsigned short pixel_z = state->TransformMatrix[0].K;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-		unsigned short row_start_z = pixel_z;
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-			unsigned short column_start_z = pixel_z;
-			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-				while (remaining) {
-					unsigned int run_length = *ptr;
-					ptr--;
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							if ((pixel_z >> 8) > VoxelDrawZBuffer[buffer_index]) {
-								normal_index = *ptr;
-								ptr--;
-								normal_index = VoxelNormalTranslateTable[normal_index];
-								value = *ptr;
-								ptr--;
-								VoxelDrawBuffer[buffer_index] = VoxelPaletteTranslateTable[normal_index][value];
-								VoxelDrawBuffer[buffer_index + 1] = VoxelPaletteTranslateTable[normal_index][value];
-								VoxelDrawZBuffer[buffer_index] = (pixel_z >> 8);
-								VoxelDrawZBuffer[buffer_index + 1] = (pixel_z >> 8);
-							} else {
-								ptr--;
-								ptr--;
-							}
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							pixel_z += state->TransformMatrix[3].K;
-							run_length--;
-						}
-					}
-					ptr--;
-					value = *ptr;
-					ptr--;
-					pixel_x += VoxelPixelDeltaTable[value][0];
-					pixel_y += VoxelPixelDeltaTable[value][1];
-					pixel_z += state->TransformMatrix[3].K * value;
-					remaining -= value;
-				}
-			}
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			pixel_z = column_start_z + state->TransformMatrix[1].K;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		pixel_z = row_start_z + state->TransformMatrix[2].K;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00757E70
-void __cdecl Draw_Voxel_Regular(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table1(state);
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned char delta = *ptr;
-					ptr++;
-
-					pixel_x += VoxelPixelDeltaTable[delta][0];
-					pixel_y += VoxelPixelDeltaTable[delta][1];
-
-					remaining -= delta;
-
-					unsigned int run_length = *ptr;
-					ptr++;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							unsigned char color_index = *ptr;
-							ptr++;
-
-							VoxelDrawBuffer[(pixel_x >> 8) | (pixel_y & 0xFF00)] = color_index;
-							VoxelDrawBuffer[(pixel_x >> 8) | (pixel_y & 0xFF00) + 1] = color_index;
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							run_length--;
-						}
-					}
-
-					ptr++;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00758030
-void __cdecl Draw_Voxel_Reverse(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table2(state);
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned int run_length = *ptr;
-					ptr--;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							unsigned char color_index = *ptr;
-							ptr--;
-
-							VoxelDrawBuffer[(pixel_x >> 8) | (pixel_y & 0xFF00)] = color_index;
-							VoxelDrawBuffer[(pixel_x >> 8) | (pixel_y & 0xFF00) + 1] = color_index;
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							run_length--;
-						}
-					}
-
-					ptr--;
-
-					unsigned char delta = *ptr;
-					ptr--;
-
-					pixel_x += VoxelPixelDeltaTable[delta][0];
-					pixel_y += VoxelPixelDeltaTable[delta][1];
-
-					remaining -= delta;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x007581F0
-void __cdecl Draw_Voxel_Regular_ZBuffer(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table2(state);
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-	unsigned short pixel_z = state->TransformMatrix[0].K;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-		unsigned short row_start_z = pixel_z;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-			unsigned short column_start_z = pixel_z;
-			unsigned int data_offset = ((unsigned int *)state->StartOffset)[state->StartIndex];
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned char value = *ptr;
-					ptr++;
-
-					pixel_x += VoxelPixelDeltaTable[value][0];
-					pixel_y += VoxelPixelDeltaTable[value][1];
-					pixel_z += state->TransformMatrix[3].K * value;
-
-					remaining -= value;
-
-					unsigned int run_length = *ptr;
-					ptr++;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							value = *ptr;
-							ptr++;
-
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							if ((pixel_z >> 8) > VoxelDrawZBuffer[buffer_index]) {
-								VoxelDrawZBuffer[buffer_index] = (pixel_z >> 8);
-								VoxelDrawBuffer[buffer_index] = value;
-								VoxelDrawBuffer[buffer_index + 1] = value;
-								VoxelDrawZBuffer[buffer_index + 1] = (pixel_z >> 8);
-							}
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							pixel_z += state->TransformMatrix[3].K;
-							run_length--;
-						}
-					}
-
-					ptr++;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			pixel_z = column_start_z + state->TransformMatrix[1].K;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		pixel_z = row_start_z + state->TransformMatrix[2].K;
-		state->StartIndex = state->StrideY + base_index;
-	}
-}
-
-// FUNCTION: GAMEMD 0x00758430
-void __cdecl Draw_Voxel_Reverse_ZBuffer(VoxelFuncArgumentStruct * state)
-{
-	Fill_Delta_Table2(state);
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-	unsigned short pixel_z = state->TransformMatrix[0].K;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-		unsigned short row_start_z = pixel_z;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-			unsigned short column_start_z = pixel_z;
-			unsigned int data_offset = ((unsigned int *)state->EndOffset)[state->StartIndex];
-
-			if (data_offset != UINT_MAX) {
-				unsigned char * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned int run_length = *ptr;
-					ptr--;
-
-					unsigned char value;
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							value = *ptr;
-							ptr--;
-
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							if ((pixel_z >> 8) > VoxelDrawZBuffer[buffer_index]) {
-								VoxelDrawZBuffer[buffer_index] = (pixel_z >> 8);
-								VoxelDrawBuffer[buffer_index] = value;
-								VoxelDrawBuffer[buffer_index + 1] = value;
-								VoxelDrawZBuffer[buffer_index + 1] = (pixel_z >> 8);
-							}
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							pixel_z += state->TransformMatrix[3].K;
-							run_length--;
-						}
-					}
-
-					ptr--;
-
-					value = *ptr;
-					ptr--;
-
-					pixel_x += VoxelPixelDeltaTable[value][0];
-					pixel_y += VoxelPixelDeltaTable[value][1];
-					pixel_z += state->TransformMatrix[3].K * value;
-
-					remaining -= value;
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			pixel_z = column_start_z + state->TransformMatrix[1].K;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		pixel_z = row_start_z + state->TransformMatrix[2].K;
-		state->StartIndex = state->StrideY + base_index;
-	}
+	const float index = brightness * VOXEL_PALETTE_LOOKUP_NEUTRAL;
+	if (!(index > 0.0f)) return 0;
+	return index < MAX_PALETTE_LOOKUP_ENTRIES ? static_cast<unsigned char>(index) : MAX_PALETTE_LOOKUP_ENTRIES - 1;
 }
 
 // FUNCTION: GAMEMD 0x00758670
 void Precalculate_Normal_Lookup(Vector3 const & light, int normal_type)
 {
+	Init_Normal_Lookup();
+	if (normal_type <= 0 || normal_type > 4) return;
 	Vector3 const * normal_table = VoxelNormalTables[normal_type];
 	int count = VoxelNormalTableEntryCount[normal_type];
 
@@ -1382,11 +451,7 @@ void Precalculate_Normal_Lookup(Vector3 const & light, int normal_type)
 		Vector3 const & normal = normal_table[i];
 		float diffuse = normal * light;
 
-		if (diffuse < 0.0) {
-			VoxelNormalTranslateTable[i] = 0;
-		} else {
-			VoxelNormalTranslateTable[i] = (unsigned char)(diffuse * VOXEL_PALETTE_LOOKUP_NEUTRAL);
-		}
+		VoxelNormalTranslateTable[i] = Voxel_Light_Index(diffuse);
 	}
 
 	VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE - 1] = VOXEL_PALETTE_LOOKUP_NEUTRAL;
@@ -1407,6 +472,8 @@ inline Vector3 Halfway_Vector(Vector3 const & light, Vector3 const & viewer)
 // FUNCTION: GAMEMD 0x007586F0
 void Precalculate_Normal_Lookup(Vector3 const & light, Vector3 const & viewer, float specular_strength, int normal_type)
 {
+	Init_Normal_Lookup();
+	if (normal_type <= 0 || normal_type > 4) return;
 	Vector3 const * normal_table = VoxelNormalTables[normal_type];
 
 	Vector3 halfway = Halfway_Vector(light, viewer);
@@ -1420,13 +487,7 @@ void Precalculate_Normal_Lookup(Vector3 const & light, Vector3 const & viewer, f
 		specular = specular >= 0.0f ? specular : 0.0f;
 		diffuse = diffuse >= 0.0f ? diffuse : 0.0f;
 
-		float brightness = diffuse + specular;
-
-		if (brightness < 0.0) {
-			VoxelNormalTranslateTable[i] = 0;
-		} else {
-			VoxelNormalTranslateTable[i] = (unsigned char)(brightness * VOXEL_PALETTE_LOOKUP_NEUTRAL);
-		}
+		VoxelNormalTranslateTable[i] = Voxel_Light_Index(diffuse + specular);
 	}
 
 	VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE - 1] = VOXEL_PALETTE_LOOKUP_NEUTRAL;
@@ -1437,6 +498,7 @@ void Precalculate_Normal_Lookup(Vector3 const & light, Vector3 const & viewer, f
 // FUNCTION: GAMEMD 0x00758880
 int Find_Closest_Normal(Vector3 const & surface_normal, int normal_type)
 {
+	if (normal_type <= 0 || normal_type > 4) return VOXEL_PALETTE_SIZE - 1;
 	float best_dot = 0.0f;
 	int best_index = 0;
 

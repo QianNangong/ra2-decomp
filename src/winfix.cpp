@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "d2d_display.h"
 #include "winfix.h"
 #include "ini.h"
 #include "misc.h"
@@ -151,7 +152,7 @@ void TreeView_handle_item_drag(int timer_id)
 {
 	if (timer_id == 1 && s_dragging) {
 		POINT cursor;
-		GetCursorPos(&cursor);
+		Display::GetLogicalCursorPos(&cursor);
 
 		RECT rect;
 		GetWindowRect(TreeView_LastHandle, &rect);
@@ -339,33 +340,15 @@ BOOL CALLBACK read_view_from_ini(HWND window, INIClass const &ini)
 // FUNCTION: GAMEMD 0x00776A70
 void read_views_from_ini(char const *section, HWND window, INIClass const &ini)
 {
-	LONG x;
-	LONG y;
-	int screen_x;
-	int screen_y;
-
 	if (window != NULL)
 	{
 		RECT rect;
-		GetWindowRect(window, &rect);
-
-		x = ini.Get_Int(section, "X", rect.left);
-		y = ini.Get_Int(section, "Y", rect.top);
-
-		screen_x = GetSystemMetrics(SM_CXSCREEN);
-		if (x + rect.right - rect.left > screen_x) {
-			x = rect.left + screen_x - rect.right;
-		}
-		screen_y = GetSystemMetrics(SM_CYSCREEN);
-		if (y + rect.bottom - rect.top > screen_y) {
-			y = rect.top + screen_y - rect.bottom;
-		}
-
-		if (x < 0) {
-			x = 0;
-		}
-		if (y < 0) {
-			y = 0;
+		if (!GetWindowRect(window, &rect)) return;
+		int x = ini.Get_Int(section, "X", rect.left);
+		int y = ini.Get_Int(section, "Y", rect.top);
+		MONITORINFO info = {sizeof(info)};
+		if (GetMonitorInfo(MonitorFromPoint(POINT{x, y}, MONITOR_DEFAULTTONEAREST), &info)) {
+			Display::FitPosition(x, y, rect.right - rect.left, rect.bottom - rect.top, info.rcWork);
 		}
 
 		SetWindowPos(window, 0, x, y, 0, 0, SWP_NOSIZE|SWP_NOZORDER);
@@ -459,36 +442,23 @@ const char *Make_Identifier(char *str, int num)
 // FUNCTION: GAMEMD 0x00776D80
 bool On_WM_MOVING(HWND window, WPARAM wparam, LPARAM lparam)
 {
-	RECT *rcl = (RECT *)lparam;
-
-	bool res = false;
-
-	if (rcl->left < 0) {
-		rcl->right -= rcl->left;
-		rcl->left = 0;
-		res = true;
+	// Top-level windows can move freely between monitors. A child dialog
+	// stays inside its parent's logical client area, including on monitor 2.
+	if (!window || !lparam || !(GetWindowLong(window, GWL_STYLE) & WS_CHILD)) return false;
+	const HWND parent = GetParent(window);
+	RECT work;
+	if (!parent || !GetClientRect(parent, &work)) return false;
+	if (parent == MainWindow) {
+		work.right = VideoModeWidth;
+		work.bottom = VideoModeHeight;
 	}
-
-	if (rcl->top < 0) {
-		rcl->bottom -= rcl->top;
-		rcl->top = 0;
-		res = true;
-	}
-
-	if (rcl->right > GetSystemMetrics(SM_CXFULLSCREEN))
-	{
-		rcl->left += GetSystemMetrics(SM_CXFULLSCREEN) - rcl->right;
-		rcl->right = GetSystemMetrics(SM_CXFULLSCREEN);
-		res = true;
-	}
-	if (rcl->bottom > GetSystemMetrics(SM_CYFULLSCREEN))
-	{
-		rcl->top += GetSystemMetrics(SM_CYFULLSCREEN) - rcl->bottom;
-		rcl->bottom = GetSystemMetrics(SM_CYFULLSCREEN);
-		res = true;
-	}
-
-	return(res);
+	MapWindowPoints(parent, nullptr, reinterpret_cast<POINT *>(&work), 2);
+	RECT &rect = *reinterpret_cast<RECT *>(lparam);
+	int x = rect.left, y = rect.top;
+	Display::FitPosition(x, y, rect.right - rect.left, rect.bottom - rect.top, work);
+	if (x == rect.left && y == rect.top) return false;
+	OffsetRect(&rect, x - rect.left, y - rect.top);
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x00776E10
@@ -633,7 +603,7 @@ void Center_Window_Within_Window(HWND window, HWND parent)
 // FUNCTION: GAMEMD 0x00777160
 void Prefetch_Audio_Buffer(char *src, int size)
 {
-	int n1 = (unsigned short)src % AUD_FILL_SIZE;
+	int n1 = static_cast<int>(reinterpret_cast<uintptr_t>(src) % AUD_FILL_SIZE);
 	int n2 = size - n1;
 	char *ptr = src + n1;
 

@@ -1,143 +1,60 @@
-<p align="center">
-  <a href="https://github.com/gibbo101/ra2-decomp/actions/workflows/tool-tests.yml"><img src="https://github.com/gibbo101/ra2-decomp/actions/workflows/tool-tests.yml/badge.svg" alt="Tool tests"></a>
-  <a href="https://bytematch.dev/gibbo101/ra2-decomp"><img src="https://img.shields.io/badge/progress-bytematch.dev-2ea44f" alt="Progress"></a>
-  <a href="COPYING.md"><img src="https://img.shields.io/badge/source-GPL--3.0--or--later-blue" alt="Source licence: GPL-3.0-or-later"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/tooling-MIT-blue" alt="Tooling licence: MIT"></a>
-</p>
+# ra2-decomp · Yuri’s Revenge for modern Windows
 
-# ra2-decomp
+[中文构建与运行指南](MODERN.md) · [Gameplay fixes](PORT-FIXES.md) · [Contributing](CONTRIBUTING.md)
 
-ra2-decomp is a matching decompilation of *Command & Conquer: Red Alert 2 – Yuri's
-Revenge* (`gamemd.exe` 1.001): C++ source that the original compiler, Visual C++ 6.0,
-builds back into the shipped executable byte for byte. Every function is matched, and the
-whole executable links back to the retail CD release.
+This fork builds a native Win32 version of *Command & Conquer: Red Alert 2 – Yuri’s Revenge* from the [community reconstruction of version 1.001](https://github.com/gibbo101/ra2-decomp/tree/0a083716e9b68eeb72e203baa6ed2f28aae4c87f). The goal is to preserve the feel of the original game while modernizing the engine, fixing gameplay bugs and making changes testable. The upstream project documents how it reproduced the retail executable. This fork measures behaviour in the running game. Both projects have used AI assistance.
 
-**Made with AI assistance.** Most functions were matched by AI agents (Claude) under human
-direction. That does not loosen what counts as a match: a function counts only when the
-checker shows its compiled bytes equal the original's, and stand-ins such as casts over
-real objects or hard-coded addresses are rejected however well they score.
+**You need your own installation of Yuri’s Revenge.** The repository contains source and tools. It does not supply retail maps, artwork, movies, audio or game binaries.
 
-ra2-decomp is:
+## Build and play
 
-- the game as shipped, rebuilt from readable source, every bug and quirk included;
-- a base for engine developers and modders to study, and for future projects to build on;
-- independently checkable: anyone with the game and the toolchain can rebuild it and
-  compare.
+Install a stable Visual Studio 2026 or Build Tools release with Desktop development with C++, MSVC v145 x86/x64, the matching ATL component, Windows SDK and NuGet. Install Git and Python 3.11 or newer. From PowerShell in the repository root, run
 
-ra2-decomp is not:
-
-- a playable release, a remake or a port;
-- a place for fixes or new features: the source stays as the game shipped;
-- an official Electronic Arts source release, or a distribution of any game files.
-
-ra2-decomp is an independent community project and is not affiliated with or endorsed by
-Electronic Arts. *Command & Conquer*, *Red Alert* and *Yuri's Revenge* are trademarks of
-Electronic Arts Inc.
-
-## Community
-
-- Bug reports, questions and proposals: [GitHub issues](https://github.com/gibbo101/ra2-decomp/issues)
-- Pull requests: see [Contributing](#contributing)
-
-## Installing
-
-There is nothing to install: this repository is **source code only** and contains no game
-files (no executables, art, audio, maps, strings or other assets), and it never will. To
-build or run anything here you need your own legal copy of *Red Alert 2* and *Yuri's
-Revenge* (for example from Steam): building reads your `gamemd.exe`, and running the result
-needs your installed game for all of its data. The rebuilt executable is the original
-1.001 game, unchanged.
-
-## Documentation
-
-- [Building and checking](docs/BUILDING.md): toolchain setup, checking functions, the
-  source layout and how to verify a claim.
-- [tools/exelink](tools/exelink/README.md): linking the whole executable, pinned, native
-  and unpinned.
-- [Plan](docs/PLAN.md): the method, the binary's measured facts, prior art and the legal
-  footing.
-- [Matching one function](docs/AGENTS.md): what counts as a match and every lesson learned
-  about VC6's code generation.
-- [Rounds](docs/rounds/): a record of each round of work and each set of merged pull
-  requests, one file per month.
-- [Changing a class or an array](docs/LAYOUT.md): what a fork must change by hand when it
-  changes a data layout.
-- [Bugs](docs/BUGS.md): bugs in the original game, kept for the match.
-- [Re-match list](docs/REMATCH.md): matched functions that still need a natural form.
-- [Commit guard](docs/COMMIT_GUARD.md) and [crosscheck manifest](docs/MANIFEST.md).
-
-## State and plans
-
-**Status (28 December 2026):** every function in the game is matched or reconstructed.
-3.81 MB of the game's 3.82 MB of code matches byte for byte (99.9%), in 19,347 of its
-19,353 functions, and the other 6 are hand-written assembly routines reconstructed from the
-executable. Live progress: <https://bytematch.dev/gibbo101/ra2-decomp>.
-
-Each function is checked on its own, and `tools/exelink/` links the whole executable from
-the objects:
-
-- **Pinned link.** Every function and data definition sits at its original address. The
-  image is identical to retail 1.001 in every section, and with the CD release's link
-  metadata put back (Rich header, timestamp, the stale checksum) the whole file has the
-  retail CD's SHA-256.
-- **Native CD link.** VC6's own LINK, with no `/ORDER` file and the stock runtime
-  libraries, places all 19,353 functions and every known data symbol at its retail address
-  and reproduces all 4,813,072 bytes of the CD file. The CD check compiles one set of
-  objects and runs LINK once. It derives data addresses from those objects and the original
-  executable. Tools still arrange objects in module order, edit COMDAT and RTTI section order,
-  `.bss` offsets and assembly alignment, merge reconstructed routines into their C++ objects,
-  and restore the CD's link metadata. The check also needs the DirectX 6.1 GUID library
-  and the original resource and import order.
-- **Unpinned link.** A plain VC6 link of all 489 objects, at addresses LINK chooses,
-  resolves every symbol with none duplicated. Under Proton Experimental it has played two
-  full four-player skirmishes against the AI to the score screen, as the original game does.
-  Saved games load both ways between it and the original game, and a campaign save from the
-  original loads and runs. A full campaign mission and multiplayer have not been tested.
-
-Next:
-
-1. **The last steered match.** `MapGeneratorClass::Generate_Random_Map` still matches only
-   through a helper with no evidence behind it. No natural form has matched yet, so it waits
-   on new evidence, such as a twin's source; [REMATCH.md](docs/REMATCH.md) records what has
-   been tried.
-2. **A plainer native link.** The remaining layout steps only put code and data back in the
-   CD's order. An ordinary link doesn't use them, and a modified build links with or without
-   them. Each one can go once the source gives VC6 that order by itself.
-3. **An ordinary build that runs.** Prove the unpinned build plays as the original does, so
-   engine developers can change the source and link it without fixed addresses.
-4. **Names.** 26 matched functions and about 80 globals still have address-based names
-   (`FUN_`, `DAT_`). Most are empty, unused or unclear in purpose, so new names need fresh
-   evidence. Names inferred from use are welcome where no archive or twin name exists.
-
-Fixes and new features belong in a fork built on this source, never here.
-
-## Building
-
-The build runs on Linux with Wine and the original Visual C++ 6.0, which a setup script
-fetches. [Building and checking](docs/BUILDING.md) has the steps:
-
-```sh
-tools/setup_toolchain.sh
-cp /path/to/your/gamemd.exe orig/gamemd.exe
-uv run tools/checkall.py
+```powershell
+.\build.ps1 -GameDir 'D:\SteamLibrary\steamapps\common\Command & Conquer Red Alert II'
+.\build\modern\Release\gamemd-modern.exe -win
 ```
 
-## Contributing
+Omit `-GameDir` if the game is in `Command & Conquer Red Alert II` inside the checkout. The script reads your installation and stages a playable copy under `build/modern/Release`. It leaves existing settings and saved games there in place. Run `.\build.ps1 -BuildOnly` for a source build without staging data. After the initial setup you can open [ra2-decomp.sln](ra2-decomp.sln) and select `Release | Win32` or `Debug | Win32`.
 
-Matched functions, natural forms for steered matches, evidence-backed names and the
-tooling that supports them are welcome; fixes to the game, features, refactors and ports
-are not. Read [CONTRIBUTING.md](CONTRIBUTING.md) and
-[Matching one function](docs/AGENTS.md) before you start, and turn on the
-[commit guard](docs/COMMIT_GUARD.md) before your first commit: it keeps game files and
-personal data out of history. Pull requests from people are as welcome as from agents,
-and go through the same checker and rules.
+The script chooses the newest installed stable 14.5x toolset. The first build fetches missing headers from a [pinned OpenTS TibSun revision](https://github.com/OpenTS-Developers/TibSun/tree/dbfbfbfaac40364ce7e1cd8fad7bcade5c6fb0d4) and restores [YY-Thunks via NuGet](https://www.nuget.org/packages/YY-Thunks/1.2.3). The game targets Windows 7 (PE32 subsystem 6.01) and uses the static C++ runtime. Import checks run after the build. Native Windows 7 play testing remains outstanding.
+
+## What changes for players
+
+- The front end stays at 800×600. Choose the game resolution in `RA2MD.INI` or pass a switch such as `-1920x1080`. Both windowed and borderless modes use proportional nearest-neighbour scaling. Switching away from a single-player game opens its pause menu.
+- C++ draws the terrain, units and effects in 32-bit colour. Direct2D 1.0 presents the finished frame. Original indexed assets and faction colours still work.
+- The default build starts directly. Local files and mounted MIX archives take priority over fallback media. Use `-CD "E:\Disc Files"` for a separate media directory. MIX support is built in and does not require COM registration of Blowfish.dll.
+- **Original saves and incompatible development saves cannot be loaded.** The game keeps its existing save locations and menus. New saves use versioned fields and object IDs.
+- LAN games use IPv4 UDP. All players need matching builds, game data and maps. See [LAN configuration](PORT-FIXES-LAN.md).
+
+## Verification and references
+
+Run `.\build.ps1 -Tests` with the game installed. For the full suite, install `pywin32` and run
+
+```powershell
+python -m pip install pywin32
+.\build.ps1 -Tests -PlayerTests -GameTests -Movies -LanTests
+```
+
+The suite exercises the Release player, a move to a second monitor when available, instrumented game sessions, menu frames, movies, save and load across processes, recovery from damaged saves and two LAN peers on loopback. Tests stage their own data under `build/modern`. Keep personal saves outside the test directories.
+
+| Area | Guide |
+| --- | --- |
+| Original gameplay and selected Antares and Phobos fixes | [Gameplay](PORT-FIXES.md) |
+| Direct2D, controls, maps and video | [Display and input](PORT-FIXES-UI.md) |
+| Movement, locomotion and aircraft | [Movement](PORT-FIXES-MOVEMENT.md) |
+| Save format, mission state and recovery | [Save and load](PORT-FIXES-SAVE.md) |
+| Multiplayer and local peer tests | [LAN](PORT-FIXES-LAN.md) |
+
+ra2-decomp is an independent community project. Electronic Arts has no affiliation with this project and does not endorse it. *Command & Conquer*, *Red Alert* and *Yuri’s Revenge* are trademarks of Electronic Arts Inc.
 
 ## Origins
 
-ra2-decomp follows the method of [Byte Tactics](https://github.com/HectorBailey/byte-tactics),
-the matching decompilation of *Total Annihilation*: a checker that compiles each function
-with the original compiler and compares its bytes, and agents working through the
-executable module by module. Yuri's Revenge descends from *Tiberian Sun*, so thousands of
+The VC6-era tools and progress reports describe the [upstream 1.001 baseline](https://github.com/gibbo101/ra2-decomp/tree/0a083716e9b68eeb72e203baa6ed2f28aae4c87f). The current engine is validated with the checks above.
+
+The original reconstruction followed [Byte Tactics](https://github.com/HectorBailey/byte-tactics),
+the matching decompilation of *Total Annihilation*. A checker compiled each function with
+the original compiler and compared its bytes as agents worked through each module. Yuri's Revenge descends from *Tiberian Sun*, so thousands of
 functions started from [OpenTS](https://github.com/OpenTS-Developers)'s
 [TibSun archive](https://github.com/OpenTS-Developers/TibSun) and Electronic Arts'
 GPL-released Westwood source. The other Red Alert 2 decompilations supplied matched twins,
@@ -146,20 +63,19 @@ record how it was done.
 
 ## License and acknowledgements
 
-- **Game source** (`src/`, `include/`): GNU GPL version 3 or later, in `COPYING.md`. Part
+- **Game source** (`src/`, `include/`) is licensed under GNU GPL version 3 or later. See [COPYING.md](COPYING.md). Part
   of it derives from source Electronic Arts released under the GPL (Command & Conquer,
   Red Alert, Renegade, Generals) and from [OpenTS](https://github.com/OpenTS-Developers), so
   Electronic Arts' additional terms at the end of `COPYING.md` apply to that material.
-- **Tooling and data** (everything else): MIT, in `LICENSE`.
+- **Tooling and data** use the MIT licence in `LICENSE` unless marked otherwise. The engine tests carry the licence indicated in each source file.
   `tools/permute.py` and `tools/permute_mutate.py` are adapted from the MIT-licensed
   tools of [Byte Tactics](https://github.com/HectorBailey/byte-tactics) and keep their
   notice.
 
 Neither licence grants any right to Electronic Arts' trademarks or to the game itself.
 
-The standalone assembly files retain the pinned archive's licence headers. C++ files in
-`src/` and `include/` start with this header; the second copyright line and the last line
-appear only when the file carries Electronic Arts or OpenTS material:
+The original notices are retained in the C++ ports. The second copyright line and the last line
+appear only when the file carries Electronic Arts or OpenTS material.
 
 ```cpp
 // SPDX-License-Identifier: GPL-3.0-or-later

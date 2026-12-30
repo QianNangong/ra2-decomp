@@ -198,7 +198,7 @@ bool BufferIOFileClass::Commit( void )
 char const * BufferIOFileClass::Set_Name(char const * filename)
 {
 	if ( File_Name() && UseBuffer) {
-		if ( strcmp(filename, File_Name() ) == 0) {
+		if (filename && strcmp(filename, File_Name()) == 0) {
 			return( File_Name() );
 		} else {
 			Commit();
@@ -210,12 +210,12 @@ char const * BufferIOFileClass::Set_Name(char const * filename)
 }
 
 // FUNCTION: GAMEMD 0x00431F10
-bool BufferIOFileClass::Is_Available(int )
+bool BufferIOFileClass::Is_Available(int forced)
 {
 	if (UseBuffer) {
 		return(true);
 	}
-	return( BASECLASS::Is_Available() );
+	return( BASECLASS::Is_Available(forced) );
 }
 
 // FUNCTION: GAMEMD 0x00431F30

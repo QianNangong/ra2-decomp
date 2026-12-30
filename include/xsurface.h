@@ -53,7 +53,6 @@ class XSurface : public Surface
 		virtual int Bytes_Per_Pixel(void) const override = 0;
 		virtual int Stride(void) const override = 0;
 
-		virtual bool Is_Direct_Draw(void) const override {return(false);}
 
 		virtual bool Put_Pixel_Clip(Point2D const & point, int color, Rect const & rect);
 

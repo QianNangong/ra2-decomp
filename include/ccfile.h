@@ -24,6 +24,7 @@ class CCFileClass : public CDFileClass
 		bool Is_Resident(void) const {return(Data.Get_Buffer() != NULL);}
 		virtual char const * Set_Name(char const * filename) override;
 		virtual bool Is_Available(int forced=false) override;
+		bool Require(void);
 		virtual bool Is_Open(void) const override;
 		virtual int Open(char const * filename, int rights=READ) override {Set_Name(filename);return(Open(rights));};
 		virtual int Open(int rights=READ) override;

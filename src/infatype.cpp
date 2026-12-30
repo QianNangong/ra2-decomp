@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "savefields.h"
 #include "_rules.h"
 #include "swizzle.h"
 #include "incdec.h"
@@ -367,7 +368,7 @@ Point3D InfantryTypeClass::Lepton_Dimensions(void) const
 // FUNCTION: GAMEMD 0x00524790
 int InfantryTypeClass::Repair_Step(void) const
 {
-	return(Rule->IRepairStep);
+	return MAX(1, Rule->IRepairStep);
 }
 
 // FUNCTION: GAMEMD 0x005247A0
@@ -431,7 +432,6 @@ HRESULT __stdcall InfantryTypeClass::Load(IStream *stream)
 	}
 	HRESULT result = TechnoTypeClass::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) InfantryTypeClass(NoInitClass());
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
 		VoiceComment.Load(stream);
@@ -445,7 +445,8 @@ HRESULT __stdcall InfantryTypeClass::Load(IStream *stream)
 			Swizzle_Pointer(&DeathAnims[index]);
 		}
 		DoControls = new DoInfoStruct[SEQUENCE_COUNT];
-		stream->Read((void *)DoControls, SEQUENCE_COUNT * sizeof(DoInfoStruct), NULL);
+		result = save::ReadArray(stream, DoControls, SEQUENCE_COUNT);
+		if (FAILED(result)) return result;
 		Swizzle_Pointer(&OccupyWeapon.Weapon);
 		Swizzle_Pointer(&EliteOccupyWeapon.Weapon);
 	}
@@ -457,26 +458,10 @@ HRESULT STDMETHODCALLTYPE InfantryTypeClass::Save(IStream * stream, BOOL cleardi
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
-		int index;
-		int count = VoiceComment.Count();
-		stream->Write(&count, sizeof(count), NULL);
-		for (index = 0; index < count; index++) {
-			stream->Write(&VoiceComment[index], sizeof(int), NULL);
-		}
-
-		count = DeadBodies.Count();
-		stream->Write(&count, sizeof(count), NULL);
-		for (index = 0; index < count; index++) {
-			stream->Write(&DeadBodies[index], sizeof(AnimTypeClass *), NULL);
-		}
-
-		count = DeathAnims.Count();
-		stream->Write(&count, sizeof(count), NULL);
-		for (index = 0; index < count; index++) {
-			stream->Write(&DeathAnims[index], sizeof(AnimTypeClass *), NULL);
-		}
-
-		stream->Write((void *)DoControls, sizeof(DoInfoStruct) * SEQUENCE_COUNT, NULL);
+		VoiceComment.Save(stream);
+		DeadBodies.Save(stream);
+		DeathAnims.Save(stream);
+		result = save::WriteArray(stream, DoControls, SEQUENCE_COUNT);
 	}
 	return(result);
 }

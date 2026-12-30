@@ -5,10 +5,13 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 #include "geometry.h"
 #include "rect.h"
 #include "tracker.h"
 #include "wave.h"
+#include <cmath>
+#include <memory>
 #include "_logic.h"
 #include "_map.h"
 #include "_rect.h"
@@ -100,7 +103,7 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 {
 	int dx = source_coord.X - target_coord.X;
 	int dy = source_coord.Y - target_coord.Y;
-	if (fastmath::sqrt((double)(dy * dy + dx * dx)) < 240.0) {
+	if (fastmath::sqrt(double(dy) * dy + double(dx) * dx) < 240.0) {
 		Delete_Me();
 		return;
 	}
@@ -160,12 +163,27 @@ WaveClass::~WaveClass(void)
 	AffectedCells.Clear();
 }
 
-// FUNCTION: GAMEMD 0x0075EDF0
-void WaveClass::Set_Sonic_Pixel(int x, int xoff, int y, unsigned short * buffer) const
+namespace {
+template<size_t Size>
+int Wave_Amplitude(int dx, int dy, int elapsed, const short (&samples)[Size], double frequency)
 {
-	int radius = RadiusTable[y][abs(x - WaveStartMiddle.X - xoff)];
-	int amplitude = abs(SineTable[WaveEC + radius]);
-	unsigned short color = buffer[WaveIntensityTable[amplitude]];
+	// At long range the original lookup tables are too short. Continue
+	// the same function instead of reading past the last row or clamping
+	// the entire wave to the color at that row.
+	const int radius = dx < _RADIUS_TABLE_SIZE && dy < _RADIUS_TABLE_SIZE
+		? RadiusTable[dy][dx] : int(std::sqrt(double(dx) * dx + double(dy) * dy));
+	const long long phase = static_cast<long long>(elapsed) + radius;
+	const int sample = phase >= 0 && phase < Size ? samples[phase]
+		: int(std::sin(phase * frequency) * 12 + 0.49);
+	return MIN(abs(sample), _INTENSITY_TABLE_SIZE - 1);
+}
+}
+
+// FUNCTION: GAMEMD 0x0075EDF0
+void WaveClass::Set_Sonic_Pixel(int x, int xoff, int y, Pixel32 * buffer) const
+{
+	const int amplitude = Wave_Amplitude(abs(x - WaveStartMiddle.X - xoff), y, WaveEC, SineTable, 0.125);
+	Pixel32 color = buffer[WaveIntensityTable[amplitude]];
 	int mult = IntensityTable[amplitude];
 
 	RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel(color);
@@ -179,7 +197,7 @@ void WaveClass::Set_Sonic_Pixel(int x, int xoff, int y, unsigned short * buffer)
 }
 
 // FUNCTION: GAMEMD 0x0075EF30
-void WaveClass::Set_Laser_Pixel(unsigned short * buffer, int mult) const
+void WaveClass::Set_Laser_Pixel(Pixel32 * buffer, int mult) const
 {
 	RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel(*buffer);
 	int red = rgb.Get_Red() + ((mult * 64) >> 8);
@@ -217,7 +235,7 @@ void WaveClass::Init_Statics(void)
 // FUNCTION: GAMEMD 0x0075F140
 void WaveClass::Init_Offset_Tables(void)
 {
-	int stride = LogicalSurface->Stride() >> 1;
+	int stride = LogicalSurface->Stride() / int(sizeof(Pixel32));
 
 	DirectionStrides[FACING_N]		= -stride;
 	DirectionStrides[FACING_NE]	= 1 - stride;
@@ -353,7 +371,7 @@ void WaveClass::Detach(AbstractClass const * target, bool all)
 	if (Source == target) {
 		Source = NULL;
 	}
-	if (Target == target) {
+	if (all && Target == target) {
 		Target = NULL;
 	}
 }
@@ -363,8 +381,6 @@ HRESULT STDMETHODCALLTYPE WaveClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) WaveClass(NoInitClass());
-
 		if (Type == WAVE_MAGNETIC) {
 			WaveShape.Vertices = (Point2D *)MagPoints;
 		} else {
@@ -374,26 +390,7 @@ HRESULT STDMETHODCALLTYPE WaveClass::Load(IStream * stream)
 		Swizzle_Pointer(&Target);
 		Swizzle_Pointer(&Source);
 
-		int index;
-		int count;
-
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-
-		for (index = 0; index < count; index++) {
-			CellClass * obj;
-			result = stream->Read(&obj, sizeof(obj), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			AffectedCells.Add(obj);
-		}
-
-		for (index = 0; index < count; index++) {
-			Swizzle_Pointer(&AffectedCells[index]);
-		}
+		result = save::ReadReferences(stream, AffectedCells);
 	}
 	return(result);
 }
@@ -404,13 +401,13 @@ HRESULT STDMETHODCALLTYPE WaveClass::Save(IStream * stream, BOOL cleardirty)
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 
 	int count = AffectedCells.Count();
-	result = stream->Write(&count, sizeof(count), NULL);
+	result = save::WriteCount(stream, count);
 	if (FAILED(result)) {
 		return(result);
 	}
 
 	for (int index = 0; index < count; index++) {
-		result = stream->Write(&AffectedCells[index], sizeof(AffectedCells[index]), NULL);
+		result = save::Write(stream, AffectedCells[index]);
 		if (FAILED(result)) {
 			return(result);
 		}
@@ -507,187 +504,15 @@ void WaveClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 // FUNCTION: GAMEMD 0x0075FA90
 void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 {
-	int y;
-	unsigned short zval;
-	int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
-
-	unsigned short * surfptr = (unsigned short *)LogicalSurface->Lock();
-	if (surfptr != NULL) {
-
-		int top = cliprect.Y + 3;
-		int bottom = cliprect.Y + cliprect.Height - 3;
-		int left = cliprect.X + 3;
-		int right = cliprect.X + cliprect.Width - 3;
-
-		int xoff = point.X - WaveStartMiddle.X;
-		int yoff = point.Y - WaveStartMiddle.Y;
-
-		Rasterize_Polygon(WaveShape, DrawData);
-
-		if (DrawData.Points != NULL) {
-
-			int starty = yoff + TacticalRect.Y + DrawData.BaseY;
-			int endy = MIN(DrawData.Count + starty - 1, cliprect.Height + cliprect.Y);
-
-			Init_Offset_Tables();
-
-			int xleft;
-			int zwidth;
-			unsigned short * dest;
-			int xstop;
-			int x;
-			int ypos;
-			int width;
-			int index;
-			unsigned short base_z;
-			unsigned int zoffset;
-			unsigned int depth_address;
-			Point2D * points;
-			Point2D depth_position;
-			if (Direction > FACING_NE && Direction < FACING_W) {
-				base_z = DepthBuffer->Get_Scroll_Delta(zpix);
-				zval = base_z - (unsigned short)starty - 2;
-				zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
-				width = LogicalSurface->Get_Width();
-				zwidth = DepthBuffer->Get_Buffer_Width();
-
-				if (zoffset + 2 * (width + zwidth * (endy - starty + 1)) < DepthBuffer->Get_Buffer_End()) {
-
-					int stride = LogicalSurface->Stride() >> 1;
-					dest = surfptr + starty * stride;
-					points = DrawData.Points;
-
-					for (y = starty; y <= endy; y++) {
-						if (y >= top && y <= bottom) {
-							xstop = MIN(xoff + points->Y, right);
-							xleft = MAX(points->X + xoff, left);
-
-							zoffset += 2 * xleft;
-							dest += xleft;
-
-							ypos = abs(y - yoff - WaveStartMiddle.Y);
-							for (x = xleft; x <= xstop; x++) {
-								if (*(unsigned short *)zoffset > zval) {
-									Set_Sonic_Pixel(x, xoff, ypos, dest);
-								}
-								zoffset += 2;
-								dest++;
-							}
-							zoffset -= 2 * x;
-							dest -= x;
-						}
-						dest += stride;
-						zoffset += 2 * zwidth;
-						zval--;
-						points++;
-					}
-
-				} else {
-
-					index = 0;
-					for (y = starty; y <= endy; zval--, y++, index++) {
-						if (y >= cliprect.Y + 2 && y <= cliprect.Y + cliprect.Height - 2) {
-							points = &DrawData.Points[index];
-							xstop = MIN(xoff + points->Y, cliprect.X + cliprect.Width - 2);
-							xleft = MAX(points->X + xoff, cliprect.X + 2);
-
-							dest = surfptr + xleft + y * (LogicalSurface->Stride() >> 1);
-							depth_position.X = xleft;
-							depth_position.Y = y - TacticalRect.Y;
-							ypos = abs(y - yoff - WaveStartMiddle.Y);
-							for (x = xleft; x <= xstop; depth_position.X++, x++, dest++) {
-								depth_address = DepthBuffer->Get_Buffer_Offset(depth_position);
-								if (*(unsigned short *)depth_address > zval) {
-									Set_Sonic_Pixel(x, xoff, ypos, dest);
-								}
-							}
-						}
-					}
-				}
-
-			} else {
-
-				zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
-				width = LogicalSurface->Get_Width();
-				ZBuffer * depth = DepthBuffer;
-				zwidth = depth->Get_Buffer_Width();
-				int rows = endy - starty;
-
-				if (zoffset + 2 * (width + zwidth * (rows + 1)) < depth->Get_Buffer_End()) {
-
-					int stride = LogicalSurface->Stride() >> 1;
-					dest = surfptr + endy * stride;
-					points = &DrawData.Points[rows];
-					base_z = DepthBuffer->Get_Scroll_Delta(endy);
-					zval = base_z - (unsigned short)zpix - 2;
-					zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, endy - TacticalRect.Y));
-
-					for (y = endy; y >= starty; zval++, points--, y--) {
-						if (y >= top && y <= bottom) {
-							xstop = MIN(xoff + points->Y, right);
-							xleft = MAX(xoff + points->X, left);
-
-							dest += xstop;
-							zoffset += 2 * xstop;
-
-							ypos = abs(y - yoff - WaveStartMiddle.Y);
-							for (x = xstop; x >= xleft; x--) {
-								if (*(unsigned short *)zoffset > zval) {
-									Set_Sonic_Pixel(x, xoff, ypos, dest);
-								}
-								zoffset -= 2;
-								dest--;
-							}
-							zoffset -= 2 * x;
-							dest -= x;
-						}
-						zoffset -= 2 * zwidth;
-						dest -= stride;
-					}
-
-				} else {
-
-					base_z = depth->Get_Scroll_Delta(endy);
-					zval = base_z - (unsigned short)zpix - 2;
-					index = rows;
-					for (y = endy; y >= starty; zval++, y--, index--) {
-						if (y >= cliprect.Y + 2 && y <= cliprect.Y + cliprect.Height - 2) {
-							points = &DrawData.Points[index];
-							xstop = MIN(points->Y + xoff, cliprect.X + cliprect.Width - 2);
-							xleft = MAX(xoff + points->X, cliprect.X + 2);
-
-							dest = surfptr + xstop + y * (LogicalSurface->Stride() >> 1);
-							depth_position.X = xstop;
-							depth_position.Y = y - TacticalRect.Y;
-							ypos = abs(y - yoff - WaveStartMiddle.Y);
-							for (x = xstop; x >= xleft; depth_position.X--, x--, dest--) {
-								depth_address = DepthBuffer->Get_Buffer_Offset(depth_position);
-								if (*(unsigned short *)depth_address > zval) {
-									Set_Sonic_Pixel(x, xoff, ypos, dest);
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-
-		LogicalSurface->Unlock();
-
-		if (DrawData.Points != NULL) {
-			delete [] DrawData.Points;
-			DrawData.Points = NULL;
-		}
-	}
+	Draw_Spans(point, cliprect);
 }
 
 // FUNCTION: GAMEMD 0x00760190
-void WaveClass::Set_Magnetic_Pixel(int x, int xoff, int y, unsigned short * buffer) const
+void WaveClass::Set_Magnetic_Pixel(int x, int xoff, int y, Pixel32 * buffer) const
 {
-	int radius = RadiusTable[y][abs(x - WaveStartMiddle.X - xoff)];
-	int amplitude = abs(MagneticBeamSineTable[WaveEC + radius]);
-	if (amplitude >= 9) amplitude = 9;
-	unsigned short color = buffer[WaveIntensityTable[amplitude]];
+	const int amp = Wave_Amplitude(abs(x - WaveStartMiddle.X - xoff), y, WaveEC, MagneticBeamSineTable, 0.1);
+	const int amplitude = MIN(9, amp);
+	Pixel32 color = buffer[WaveIntensityTable[amplitude]];
 	int mult = IntensityTable[amplitude];
 
 	RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel(color);
@@ -703,284 +528,70 @@ void WaveClass::Set_Magnetic_Pixel(int x, int xoff, int y, unsigned short * buff
 // FUNCTION: GAMEMD 0x007602E0
 void WaveClass::Draw_Magnetic_Wave(Point2D const & point, Rect const & cliprect)
 {
-	int y;
-	unsigned short zval;
-	int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
-
-	unsigned short * surfptr = (unsigned short *)LogicalSurface->Lock();
-	if (surfptr != NULL) {
-
-		int top = cliprect.Y + 3;
-		int bottom = cliprect.Y + cliprect.Height - 3;
-		int left = cliprect.X + 3;
-		int right = cliprect.X + cliprect.Width - 3;
-
-		int xoff = point.X - WaveStartMiddle.X;
-		int yoff = point.Y - WaveStartMiddle.Y;
-
-		Rasterize_Polygon(WaveShape, DrawData);
-
-		if (DrawData.Points != NULL) {
-
-			int starty = yoff + TacticalRect.Y + DrawData.BaseY;
-			int endy = MIN(DrawData.Count + starty - 1, cliprect.Height + cliprect.Y);
-
-			Init_Offset_Tables();
-
-			int xleft;
-			int zwidth;
-			unsigned short * dest;
-			int xstop;
-			int x;
-			int ypos;
-			int width;
-			int index;
-			unsigned short base_z;
-			unsigned int zoffset;
-			unsigned int depth_address;
-			Point2D * points;
-			Point2D depth_position;
-			if (Direction > FACING_NE && Direction < FACING_W) {
-				base_z = DepthBuffer->Get_Scroll_Delta(zpix);
-				zval = base_z - (unsigned short)starty - 2;
-				zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
-				width = LogicalSurface->Get_Width();
-				zwidth = DepthBuffer->Get_Buffer_Width();
-
-				if (zoffset + 2 * (width + zwidth * (endy - starty + 1)) < DepthBuffer->Get_Buffer_End()) {
-
-					int stride = LogicalSurface->Stride() >> 1;
-					dest = surfptr + starty * stride;
-					points = DrawData.Points;
-
-					for (y = starty; y <= endy; y++) {
-						if (y >= top && y <= bottom) {
-							xstop = MIN(xoff + points->Y, right);
-							xleft = MAX(points->X + xoff, left);
-
-							zoffset += 2 * xleft;
-							dest += xleft;
-
-							ypos = abs(y - yoff - WaveStartMiddle.Y);
-							for (x = xleft; x <= xstop; x++) {
-								if (*(unsigned short *)zoffset > zval) {
-									Set_Magnetic_Pixel(x, xoff, ypos, dest);
-								}
-								zoffset += 2;
-								dest++;
-							}
-							zoffset -= 2 * x;
-							dest -= x;
-						}
-						dest += stride;
-						zoffset += 2 * zwidth;
-						zval--;
-						points++;
-					}
-
-				} else {
-
-					index = 0;
-					for (y = starty; y <= endy; zval--, y++, index++) {
-						if (y >= cliprect.Y + 2 && y <= cliprect.Y + cliprect.Height - 2) {
-							points = &DrawData.Points[index];
-							xstop = MIN(xoff + points->Y, cliprect.X + cliprect.Width - 2);
-							xleft = MAX(points->X + xoff, cliprect.X + 2);
-
-							dest = surfptr + xleft + y * (LogicalSurface->Stride() >> 1);
-							depth_position.X = xleft;
-							depth_position.Y = y - TacticalRect.Y;
-							ypos = abs(y - yoff - WaveStartMiddle.Y);
-							for (x = xleft; x <= xstop; depth_position.X++, x++, dest++) {
-								depth_address = DepthBuffer->Get_Buffer_Offset(depth_position);
-								if (*(unsigned short *)depth_address > zval) {
-									Set_Magnetic_Pixel(x, xoff, ypos, dest);
-								}
-							}
-						}
-					}
-				}
-
-			} else {
-
-				zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
-				width = LogicalSurface->Get_Width();
-				ZBuffer * depth = DepthBuffer;
-				zwidth = depth->Get_Buffer_Width();
-				int rows = endy - starty;
-
-				if (zoffset + 2 * (width + zwidth * (rows + 1)) < depth->Get_Buffer_End()) {
-
-					int stride = LogicalSurface->Stride() >> 1;
-					dest = surfptr + endy * stride;
-					points = &DrawData.Points[rows];
-					base_z = DepthBuffer->Get_Scroll_Delta(endy);
-					zval = base_z - (unsigned short)zpix - 2;
-					zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, endy - TacticalRect.Y));
-
-					for (y = endy; y >= starty; zval++, points--, y--) {
-						if (y >= top && y <= bottom) {
-							xstop = MIN(xoff + points->Y, right);
-							xleft = MAX(xoff + points->X, left);
-
-							dest += xstop;
-							zoffset += 2 * xstop;
-
-							ypos = abs(y - yoff - WaveStartMiddle.Y);
-							for (x = xstop; x >= xleft; x--) {
-								if (*(unsigned short *)zoffset > zval) {
-									Set_Magnetic_Pixel(x, xoff, ypos, dest);
-								}
-								zoffset -= 2;
-								dest--;
-							}
-							zoffset -= 2 * x;
-							dest -= x;
-						}
-						zoffset -= 2 * zwidth;
-						dest -= stride;
-					}
-
-				} else {
-
-					base_z = depth->Get_Scroll_Delta(endy);
-					zval = base_z - (unsigned short)zpix - 2;
-					index = rows;
-					for (y = endy; y >= starty; zval++, y--, index--) {
-						if (y >= cliprect.Y + 2 && y <= cliprect.Y + cliprect.Height - 2) {
-							points = &DrawData.Points[index];
-							xstop = MIN(points->Y + xoff, cliprect.X + cliprect.Width - 2);
-							xleft = MAX(xoff + points->X, cliprect.X + 2);
-
-							dest = surfptr + xstop + y * (LogicalSurface->Stride() >> 1);
-							depth_position.X = xstop;
-							depth_position.Y = y - TacticalRect.Y;
-							ypos = abs(y - yoff - WaveStartMiddle.Y);
-							for (x = xstop; x >= xleft; depth_position.X--, x--, dest--) {
-								depth_address = DepthBuffer->Get_Buffer_Offset(depth_position);
-								if (*(unsigned short *)depth_address > zval) {
-									Set_Magnetic_Pixel(x, xoff, ypos, dest);
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-
-		LogicalSurface->Unlock();
-
-		if (DrawData.Points != NULL) {
-			delete [] DrawData.Points;
-			DrawData.Points = NULL;
-		}
-	}
+	Draw_Spans(point, cliprect);
 }
 
 // FUNCTION: GAMEMD 0x007609E0
 void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 {
-	if (Options.DetailLevel == 2) {
-		int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
+	if (Options.DetailLevel == 2) Draw_Spans(point, cliprect);
+}
 
-		unsigned short * buffer = (unsigned short *)LogicalSurface->Lock();
-		if (buffer != NULL) {
-			int top = cliprect.Y;
-			int bottom = cliprect.Y + cliprect.Height;
-			int left = cliprect.X;
-			int right = cliprect.X + cliprect.Width;
+// The source samples, depth and row spans must all be valid, including when
+// scrolling causes the depth buffer to wrap within a scanline.
+void WaveClass::Draw_Spans(Point2D const &point, Rect const &cliprect)
+{
+	if (!LogicalSurface || !DepthBuffer || !DepthBuffer->Get_Surface()) return;
+	if (WaveShape.Count != (Type == WAVE_MAGNETIC ? 4 : 6)) return;
+	const bool refract = Type == WAVE_SONIC || Type == WAVE_MAGNETIC;
+	if (refract && static_cast<unsigned>(Direction) >= FACING_COUNT) return;
+	const int margin = refract ? 3 : 0;
+	const Rect bounds = Intersect(cliprect, LogicalSurface->Get_Rect());
+	if (bounds.Width <= 2 * margin || bounds.Height <= 2 * margin) return;
+	const Rect &depth = DepthBuffer->Get_Bounds();
+	const int top = MAX(bounds.Y + margin, depth.Y);
+	const int bottom = MIN(bounds.Y + bounds.Height - margin, depth.Y + depth.Height);
+	const int left = MAX(bounds.X + margin, depth.X);
+	const int right = MIN(bounds.X + bounds.Width - margin, depth.X + depth.Width);
+	if (bottom <= top || right <= left) return;
 
-			int xoff = point.X - WaveStartMiddle.X;
-			int yoff = point.Y - WaveStartMiddle.Y + TacticalRect.Y;
+	PolygonRasterStruct spans;
+	Rasterize_Polygon(WaveShape, spans);
+	std::unique_ptr<Point2D[]> storage(spans.Points);
+	if (!storage || spans.Count <= 0) return;
 
-			Rasterize_Polygon(WaveShape, DrawData);
-
-			if (DrawData.Points != NULL) {
-				int ystart = yoff + DrawData.BaseY;
-				int yend = MIN(
-					DrawData.Count + ystart - 1,
-					cliprect.Y + cliprect.Height);
-
-				unsigned short base_z = DepthBuffer->Get_Scroll_Delta(ystart);
-				unsigned short depth = base_z - zpix - 2;
-				unsigned int zoff = DepthBuffer->Get_Buffer_Offset(
-					Point2D(0, ystart - TacticalRect.Y));
-				int y;
-				int surfwidth = LogicalSurface->Get_Width();
-
-				if (zoff + 2 * (surfwidth + (yend - ystart + 1)
-					* DepthBuffer->Get_Buffer_Width())
-					< DepthBuffer->Get_Buffer_End()) {
-					int zwidth = DepthBuffer->Get_Buffer_Width();
-					int stride = LogicalSurface->Stride() >> 1;
-					unsigned short * scrptr = &buffer[ystart * stride];
-					Point2D * points = DrawData.Points;
-
-					for (y = ystart; y <= yend; y++) {
-						if (y >= top && y <= bottom) {
-							int xstop = MIN(points->Y + xoff, right);
-							int xstart = MAX(points->X + xoff, left);
-
-							zoff += 2 * xstart;
-							scrptr += xstart;
-
-							int x = xstart;
-							for (; x <= xstop; x++) {
-								if (*(unsigned short *)zoff > depth) {
-									Set_Laser_Pixel(scrptr, LaserEC);
-								}
-								zoff += 2;
-								scrptr++;
-							}
-
-							zoff -= 2 * x;
-							scrptr -= x;
-						}
-						scrptr += stride;
-						zoff += 2 * zwidth;
-						depth--;
-						points++;
-					}
-				} else {
-					int i = 0;
-					for (y = ystart; y <= yend; y++, i++) {
-						if (y >= cliprect.Y + 2
-							&& y <= cliprect.Y + cliprect.Height - 2) {
-							Point2D const & span = DrawData.Points[i];
-							int xstop = MIN(
-								span.Y + xoff,
-								cliprect.Width + cliprect.X - 2);
-							int xstart = MAX(span.X + xoff, cliprect.X + 2);
-
-							unsigned short * scrptr = &buffer[
-								xstart + y * (LogicalSurface->Stride() >> 1)];
-							Point2D zpos(xstart, y - TacticalRect.Y);
-
-							if (zpos.X <= xstop) {
-								int remaining = xstop - zpos.X + 1;
-								do {
-									if (*(unsigned short *)DepthBuffer
-										->Get_Buffer_Offset(zpos) > depth) {
-										Set_Laser_Pixel(scrptr, LaserEC);
-									}
-									zpos.X++;
-									scrptr++;
-								} while (--remaining != 0);
-							}
-						}
-						depth--;
-					}
-				}
-			}
-
-			LogicalSurface->Unlock();
-
-			if (DrawData.Points != NULL) {
-				delete [] DrawData.Points;
-				DrawData.Points = NULL;
-			}
+	const int xoff = point.X - WaveStartMiddle.X;
+	const int yoff = point.Y - WaveStartMiddle.Y;
+	const int base = yoff + TacticalRect.Y + spans.BaseY;
+	const int first = MAX(top, base);
+	const int last = MIN(bottom, base + spans.Count);
+	if (first >= last) return;
+	auto *pixels = static_cast<Pixel32 *>(LogicalSurface->Lock());
+	if (!pixels) return;
+	if (refract) Init_Offset_Tables();
+	const int stride = LogicalSurface->Stride() / int(sizeof(Pixel32));
+	const int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
+	const bool forward = !refract || (Direction > FACING_NE && Direction < FACING_W);
+	for (int i = 0; i < last - first; ++i) {
+		const int y = forward ? first + i : last - 1 - i;
+		const auto &span = storage[y - base];
+		const int start = MAX(left, span.X + xoff);
+		const int stop = MIN(right - 1, span.Y + xoff);
+		if (start > stop) continue;
+		const int ypos = abs(y - point.Y);
+		const unsigned short z = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(y) - zpix - 2);
+		const unsigned row = DepthBuffer->Get_Buffer_Offset(Point2D(0, y - depth.Y));
+		for (int j = 0; j <= stop - start; ++j) {
+			const int x = forward ? start + j : stop - j;
+			const auto address = DepthBuffer->Wrap_Overflow(row + (x - depth.X) * sizeof(unsigned short));
+			if (*reinterpret_cast<const unsigned short *>(address) <= z) continue;
+			Pixel32 *pixel = pixels + y * stride + x;
+			if (Type == WAVE_SONIC) Set_Sonic_Pixel(x, xoff, ypos, pixel);
+			else if (Type == WAVE_MAGNETIC) Set_Magnetic_Pixel(x, xoff, ypos, pixel);
+			else Set_Laser_Pixel(pixel, LaserEC);
 		}
 	}
+	LogicalSurface->Unlock();
 }
 
 // FUNCTION: GAMEMD 0x00760F50
@@ -1167,6 +778,18 @@ void WaveClass::Draw_NonMagnetic(Coord const & source_coord, Coord const & targe
 	WaveShape.Vertices[PolygonShapeStruct::END_MIDDLE] = WaveEndMiddle;
 	WaveShape.Vertices[PolygonShapeStruct::START_MIDDLE] = WaveStartMiddle;
 
+	// A moving target can cross the firing point after the initial range
+	// check. There is no horizontal heading for this frame. Keep valid
+	// endpoints for the fade and cell calculations, but emit no spans.
+	if (distance2d <= 0) {
+		WaveShape.Count = 0;
+		WaveStartLeftCoord = WaveStartRightCoord = start_coord;
+		WaveEndLeftCoord = WaveEndRightCoord = end_coord;
+		WaveStartLeft = WaveStartRight = WaveStartMiddle;
+		WaveEndLeft = WaveEndRight = WaveEndMiddle;
+		return;
+	}
+
 	double distance2d_f = distance2d;
 
 	Vector3 far_offset(distance2d_f, 0, 0);
@@ -1272,6 +895,16 @@ void WaveClass::Draw_Magnetic(Coord const & source_coord, Coord const & target_c
 	// Calculate wave points
 	TacticalMap->Coord_To_Pixel(start_coord, WaveStartMiddle);
 	TacticalMap->Coord_To_Pixel(end_coord, WaveEndMiddle);
+
+	// A vertical magnetic beam still has a 3D length, but no XY heading.
+	if (distance2d <= 0 || distance3d <= 0) {
+		WaveShape.Count = 0;
+		WaveStartLeftCoord = WaveStartRightCoord = start_coord;
+		WaveEndLeftCoord = WaveEndRightCoord = end_coord;
+		WaveStartLeft = WaveStartRight = WaveStartMiddle;
+		WaveEndLeft = WaveEndRight = WaveEndMiddle;
+		return;
+	}
 
 	double distance2d_f = int(distance2d);
 	Vector3 far_offset(distance2d_f, 0, 0);

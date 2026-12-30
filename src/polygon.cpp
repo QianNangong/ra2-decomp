@@ -7,6 +7,7 @@
 #include "polygon.h"
 #include "swap.h"
 #include <cmath>
+#include <climits>
 
 // FUNCTION: GAMEMD 0x0063F080
 void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & raster)
@@ -15,7 +16,9 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 	const Point2D * vertices = shape.Vertices;
 	const int &vertex_count = shape.Count;
 
-	if (vertex_count) {
+	const int capacity = raster.Count;
+	raster.Count = 0;
+	if (vertices && vertex_count >= 3) {
 		int min_vertex = 0;
 		int max_vertex = 0;
 		int min_y = vertices[0].Y;
@@ -32,6 +35,21 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 		}
 
 		if (min_y != max_y) {
+			// Each chain contributes one endpoint per row. If either chain
+			// reverses direction the two passes no longer fit the span list.
+			const long long height = static_cast<long long>(max_y) - min_y;
+			if (height >= INT_MAX / int(sizeof(Point2D))) return;
+			long long rises = 0;
+			for (int i = 0; i < vertex_count; ++i) {
+				const auto &v = vertices[i];
+				const auto &next = vertices[(i + 1) % vertex_count];
+				// The right edge is rasterized at X - 1.
+				if (v.X == INT_MIN) return;
+				if (next.Y > v.Y) rises += static_cast<long long>(next.Y) - v.Y;
+				const long long dx = static_cast<long long>(next.X) - v.X;
+				if (dx > INT_MAX || dx < -INT_MAX) return;
+			}
+			if (rises != height) return;
 			int cur_vertex = min_vertex;
 
 			while (vertices[cur_vertex].Y == min_y) {
@@ -59,19 +77,20 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 				int prev_left = (vertex_count + left_chain_start - 1) % vertex_count;
 				int test_y = vertices[left_chain_start].Y;
 
-				if ((vertices[next_right].X - left_x) * (vertices[prev_left].Y - test_y) - (vertices[prev_left].X - left_x) * (vertices[next_right].Y - test_y) < 0) {
+				if (1LL * (vertices[next_right].X - left_x) * (vertices[prev_left].Y - test_y) < 1LL * (vertices[prev_left].X - left_x) * (vertices[next_right].Y - test_y)) {
 					winding_direction = 1;
 					swap(left_chain_start, right_chain_start);
 				}
 			}
 
-			int raster_point_count = bottom_span_exists - min_y + max_y - 1;
+			int raster_point_count = int(height) + bottom_span_exists - 1;
+			if (raster.Points && capacity < raster_point_count) return;
 			raster.Count = raster_point_count;
 
 			if (raster_point_count > 0) {
-				raster.BaseY = min_y - bottom_span_exists + 1;
+				raster.BaseY = min_y + (1 - bottom_span_exists);
 				if (raster.Points == NULL) {
-					raster.Points = (Point2D*)new Point2DStruct[raster_point_count + 200];
+					raster.Points = new Point2D[raster_point_count];
 				}
 				if (raster.Points == NULL) {
 					raster.Count = 0;

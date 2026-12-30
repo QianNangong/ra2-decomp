@@ -82,7 +82,7 @@ UDPInterfaceClass::~UDPInterfaceClass (void)
 void UDPInterfaceClass::Clear_Broadcast_Addresses(void)
 {
 	while ( BroadcastAddresses.Count() ) {
-		delete BroadcastAddresses[0];
+		delete[] BroadcastAddresses[0];
 		BroadcastAddresses.Delete_Index(0);
 	}
 }
@@ -90,17 +90,16 @@ void UDPInterfaceClass::Clear_Broadcast_Addresses(void)
 // FUNCTION: GAMEMD 0x007B2FF0
 void UDPInterfaceClass::Set_Broadcast_Address (char const *address, unsigned short port)
 {
-	int addr[4];
-	unsigned char *baddr = new unsigned char[4];
-
-	sscanf ( address, "%d.%d.%d.%d", (unsigned char *)&addr[0], (unsigned char *)&addr[1], (unsigned char *)&addr[2], (unsigned char *)&addr[3] );
-	baddr[0] = addr[0];
-	baddr[1] = addr[1];
-	baddr[2] = addr[2];
-	baddr[3] = addr[3];
+	if (!address || BroadcastAddresses.Count() >= ARRAY_SIZE(BroadcastPorts)) return;
+	unsigned addr[4];
+	char trailing;
+	if (sscanf(address, "%3u.%3u.%3u.%3u%c", &addr[0], &addr[1], &addr[2], &addr[3], &trailing) != 4) return;
+	for (unsigned value : addr) if (value > 255) return;
+	auto baddr = new unsigned char[4];
+	for (int i = 0; i < 4; ++i) baddr[i] = static_cast<unsigned char>(addr[i]);
 	if (port == 0) port = UDPListenPort;
 	BroadcastPorts[BroadcastAddresses.Count()] = port;
-	BroadcastAddresses.Add (baddr);
+	if (!BroadcastAddresses.Add(baddr)) delete[] baddr;
 }
 
 // FUNCTION: GAMEMD 0x007B30B0

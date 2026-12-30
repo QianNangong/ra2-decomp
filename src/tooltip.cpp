@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "d2d_display.h"
 #include "tooltip.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -88,7 +89,7 @@ void ToolTipManager::Message_Handler(MSG * msg)
 					SetTimer(Window, TOOLTIP_EVENT, ToolTipDelay, NULL);
 					Reset_Current();
 				} else {
-					GetCursorPos((LPPOINT)&LastMousePos);
+					Display::GetLogicalCursorPos((LPPOINT)&LastMousePos);
 					ScreenToClient(Window, (LPPOINT)&LastMousePos);
 					CurrentToolTip = Find_From_Pos((Point2D &)LastMousePos);
 					if (Process()) {
@@ -103,7 +104,7 @@ void ToolTipManager::Message_Handler(MSG * msg)
 					if (CurrentToolTip != NULL) {
 						Reset_Current();
 					} else {
-						GetCursorPos((LPPOINT)&LastMousePos);
+						Display::GetLogicalCursorPos((LPPOINT)&LastMousePos);
 						ScreenToClient(Window, (LPPOINT)&LastMousePos);
 						CurrentToolTip = Find_From_Pos((Point2D &)LastMousePos);
 						if (Process()) {

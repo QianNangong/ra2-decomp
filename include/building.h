@@ -89,7 +89,7 @@ class BuildingClass : public TechnoClass
 		int SupportingPrisms;
 		bool HasExtraPowerBonus;
 		bool HasExtraPowerDrain;
-		DynamicVectorClass<InfantryClass *> Overpowerers;
+		DynamicVectorClass<TechnoClass *> Overpowerers;
 		DynamicVectorClass<InfantryClass *> Occupants;
 		int FiringOccupantIndex;
 		AudioController Audio7;
@@ -165,8 +165,10 @@ class BuildingClass : public TechnoClass
 		virtual ActionType What_Action(Cell const & cell, bool check_fog = false, bool disallow_force = false) const override;
 		virtual bool Can_Repair(void) const override;
 		virtual bool Can_Demolish(void) const override;
+		bool Has_Spy_Satellite() const;
 		bool Can_Upgrade(BuildingTypeClass const * upgrade, HouseClass const * upgrader) const;
-		bool Add_Upgrade(void);
+		bool Add_Upgrade(BuildingTypeClass const *upgrade);
+		BAnimType Upgrade_Animation(int slot) const;
 		bool Remove_Upgrade(void);
 		void Sell_All_Upgrades(void);
 		bool CanBeOccupiedBy(InfantryClass * infantry) const;
@@ -262,7 +264,8 @@ class BuildingClass : public TechnoClass
 		void Run_Delayed_Fire(void);
 		void Start_Delayed_Fire(int stage, CoordStruct const & coords);
 		void Update_Overpowerers(void);
-		void Eject_Occupants(bool hunt, bool force);
+		enum class GarrisonExit { Damage, Order, Force, Hunt };
+		void Eject_Occupants(GarrisonExit reason);
 		void Update_Garrison_Owner(void);
 		void Refresh_State_Animations(void);
 		void Produce_Cash(void);
@@ -276,6 +279,7 @@ class BuildingClass : public TechnoClass
 		void EmptyBunker(void);
 		TechnoTypeClass const * Get_Secret_Production(void) const;
 		bool IsAbsorbAllowed(void) const;
+		bool Can_Unload_By_Command() const;
 		bool Reserves_Base_Area(void) const;
 		bool Has_Free_Exit_Cell(void) const;
 		void Update_Radar_Spied(void);
@@ -320,7 +324,7 @@ class BuildingClass : public TechnoClass
 		void Disable_Cloak_Generator(void);
 		void Disable_Sensor_Array(void);
 		void EnableStuff(void);
-		void Rotate_Overpowerer(InfantryClass * infantry);
+		void Rotate_Overpowerer(TechnoClass * source);
 		bool Is_In_Psychic_Range(AbstractClass const * target);
 		bool Is_Cell_In_Psychic_Range(CellClass const * cell);
 		void Enable_Powered_Anims(void);

@@ -7,6 +7,7 @@
 #include "always.h"
 #include "rect.h"
 #include "smudtype.h"
+#include "msanim.h"
 #include "_map.h"
 #include "_mixfile.h"
 #include "_surface.h"
@@ -96,10 +97,6 @@ SmudgeTypeClass::SmudgeTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x006B53A0
 SmudgeTypeClass::~SmudgeTypeClass(void)
 {
-	if (ImageData != NULL) {
-		delete (void *)ImageData;
-		ImageData = NULL;
-	}
 	Detach_This_From_All(this, true);
 	SmudgeTypes.Delete(this);
 }
@@ -126,7 +123,9 @@ void SmudgeTypeClass::Init(TheaterType theater)
 		if (smudge->IsTheater) {
 			_makepath(fullname, NULL, NULL, smudge->Name(), Theaters[theater].Suffix);
 			CCFileClass file(fullname);
-			smudge->ImageData = Load_Alloc_Data(file);
+			smudge->Release_Image();
+			smudge->ImageData = SHPStruct::Load_Allocated(file);
+			smudge->ImageAllocated = smudge->ImageData != nullptr;
 		}
 	}
 }
@@ -173,6 +172,9 @@ bool SmudgeTypeClass::Read_INI(CCINIClass & ini)
 		IsScorch = ini.Get_Bool(Name(), "Burn", IsScorch);
 		Width = ini.Get_Int(Name(), "Width", Width);
 		Height = ini.Get_Int(Name(), "Height", Height);
+		if (Width < 1) Width = 1;
+		if (Height < 1) Height = 1;
+		Release_Image();
 
 		char fullname[_MAX_FNAME+_MAX_EXT];
 		if (!IsTheater) {
@@ -203,8 +205,6 @@ HRESULT STDMETHODCALLTYPE SmudgeTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) SmudgeTypeClass(NoInitClass());
-
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
 
@@ -216,11 +216,7 @@ HRESULT STDMETHODCALLTYPE SmudgeTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x006B58B0
 HRESULT STDMETHODCALLTYPE SmudgeTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x006B58D0

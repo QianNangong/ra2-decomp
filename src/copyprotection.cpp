@@ -12,6 +12,7 @@
 
 #include "dbgprint.h"
 
+#if RA2_REQUIRE_LAUNCHER
 namespace CopyProtection {
 
 static char *LauncherMessage;
@@ -135,3 +136,4 @@ bool __fastcall CheckVersion(void)
 }
 
 }
+#endif

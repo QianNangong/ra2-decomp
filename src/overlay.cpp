@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include <vector>
 #include "geometry.h"
 #include "rect.h"
 #include "overlay.h"
@@ -403,13 +404,12 @@ void OverlayClass::Read_INI(CCINIClass & ini)
 
 	if (NewINIFormat > 1) {
 
-		BSurface temp_surface(640, 400, 2);
-		temp_surface.Fill(0);
+		std::vector<unsigned char> temp_surface(512000);
 
-		int len = ini.Get_UUBlock("OverlayPack", temp_surface.Lock(), temp_surface.Get_Width() * temp_surface.Get_Height() * temp_surface.Bytes_Per_Pixel());
+		int len = ini.Get_UUBlock("OverlayPack", temp_surface.data(), static_cast<int>(temp_surface.size()));
 
 		if (len > 0) {
-			BufferStraw bpipe(temp_surface.Lock(), len);
+			BufferStraw bpipe(temp_surface.data(), len);
 			LCWStraw uncomp(LCWStraw::DECOMPRESS);
 			uncomp.Get_From(&bpipe);
 
@@ -441,14 +441,12 @@ void OverlayClass::Read_INI(CCINIClass & ini)
 					}
 				}
 			}
-			temp_surface.Unlock();
 		}
-		temp_surface.Unlock();
 
-		len = ini.Get_UUBlock("OverlayDataPack", temp_surface.Lock(), temp_surface.Get_Width() * temp_surface.Get_Height());
+		len = ini.Get_UUBlock("OverlayDataPack", temp_surface.data(), static_cast<int>(temp_surface.size()));
 
 		if (len > 0) {
-			BufferStraw databpipe(temp_surface.Lock(), len);
+			BufferStraw databpipe(temp_surface.data(), len);
 			LCWStraw datauncomp(LCWStraw::DECOMPRESS);
 			datauncomp.Get_From(&databpipe);
 
@@ -464,9 +462,7 @@ void OverlayClass::Read_INI(CCINIClass & ini)
 					}
 				}
 			}
-			temp_surface.Unlock();
 		}
-		temp_surface.Unlock();
 	}
 	Process_Deferred_Deletion();
 }
@@ -520,8 +516,6 @@ HRESULT STDMETHODCALLTYPE OverlayClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) OverlayClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 	}
 	return(result);
@@ -530,8 +524,7 @@ HRESULT STDMETHODCALLTYPE OverlayClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x005FD950
 HRESULT STDMETHODCALLTYPE OverlayClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x005FD970

@@ -40,6 +40,7 @@
 #include "sun.h"
 #include "super.h"
 #include "suprtype.h"
+#include "superlookup.h"
 #include "swizzle.h"
 #include "tactical.h"
 #include "tag.h"
@@ -598,7 +599,7 @@ bool TeamClass::Add(FootClass * obj, bool force)
 		obj->Team->Remove(obj);
 	}
 
-	if (!force) {
+	if (typeindex < Class->TaskForce->ClassCount) {
 		Quantity[typeindex]++;
 	}
 	obj->IsInitiated = (Member == NULL);
@@ -625,6 +626,8 @@ bool TeamClass::Add(FootClass * obj, bool force)
 // FUNCTION: GAMEMD 0x006EA610
 bool TeamClass::Can_Add(FootClass * obj, int & typeindex, bool force) const
 {
+	if (!Class || !Class->TaskForce || unsigned(Class->TaskForce->ClassCount) > MAX_TEAM_CLASSCOUNT) return false;
+	if (!obj || obj->IsSinking || (obj->IsRocking && !obj->IsAttackedByLocomotor)) return false;
 	if (this == obj->Team) {
 		return(false);
 	}
@@ -689,7 +692,8 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex, bool force) const
 		return(false);
 	}
 
-	if (Quantity[typeindex] >= Class->TaskForce->Members[typeindex].Quantity && !force) {
+	// A forced addition need not have a corresponding task force slot.
+	if (!force && Quantity[typeindex] >= Class->TaskForce->Members[typeindex].Quantity) {
 		return(false);
 	}
 
@@ -726,7 +730,8 @@ bool TeamClass::Remove(FootClass * obj, int typeindex, bool keep_mission)
 		}
 	}
 
-	if (Class != NULL && Class->TaskForce != NULL && (unsigned)typeindex < (unsigned)Class->TaskForce->ClassCount) {
+	if (Class && Class->TaskForce && unsigned(typeindex) < MAX_TEAM_CLASSCOUNT &&
+		typeindex < Class->TaskForce->ClassCount && Quantity[typeindex] > 0) {
 		Quantity[typeindex]--;
 	}
 
@@ -1095,6 +1100,18 @@ void TeamClass::Coordinate_Attack(void)
 	}
 
 	FootClass * leader = Fetch_A_Leader();
+	if (!leader || !Target) {
+		IsNextMission = true;
+		return;
+	}
+	auto canEnter = [&](FootClass *unit) {
+		if (unit->RTTI != RTTI_INFANTRY || Target->Fetch_RTTI() != RTTI_BUILDING) return false;
+		auto *building = static_cast<BuildingClass *>(Target);
+		if (unit->House->Is_Ally(building->House)) return false;
+		const auto *type = static_cast<InfantryClass *>(unit)->Class;
+		return (type->IsEngineer && building->Class->IsCaptureable) ||
+			(type->IsAgent && type->IsCapture && building->Class->Spyable);
+	};
 	if (Is_Target_Cell(Target) && Member != NULL && leader->RTTI != RTTI_AIRCRAFT) {
 		CellClass * cellptr = As_Cell(Target);
 		if (cellptr->Cell_Object()) {
@@ -1102,7 +1119,7 @@ void TeamClass::Coordinate_Attack(void)
 		}
 	}
 
-	if (Frame % 8 == 4) {
+	if (Frame % 8 == 4 && !canEnter(leader)) {
 		if (leader->Can_Fire(Target, leader->What_Weapon_Should_I_Use(Target), true) == FIRE_ILLEGAL) {
 			TargetNotAssigned = true;
 		}
@@ -1118,7 +1135,16 @@ void TeamClass::Coordinate_Attack(void)
 			Coordinate_Conscript(unit);
 
 			if (_Is_It_Playing(unit)) {
-				if (mission.Mission == TMISSION_SPY && unit->RTTI == RTTI_INFANTRY && ((InfantryClass *)unit)->Class->IsCapture) {
+				if (canEnter(unit)) {
+					// A capture order needs a destination as well as an attack
+					// target. Reissuing it every frame restarts the animation.
+					if (unit->TarCom != Target || unit->NavCom != Target || unit->Get_Mission() != MISSION_CAPTURE) {
+						unit->Assign_Target(Target);
+						unit->Assign_Destination(Target, true);
+						unit->QueueMission(MISSION_CAPTURE, false);
+						unit->Commence();
+					}
+				} else if (mission.Mission == TMISSION_SPY && unit->RTTI == RTTI_INFANTRY && ((InfantryClass *)unit)->Class->IsCapture) {
 					unit->QueueMission(MISSION_CAPTURE, false);
 					unit->Assign_Target(Target);
 				} else {
@@ -1220,7 +1246,10 @@ void TeamClass::Coordinate_Move(void)
 
 					found = true;
 
-					int dist = unit->Distance(Target);
+					// Jumpjets arrive horizontally above the destination. Their
+					// hover altitude must not keep the team on the same step.
+					const bool airborne = unit->In_Air() && unit->RTTI != RTTI_AIRCRAFT;
+					int dist = airborne ? 2 * unit->Planar_Distance(Target) : unit->Distance(Target);
 
 					if (dist > stray ||
 						(unit->HeightAGL < 0 && Script->Get_Next_Mission().Mission != TMISSION_MOVE) ||
@@ -1253,7 +1282,9 @@ void TeamClass::Coordinate_Move(void)
 						}
 						finished = false;
 					} else {
-						if (unit->Mission == MISSION_MOVE && (unit->NavCom == NULL || (unit->Distance(unit->NavCom) <= Rule->CloseEnoughDistance && !unit->Locomotion->Is_Moving()))) {
+						if (unit->Mission == MISSION_MOVE && (unit->NavCom == NULL ||
+							((airborne ? unit->Planar_Distance(unit->NavCom) : unit->Distance(unit->NavCom)) <= Rule->CloseEnoughDistance &&
+								!unit->Locomotion->Is_Moving()))) {
 							if (unit->TarCom == NULL) {
 								unit->Assign_Destination(NULL);
 								unit->Enter_Idle_Mode();
@@ -1422,8 +1453,6 @@ HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TeamClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&Script);
 		Swizzle_Pointer(&House);
@@ -1444,11 +1473,7 @@ HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x006EC540
 HRESULT STDMETHODCALLTYPE TeamClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x006EC560
@@ -1770,6 +1795,10 @@ void TeamClass::TMission_CHANGE_HOUSE(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006ECFB0
 void TeamClass::TMission_TEAMCHANGE(TeamMissionClass * mission, bool)
 {
+	if (unsigned(mission->Data.Value) >= unsigned(TeamTypes.Count())) {
+		IsNextMission = true;
+		return;
+	}
 	TeamClass * team = new TeamClass(TeamTypes[mission->Data.Value], House);
 
 	FootClass * unit = Member;
@@ -1784,6 +1813,10 @@ void TeamClass::TMission_TEAMCHANGE(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006ED030
 void TeamClass::TMission_SCRIPT(TeamMissionClass * mission, bool)
 {
+	if (unsigned(mission->Data.Value) >= unsigned(ScriptTypes.Count())) {
+		IsNextMission = true;
+		return;
+	}
 	if (Script != NULL) {
 		delete Script;
 	}
@@ -1879,12 +1912,9 @@ void TeamClass::TMission_DEPLOY(TeamMissionClass * mission, bool)
 				UnitClass * unit = (UnitClass *)obj;
 				finished = false;
 				if (unit->Mission != MISSION_UNLOAD) {
-					unit->Mark(MARK_UP);
-					if (!unit->Class->DeploysInto->Legal_Placement(unit->PositionCell, NULL)) {
-						unit->Class->DeploysInto->Flush_For_Placement(unit->PositionCell, unit->House);
-						unit->Mark(MARK_DOWN);
+					if (!unit->Can_Deploy_At(unit->PositionCell)) {
+						unit->Class->DeploysInto->Flush_For_Placement(unit->Deployment_Origin(unit->PositionCell), unit->House);
 					} else {
-						unit->Mark(MARK_DOWN);
 						unit->Assign_Destination(NULL, true);
 						unit->Assign_Target(NULL);
 						unit->QueueMission(MISSION_UNLOAD, false);
@@ -2076,7 +2106,7 @@ void TeamClass::TMission_IDLE_ANIM(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006EDE10
 void TeamClass::TMission_LOOP(TeamMissionClass * mission, bool)
 {
-	Script->Set_Line(mission->Data.Value-2);
+	if (mission->Data.Value > 0) Script->Set_Line(mission->Data.Value - 2);
 	IsNextMission = true;
 }
 
@@ -2698,9 +2728,11 @@ void TeamClass::TMission_TALK_BUBBLE(TeamMissionClass * mission, bool first_time
 
 
 static inline void Find_Gathering_Cell(
-	Coord const & base, DirType dir, FootClass const * leader, Cell & cell)
+	Coord const & base, DirType dir, FootClass const * leader, int adjustment, Cell & cell)
 {
-	Coord gather = Move_Coord(base, dir, Cell_To_Lepton(Rule->AISafeDistance));
+	const auto distance = static_cast<long long>(Rule->AISafeDistance) + adjustment;
+	const int cells = int(MAX(0, MIN(distance, MAP_CELL_W)));
+	Coord gather = Move_Coord(base, dir, Cell_To_Lepton(cells));
 	cell = Cell(gather.X / CELL_LEPTON_W, gather.Y / CELL_LEPTON_H);
 	cell = Map.Nearby_Location(
 		cell, leader->TClass->Speed, -1, MZONE_NORMAL, false, Point2D(3, 3));
@@ -2739,7 +2771,7 @@ void TeamClass::TMission_MOVE_TO_ENEMY_APPROACH(
 		offset.Z = center.Z - there.Z;
 		DirType dir(fastmath::atan2(-offset.Y, offset.X));
 		Cell cell;
-		Find_Gathering_Cell(there, dir, leader, cell);
+		Find_Gathering_Cell(there, dir, leader, mission->Data.Value, cell);
 		Assign_Mission_Target(&Map[cell]);
 		DebugString(
 			"A %s Team has chosen ( %d, %d) for its GatherAtEnemy cell.\n",
@@ -2754,7 +2786,11 @@ void TeamClass::TMission_MOVE_TO_BASE_FRONT(TeamMissionClass * mission, bool fir
 	if (first_time) {
 		FootClass * leader = Fetch_A_Leader();
 		HouseClass * enemy = NULL;
-		if (leader != NULL && leader->House->Enemy != HOUSE_NONE) {
+		if (!leader) {
+			IsNextMission = true;
+			return;
+		}
+		if (leader->House->Enemy != HOUSE_NONE) {
 			enemy = Houses[leader->House->Enemy];
 		}
 		Coord base = leader->House->Center_Of_Base();
@@ -2767,7 +2803,7 @@ void TeamClass::TMission_MOVE_TO_BASE_FRONT(TeamMissionClass * mission, bool fir
 			dir = DirType(fastmath::atan2((double)-target.Y, (double)target.X));
 		}
 		Cell cell;
-		Find_Gathering_Cell(base, dir, leader, cell);
+		Find_Gathering_Cell(base, dir, leader, mission->Data.Value, cell);
 		Assign_Mission_Target(&Map[cell]);
 	}
 	Coordinate_Move();
@@ -2775,7 +2811,9 @@ void TeamClass::TMission_MOVE_TO_BASE_FRONT(TeamMissionClass * mission, bool fir
 
 static inline void _Fire_Super(HouseClass * house, SuperClass * super, Cell const & cell)
 {
-	house->Place_Special_Blast(super->Class->Type, cell);
+	// Type identifies the effect. Place_Special_Blast takes a house slot.
+	const int slot = house->SuperWeapon.ID(super);
+	if (slot >= 0) house->Place_Special_Blast(static_cast<SuperWeaponType>(slot), cell);
 }
 
 // FUNCTION: GAMEMD 0x006EFC70
@@ -2786,34 +2824,21 @@ void TeamClass::TMission_IRON_CURTAIN(TeamMissionClass * mission, bool)
 		IsNextMission = true;
 		return;
 	}
-	SuperClass * super = NULL;
 	HouseClass * house = leader->House;
-	for (int index = 0; index < house->SuperWeapon.Count(); index++) {
-		if (house->SuperWeapon[index]->Class->Type == SUPER_IRON_CURTAIN) {
-			super = house->SuperWeapon[index];
-			break;
-		}
-	}
-	if (super == NULL) {
+	SuperClass *super = Find_House_Super(house, SUPER_IRON_CURTAIN);
+	if (!super || !super->Is_Present()) {
 		IsNextMission = true;
 		return;
 	}
 
 	if (super->Is_Ready() && house->Power_Fraction() >= 1.0) {
-		Cell cell = Zone->Center_Coord().As_Cell();
-		house->Place_Special_Blast(super->Class->Type, cell);
+		Cell cell = (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell();
+		_Fire_Super(house, super, cell);
 		IsNextMission = true;
 		return;
 	}
 
-	int left = super->Control;
-	double recharge = super->GetRechargeTime();
-	if (super->Is_Present()) {
-		if ((double)left / recharge <= 1.0f - Rule->AIMinorSuperReadyPercent) {
-			return;
-		}
-	}
-	IsNextMission = true;
+	IsNextMission = !Super_Nearly_Ready(super, Rule->AIMinorSuperReadyPercent);
 }
 
 // FUNCTION: GAMEMD 0x006EFE60
@@ -2826,40 +2851,28 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 	}
 	{
 		HouseClass * house = leader->House;
-		SuperClass * sphere = NULL;
-		SuperClass * warp = NULL;
-		for (int index = 0; index < house->SuperWeapon.Count(); index++) {
-			SuperClass * super = house->SuperWeapon[index];
-			if (super->Class->Type == SUPER_CHRONO_SPHERE) {
-				sphere = super;
-			}
-			if (super->Class->Type == SUPER_CHRONO_WARP) {
-				warp = super;
-			}
-		}
-		if (sphere != NULL && warp != NULL) {
+		SuperClass *sphere = Find_House_Super(house, SUPER_CHRONO_SPHERE);
+		SuperClass *warp = Find_House_Super(house, SUPER_CHRONO_WARP);
+		if (sphere && sphere->Is_Present() && warp) {
 			if (sphere->IsReady && house->Power_Fraction() >= 1.0) {
 				TargetPropertyType prop = TargetPropertyType((unsigned short)mission->Data.Prop);
 				int type = mission->Data.Type;
+				if (unsigned(type) >= unsigned(BuildingTypes.Count())) {
+					IsNextMission = true;
+					return;
+				}
 				BuildingTypeClass * btype = BuildingTypes[type];
 				HouseClass * enemy = NULL;
-				if (leader->House->Enemy != HOUSE_NONE) enemy = Houses[leader->House->Enemy];
+				if (unsigned(house->Enemy) < unsigned(Houses.Count())) enemy = Houses[house->Enemy];
 				BuildingClass * target = Pick_Building_With_Property(btype, enemy, leader, prop, Class->OnlyTargetHouseEnemy);
 				if (target != NULL) {
-					_Fire_Super(house, sphere, Zone->Center_Coord().As_Cell());
+					_Fire_Super(house, sphere, (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell());
 					_Fire_Super(house, warp, target->Center_Coord().As_Cell());
 					Assign_Mission_Target(target);
 				}
 				IsNextMission = true;
 			} else {
-				int left = sphere->Control;
-				double recharge = sphere->GetRechargeTime();
-				if (sphere->IsPresent) {
-					if ((double)left / recharge <= 1.0f - Rule->AIMinorSuperReadyPercent) {
-						return;
-					}
-				}
-				IsNextMission = true;
+				IsNextMission = !Super_Nearly_Ready(sphere, Rule->AIMinorSuperReadyPercent);
 			}
 		} else {
 			IsNextMission = true;
@@ -2873,36 +2886,20 @@ void TeamClass::TMission_CHRONO_ATTACK(TeamMissionClass * mission, bool)
 	FootClass * leader = Fetch_A_Leader();
 	if (leader != NULL) {
 		HouseClass * house = leader->House;
-		SuperClass * sphere = NULL;
-		SuperClass * warp = NULL;
-		for (int index = 0; index < house->SuperWeapon.Count(); index++) {
-			SuperClass * super = house->SuperWeapon[index];
-			if (super->Class->Type == SUPER_CHRONO_SPHERE) {
-				sphere = super;
-			}
-			if (super->Class->Type == SUPER_CHRONO_WARP) {
-				warp = super;
-			}
-		}
-		if (sphere != NULL && warp != NULL) {
+		SuperClass *sphere = Find_House_Super(house, SUPER_CHRONO_SPHERE);
+		SuperClass *warp = Find_House_Super(house, SUPER_CHRONO_WARP);
+		if (sphere && sphere->Is_Present() && warp) {
 			if (sphere->IsReady && house->Power_Fraction() >= 1.0) {
 				ThreatType threat = Quarry_To_Threat(mission->Data.Quarry);
 				AbstractClass * target = leader->Greatest_Threat(threat, leader->PositionCoord, Class->OnlyTargetHouseEnemy);
 				if (target != NULL) {
-					_Fire_Super(house, sphere, Zone->Center_Coord().As_Cell());
+					_Fire_Super(house, sphere, (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell());
 					_Fire_Super(house, warp, target->Center_Coord().As_Cell());
 					Assign_Mission_Target(target);
 				}
 				IsNextMission = true;
 			} else {
-				int left = sphere->Control;
-				double recharge = sphere->GetRechargeTime();
-				if (sphere->IsPresent) {
-					if ((double)left / recharge <= 1.0f - Rule->AIMinorSuperReadyPercent) {
-						return;
-					}
-				}
-				IsNextMission = true;
+				IsNextMission = !Super_Nearly_Ready(sphere, Rule->AIMinorSuperReadyPercent);
 			}
 		} else {
 			IsNextMission = true;

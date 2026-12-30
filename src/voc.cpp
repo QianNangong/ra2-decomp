@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "audlist.h"
 #include "audmem.h"
 #include "rect.h"
@@ -674,7 +675,7 @@ char const * VocClass::Name(void)
 HRESULT __fastcall Voc_Static_Save(IStream * stream)
 {
 	int count = ListCountItems(&Audio_Static_Sound_List);
-	HRESULT result = stream->Write(&count, sizeof(count), NULL);
+	HRESULT result = save::WriteCount(stream, count);
 	if (SUCCEEDED(result)) {
 		SoundNode * node = (SoundNode *)ListFirstItem(&Audio_Static_Sound_List);
 		while (node) {
@@ -692,7 +693,8 @@ HRESULT __fastcall Voc_Static_Save(IStream * stream)
 			entry.Position.X = node->Position.X;
 			entry.Position.Y = node->Position.Y;
 			entry.Position.Z = node->Position.Z;
-			result = stream->Write(&entry, sizeof(entry), NULL);
+			result = save::Write(stream, entry.Index);
+			if (SUCCEEDED(result)) result = save::Write(stream, entry.Position);
 			if (FAILED(result)) return result;
 			node = (SoundNode *)ListNextItem(node);
 		}
@@ -706,14 +708,15 @@ HRESULT __fastcall Static_Sounds_Load(IStream * stream)
 	Sound_Clear_Static();
 	Audio_Stop_Events();
 	int count;
-	HRESULT result = stream->Read(&count, sizeof(count), NULL);
+	HRESULT result = save::ReadCount(stream, count);
 	if (SUCCEEDED(result)) {
 		for (int i = 0; i < count; i++) {
 			struct VocStaticRecord {
 				int Index;
 				CoordStruct Position;
 			} entry;
-			result = stream->Read(&entry, sizeof(entry), NULL);
+			result = save::Read(stream, entry.Index);
+			if (SUCCEEDED(result)) result = save::Read(stream, entry.Position);
 			if (FAILED(result)) break;
 			if (entry.Index != VOC_NONE && entry.Index < VocArray.Count() && entry.Index >= 0) {
 				VocClass * restored = VocArray[entry.Index];

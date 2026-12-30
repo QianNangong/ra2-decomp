@@ -40,7 +40,7 @@ int NullModemConnClass::Send (char *buf, int buflen, void *, int, bool, unsigned
 	SerialHeaderType *header;
 	unsigned int sendlen;
 
-	if ( PortHandle == INVALID_HANDLE_VALUE ) return(false);
+	if (PortHandle == INVALID_HANDLE_VALUE || !buf || buflen < sizeof(CommHeaderType) || buflen > MaxPacketLen) return false;
 
 	header = (SerialHeaderType *) SendBuf;
 	header->MagicNumber	= PACKET_SERIAL_START;

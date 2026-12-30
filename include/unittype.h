@@ -34,6 +34,7 @@ class UnitTypeClass : public TechnoTypeClass
 		bool IsLockTurret;
 		bool DeployToFire;
 		bool IsSimpleDeployer;
+		bool DeployFireWeaponConfigured;
 		bool IsTilter;
 		bool UseTurretShadow;
 		bool TooBigToFitUnderBridge;

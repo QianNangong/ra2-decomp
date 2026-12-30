@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "saverefs.h"
 #include "capmgr.h"
 #include "geometry.h"
 #include "_rules.h"
@@ -117,6 +118,7 @@ CaptureManagerClass::CaptureManagerClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x004719A0
 CaptureManagerClass::~CaptureManagerClass(void)
 {
+	for (int i = 0; i < ControlNodes.Count(); ++i) delete ControlNodes[i];
 	CaptureManagerArray.Delete(this);
 }
 
@@ -163,9 +165,7 @@ void CaptureManagerClass::HandleOverload(void)
 // FUNCTION: GAMEMD 0x00471C90
 bool CaptureManagerClass::CanCapture(TechnoClass * techno)
 {
-	if (techno == NULL) {
-		return false;
-	}
+	if (!Owner || !techno || !techno->IsActive || techno->Strength <= 0 || techno->IsSinking) return false;
 	if (techno->Owner_HouseClass() == Owner->Owner_HouseClass()) {
 		return false;
 	}
@@ -204,7 +204,7 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 		return false;
 	}
 
-	if (MaxControlNodes == 1) {
+	if (CanControlOnlyOne()) {
 		FreeAll();
 	}
 
@@ -227,24 +227,72 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 
 	DecideUnitFate(techno);
 
-	BuildingClass * building;
-	Coord ring;
-	if (target->RTTI == RTTI_BUILDING) {
-		building = (BuildingClass *)target;
-		ring = techno->Center_Coord() + Coord(0, 0, building->Class->ZHeight * LEVEL_LEPTON_H);
-	} else {
-		building = NULL;
-		ring = techno->Center_Coord() + Coord(0, 0, techno->Techno_Type_Class()->MindControlRingOffset);
-	}
-	AnimClass * anim = new AnimClass(Rule->ControlledAnimationType, ring, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
-	techno->MindControlRingAnim = anim;
-	if (anim != NULL) {
-		anim->Attach_To(techno);
-		if (building != NULL) {
-			techno->MindControlRingAnim->ZAdjust = -1024;
+	Attach_Ring(techno);
+	return true;
+}
+
+void CaptureManagerClass::Attach_Ring(TechnoClass *target)
+{
+	if (!target || target->IsInLimbo || !target->IsMindControlled() ||
+		target->MindControlRingAnim || !Rule->ControlledAnimationType) return;
+	auto building = target->Fetch_RTTI() == RTTI_BUILDING ? static_cast<BuildingClass *>(target) : nullptr;
+	const int z = building ? building->Class->ZHeight * LEVEL_LEPTON_H :
+		target->Techno_Type_Class()->MindControlRingOffset;
+	auto anim = new AnimClass(Rule->ControlledAnimationType, target->Center_Coord() + Coord(0, 0, z),
+		0, 1, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER), 0, false);
+	target->MindControlRingAnim = anim;
+	anim->Attach_To(target);
+	if (building) anim->ZAdjust = -1024;
+}
+
+// Both deployment paths construct the replacement for the current owner.
+// Redirect the original node before Limbo invalidates the old object. Keeping
+// the node preserves its pre-capture owner and consumes no extra control slot.
+void CaptureManagerClass::Transfer_Control(TechnoClass *from, TechnoClass *to)
+{
+	if (!from || !to || from == to) return;
+	if (from->MindControlledBy && from->MindControlledBy->CaptureManager) {
+		auto &nodes = from->MindControlledBy->CaptureManager->ControlNodes;
+		for (int i = 0; i < nodes.Count(); ++i) {
+			if (nodes[i]->Unit == from) {
+				nodes[i]->Unit = to;
+				to->MindControlledBy = from->MindControlledBy;
+				break;
+			}
 		}
 	}
-	return true;
+	to->MindControlledByAUnit = from->MindControlledByAUnit;
+	to->MindControlledByHouse = from->MindControlledByHouse;
+	to->OriginallyOwnedByHouse = from->OriginallyOwnedByHouse;
+	from->MindControlledBy = nullptr;
+	from->MindControlledByAUnit = false;
+	from->MindControlledByHouse = nullptr;
+	from->OriginallyOwnedByHouse = nullptr;
+	if (from->MindControlRingAnim) {
+		auto ring = from->MindControlRingAnim;
+		from->MindControlRingAnim = nullptr;
+		ring->Delete_Me();
+	}
+	Attach_Ring(to);
+}
+
+// An engineer is changing ownership outright. Discard the controller's slot
+// without crediting an extra capture to the owner before mind control.
+void CaptureManagerClass::End_Control(TechnoClass *target)
+{
+	if (!target) return;
+	if (target->MindControlledBy && target->MindControlledBy->CaptureManager) {
+		target->MindControlledBy->CaptureManager->Detach_Target(target);
+	}
+	target->MindControlledBy = nullptr;
+	target->MindControlledByAUnit = false;
+	target->MindControlledByHouse = nullptr;
+	target->OriginallyOwnedByHouse = nullptr;
+	if (target->MindControlRingAnim) {
+		auto ring = target->MindControlRingAnim;
+		target->MindControlRingAnim = nullptr;
+		ring->Delete_Me();
+	}
 }
 
 // FUNCTION: GAMEMD 0x00471F90
@@ -279,11 +327,13 @@ bool CaptureManagerClass::FreeUnit(TechnoClass * techno)
 			} else if (Rule->MindClearedSound != VOC_NONE) {
 				VocClass::PlayAt(Rule->MindClearedSound, techno->PositionCoord);
 			}
-			techno->Captured(node->OriginalOwner, true);
-			DecideUnitFate(techno);
-			techno->MindControlledBy = NULL;
-			delete ControlNodes[index];
+			auto original = node->OriginalOwner;
+			techno->MindControlledBy = nullptr;
 			ControlNodes.Delete_Index(index);
+			delete node;
+			if (original) techno->Captured(original, true);
+			if (techno->IsActive && techno->House && Owner) DecideUnitFate(techno);
+			return true;
 		}
 	}
 	return true;
@@ -300,13 +350,12 @@ void CaptureManagerClass::FreeAll(void)
 // FUNCTION: GAMEMD 0x00472160
 void CaptureManagerClass::DrawLinks(void) const
 {
-	bool ownerSelected = false;
-	if (Owner->IsSelected) {
-		ownerSelected = true;
-	}
+	if (!Owner || !Owner->House || Owner->IsInLimbo) return;
+	const bool ownerSelected = Owner->IsSelected;
 	for (int index = ControlNodes.Count() - 1; index >= 0; index--) {
 		ControlNode * node = ControlNodes[index];
 		TechnoClass * unit = node->Unit;
+		if (!unit || unit->IsInLimbo || !unit->IsActive) continue;
 		bool draw = false;
 		if (node->LinkDrawTimer.Value() > 0) {
 			draw = true;
@@ -349,7 +398,7 @@ int CaptureManagerClass::GetControlledCount(void) const
 // FUNCTION: GAMEMD 0x004722E0
 bool CaptureManagerClass::CanControlOnlyOne(void) const
 {
-	return MaxControlNodes == 1;
+	return !InfiniteMindControl && MaxControlNodes == 1;
 }
 
 // FUNCTION: GAMEMD 0x004722F0
@@ -423,7 +472,10 @@ void CaptureManagerClass::DecideUnitFate(TechnoClass * techno)
 	if (techno->House != Owner->House) {
 		changed = true;
 	}
-	if (techno->House->IsHuman) {
+	if (techno->House->IsHuman) return;
+	if (techno->Fetch_RTTI() == RTTI_BUILDING) {
+		if (techno->CurrentMission != MISSION_CONSTRUCTION && techno->CurrentMission != MISSION_DECONSTRUCTION)
+			techno->QueueMission(MISSION_GUARD, false);
 		return;
 	}
 	int decision = CAPTURE_DONT_CARE;
@@ -529,40 +581,8 @@ void CaptureManagerClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x00472720
 HRESULT STDMETHODCALLTYPE CaptureManagerClass::Load(IStream * stream)
 {
-	int count;
 	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) CaptureManagerClass(NoInitClass());
-		Swizzle_Pointer(&Owner);
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return result;
-		}
-		int index;
-		for (index = 0; index < count; index++) {
-			ControlNode * node = new ControlNode;
-			HouseClass * original = NULL;
-			TechnoClass * unit = NULL;
-			HRESULT hr = stream->Read(&original, sizeof(original), NULL);
-			if (FAILED(hr)) {
-				return hr;
-			}
-			result = stream->Read(&unit, sizeof(unit), NULL);
-			if (FAILED(result)) {
-				return result;
-			}
-			node->OriginalOwner = original;
-			node->Unit = unit;
-			node->LinkDrawTimer = CDTimerClass<FrameTimerClass>(0);
-			ControlNodes.Add(node);
-		}
-		for (index = 0; index < count; index++) {
-			Swizzle_Pointer(&ControlNodes[index]->OriginalOwner);
-			Swizzle_Pointer(&ControlNodes[index]->Unit);
-		}
-	}
-	return result;
+	return FAILED(result) ? result : save::ReadRecords(stream, ControlNodes);
 }
 
 // FUNCTION: GAMEMD 0x004728E0
@@ -571,14 +591,14 @@ HRESULT STDMETHODCALLTYPE CaptureManagerClass::Save(IStream * stream, BOOL clear
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int count = ControlNodes.Count();
-		HRESULT written = stream->Write(&count, sizeof(count), NULL);
+		HRESULT written = save::WriteCount(stream, count);
 		if (FAILED(written)) {
 			return written;
 		}
 		for (int index = 0; index < count; index++) {
 			ControlNode * node = ControlNodes[index];
-			stream->Write(&node->OriginalOwner, sizeof(node->OriginalOwner), NULL);
-			written = stream->Write(&node->Unit, sizeof(node->Unit), NULL);
+			if (!node) return save::Error(stream, E_POINTER);
+			written = save::Write(stream, *node);
 			if (FAILED(written)) {
 				return written;
 			}

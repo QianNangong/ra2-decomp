@@ -50,8 +50,8 @@ void PKey::Decode_Exponent(void * buffer)
 void PKey::Generate(Straw & random, int bits, PKey & fastkey, PKey & slowkey)
 {
 	for (;;) {
-		BigInt p = Generate_Prime(random, bits, &p);
-		BigInt q = Generate_Prime(random, bits, &q);
+		BigInt p = Generate_Prime<BigInt>(random, bits, &p);
+		BigInt q = Generate_Prime<BigInt>(random, bits, &q);
 
 		BigInt e = Fast_Exponent();
 		BigInt n = p * q;

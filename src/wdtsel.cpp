@@ -153,7 +153,7 @@ Selection::~Selection(void)
 	delete ThrobbingTarget;
 	delete Font;
 
-	BitFont::Instance->SetColor((unsigned short)TextColor);
+	BitFont::Instance->SetColor(TextColor);
 }
 
 

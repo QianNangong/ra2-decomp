@@ -223,17 +223,17 @@ inline VocType CCINIClass::Get_VocType(char const * section, char const * key, V
 
 inline TypeList<int> CCINIClass::Get_VocType_List(CCINIClass const & ini, const char * section, const char * entry, TypeList<int> defvalue)
 {
-	char buffer[128];
+	IniText::Tokens tokens(ini.Get_Value(section, entry));
 
-	if (ini.Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		TypeList<int> list;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 			VocClass * voc = VocClass_From_Name(token);
 			if (voc != NULL) {
 				list.Add(Voc_Index_Of(voc));
 			}
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(list);
 	}

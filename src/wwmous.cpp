@@ -13,6 +13,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "dsurface.h"
+#include "d2d_display.h"
 #include "_rect.h"
 #include "surface.h"
 #include "win.h"
@@ -37,7 +38,7 @@ struct MouseThreadInfo {
 		Stop = 0;
 		Done = 0;
 		Running = 0;
-		Delay = 0x10;
+		Delay = 1; // A moving software cursor should keep up with render rates above 60 Hz.
 		Count = 0;
 	}
 };
@@ -82,9 +83,10 @@ void __cdecl Start_Mouse_Thread(void)
 		MouseThread.ThreadHandle = CreateThread(NULL, 0x1000, Mouse_Thread, &MouseThread, 0, &MouseThread.ThreadID);
 		if (MouseThread.ThreadHandle != NULL) {
 			MouseThreadActive = 1;
-			if (SetThreadPriority(MouseThread.ThreadHandle, THREAD_PRIORITY_TIME_CRITICAL) == 0) {
+			if (SetThreadPriority(MouseThread.ThreadHandle, THREAD_PRIORITY_ABOVE_NORMAL) == 0) {
 				FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM, NULL, GetLastError(), 0, message, ARRAY_SIZE(message), NULL);
 				DebugString("Unable to change the priority of the mouse thread - %s\n", message);
+				MouseThread.Stop = 1;
 				while (MouseThread.Done == 0) {
 					Sleep(0);
 				}
@@ -194,19 +196,17 @@ WWMouseClass::~WWMouseClass(void)
 // FUNCTION: GAMEMD 0x007B8960
 void WWMouseClass::Calc_Confining_Rect(void)
 {
-	RECT client;
-	GetClientRect(hWnd, &client);
-	POINT topleft;
-	topleft.x = client.left;
-	topleft.y = client.top;
-	ClientToScreen(hWnd, &topleft);
-	POINT bottomright;
-	bottomright.x = client.right;
-	bottomright.y = client.bottom;
-	ClientToScreen(hWnd, &bottomright);
-	Rect rect(topleft.x, topleft.y, bottomright.x - topleft.x, bottomright.y - topleft.y);
-	ConfiningRect = rect;
-	DebugString("Calc_Confining_Rect(%d,%d,%d,%d)\n", topleft.x, topleft.y, bottomright.x - topleft.x, bottomright.y - topleft.y);
+	ConfiningRect = Surface ? Surface->Get_Rect() : RECT_NONE;
+}
+
+void WWMouseClass::Set_Surface(DSurface *surface)
+{
+	Block_Mouse();
+	Surface = surface;
+	Calc_Confining_Rect();
+	SavedRegion = AltRegion = SidebarAltRegion = RECT_NONE;
+	ForceMouseUpdate = true;
+	Unblock_Mouse();
 }
 
 // FUNCTION: GAMEMD 0x007B89F0
@@ -301,8 +301,6 @@ void WWMouseClass::Save_Background(void)
 	if (Validate_Copy_Buffer() && Surface != NULL) {
 		SavedRegion = Matching_Rect();
 		Rect rect = SavedRegion;
-		rect.X += ConfiningRect.X;
-		rect.Y += ConfiningRect.Y;
 		Background->Blit_From(Rect(0, 0, rect.Width, rect.Height), *Surface, rect, false, true);
 	}
 }
@@ -312,8 +310,6 @@ void WWMouseClass::Restore_Background(void)
 {
 	if (SavedRegion.Is_Valid() && Surface != NULL && Background != NULL) {
 		Rect rect = SavedRegion;
-		rect.X += ConfiningRect.X;
-		rect.Y += ConfiningRect.Y;
 		Surface->Blit_From(rect, *Background, Rect(0, 0, rect.Width, rect.Height), false, true);
 	}
 }
@@ -505,19 +501,20 @@ void WWMouseClass::Conditional_Show_Mouse(void)
 // FUNCTION: GAMEMD 0x007B9D90
 void WWMouseClass::Convert_Coordinate(int & x, int & y) const
 {
-	x -= ConfiningRect.X;
-	y -= ConfiningRect.Y;
-	if (x < 0) x = 0;
-	if (y < 0 && !AllowNegativeY) y = 0;
-	if (x >= ConfiningRect.Width) x = ConfiningRect.Width - 1;
-	if (y >= ConfiningRect.Height) y = ConfiningRect.Height - 1;
+	Display::FromScreen(hWnd, x, y);
 }
 
 // FUNCTION: GAMEMD 0x007B9DF0
 void WWMouseClass::Get_Bounded_Position(int & x, int & y) const
 {
 	POINT pt;
-	GetCursorPos(&pt);
+	// The input desktop can change while the game is minimized or inactive.
+	// Keep the previous logical point if Windows cannot supply a screen point.
+	if (!GameInFocus || IsIconic(hWnd) || !GetCursorPos(&pt)) {
+		x = CursorX;
+		y = CursorY;
+		return;
+	}
 	x = pt.x;
 	y = pt.y;
 	Convert_Coordinate(x, y);
@@ -555,14 +552,8 @@ void WWMouseClass::Process_Mouse(void)
 			CursorX = x;
 			CursorY = y;
 		}
-		if (!Surface->entry_64() && !ForceMouseUpdate) {
-			MouseX = x;
-			MouseY = y;
-			ForceMouseUpdate = true;
-		} else {
-			Update_Mouse_Position(x, y, ForceMouseUpdate);
-			ForceMouseUpdate = false;
-		}
+		Update_Mouse_Position(x, y, ForceMouseUpdate);
+		ForceMouseUpdate = false;
 		Unblock_Mouse();
 	}
 }

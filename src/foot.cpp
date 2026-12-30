@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "movement.h"
+#include "saverefs.h"
 #include "geometry.h"
 #include "_astar.h"
 #include "_bench.h"
@@ -143,6 +145,7 @@ FootClass::FootClass(HouseClass * house) :
 	LastPathingCell(0,0),
 	LastAdjacencyCell(0,0),
 	LastFlightMapCoords(0,0),
+	LastSensorsCell(0,0),
 	CurrentJumpjetMapCoords(0,0),
 	LastTubeCoord(0,0,0),
 	Speed(0),
@@ -432,7 +435,9 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 // FUNCTION: GAMEMD 0x004D4200
 int FootClass::Do_MISSION_MOVE(void)
 {
-	if (NavCom == NULL && !Locomotion->Is_Moving() && MissionQueue == MISSION_NONE) {
+	// Hovering jumpjets keep their destination and report Is_Moving even at rest.
+	const bool arrived = !NavCom || (Is_Using_Jumpjet() && Planar_Distance(NavCom) <= CELL_LEPTON);
+	if (arrived && !Locomotion->Is_Moving_Now() && MissionQueue == MISSION_NONE) {
 		Enter_Idle_Mode();
 		return(1);
 	}
@@ -817,7 +822,7 @@ static inline int Point_Distance(Point2D const & a, Point2D const & b)
 // FUNCTION: GAMEMD 0x004D5690
 AbstractClass * FootClass::Approach_Target(bool force)
 {
-	if (LocomotorTarget != NULL && LocomotorTarget == TarCom) {
+	if (InOpenToppedTransport || ShouldLoseTargetNow || (LocomotorTarget != NULL && LocomotorTarget == TarCom)) {
 		return(NULL);
 	}
 
@@ -844,9 +849,6 @@ AbstractClass * FootClass::Approach_Target(bool force)
 			if (BunkerLinkedItem != NULL) {
 				approach = false;
 			}
-			if (InOpenToppedTransport) {
-				approach = false;
-			}
 
 			if (!inrange && !approach) {
 				bool chase = false;
@@ -871,7 +873,7 @@ AbstractClass * FootClass::Approach_Target(bool force)
 
 		bool checkbuild = false;
 		if (RTTI == RTTI_UNIT && ((UnitClass *)this)->Class->DeployToFire) {
-			if (!Map[(Coord const &)PositionCoord].Can_Build_Here()) {
+				if (!static_cast<UnitClass *>(this)->Can_Deploy_At(Get_Cell())) {
 				checkbuild = true;
 				int dist = Distance(TarCom) + 2 * CELL_LEPTON;
 				if (maxrange >= dist) {
@@ -880,14 +882,7 @@ AbstractClass * FootClass::Approach_Target(bool force)
 			}
 		}
 
-		bool flyer = (RTTI == RTTI_AIRCRAFT);
-
-		CLSID clsid;
-		IPersistPtr persist(Locomotion);
-		persist->GetClassID(&clsid);
-		if (clsid == CLSID_JumpjetLocomotion) {
-			flyer = true;
-		}
+		bool flyer = RTTI == RTTI_AIRCRAFT || Is_Using_Jumpjet();
 
 		if (NavCom != NULL) {
 			if (TarCom != NULL && Techno_Type_Class()->CanRecalcApproachTarget && !inrange) {
@@ -1021,7 +1016,7 @@ AbstractClass * FootClass::Approach_Target(bool force)
 						trycoord = Coord(trycoord.As_Cell());
 					}
 
-					if (checkbuild && !Map[trycoord].Can_Build_Here()) continue;
+					if (checkbuild && !static_cast<UnitClass *>(this)->Can_Deploy_At(trycoord.As_Cell())) continue;
 
 					trycoord.Z = Map.Get_Height_GL(trycoord);
 					if (Map[trycoord].IsUnderBridge) {
@@ -1032,6 +1027,10 @@ AbstractClass * FootClass::Approach_Target(bool force)
 					if (In_Weapon_Range(trycoord, TarCom, Get_Class_Weapon_Data(primary)->Weapon) || (Techno_Type_Class()->CloseRange && (double)maxrange < 307.2)) {
 						trycell = trycoord.As_Cell();
 						if (Map.In_Local_Radar(trycell)) {
+							if (TClass->BalloonHover && In_Air()) {
+								found = true;
+								break;
+							}
 							bool clear;
 							if (Techno_Type_Class()->CloseRange) {
 								Mark(MARK_UP);
@@ -1048,7 +1047,9 @@ AbstractClass * FootClass::Approach_Target(bool force)
 								Cell savecell = trycell;
 								bool found_cell = false;
 								for (FacingType face = FACING_N; face < FACING_COUNT; face++) {
-									trycell = ::Adjacent_Cell(trycell, face);
+									trycell = ::Adjacent_Cell(savecell, face);
+									if (!Map.In_Local_Radar(trycell)) continue;
+									if (checkbuild && !static_cast<UnitClass *>(this)->Can_Deploy_At(trycell)) continue;
 									trycoord = Coord(trycell);
 
 									maxrange = Point_Distance((Point2D)trycoord, (Point2D)TarCom->Center_Coord());
@@ -1247,7 +1248,7 @@ bool FootClass::Unlimbo(Coord const & coord, Dir256 dir)
 
 		Locomotion->Unlimbo();
 
-		bool off = false;
+		bool off = Deactivated || IsUnderEMP();
 		if (House->IonSensitivesShouldBeOffline()) {
 			if (Locomotion->Is_Ion_Sensitive()) {
 				off = true;
@@ -1291,20 +1292,25 @@ bool FootClass::Unlimbo(Coord const & coord, Dir256 dir)
 // FUNCTION: GAMEMD 0x004D7330
 ResultType FootClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew, HouseClass * house)
 {
-	if (warhead != NULL && warhead->Sonic && ParasiteEatingMe != NULL) {
+	// Sinking ships retain a point of health until they leave the map.
+	// A magnetic lift also sets IsRocking, but its victim can still be hit.
+	if (!IsActive || Strength <= 0 || IsSinking || (IsRocking && !IsAttackedByLocomotor)) {
+		return RESULT_ALREADY_DESTROYED;
+	}
+	if (warhead && warhead->Sonic && ParasiteEatingMe && ParasiteEatingMe->ParasiteImUsing) {
 		ParasiteEatingMe->ParasiteImUsing->ExitUnit();
 		if (source != NULL) {
 			source->Assign_Target(NULL);
 		}
 	}
 
-	if (ParasiteEatingMe != NULL && source != ParasiteEatingMe) {
+	if (ParasiteEatingMe && ParasiteEatingMe->ParasiteImUsing && source != ParasiteEatingMe) {
 		if (damage > ParasiteEatingMe->Techno_Type_Class()->SuppressionThreshold) {
 			ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = damage * 2 - ParasiteEatingMe->Techno_Type_Class()->SuppressionThreshold;
 		}
 	}
 
-	if (ParasiteEatingMe != NULL && damage < 0) {
+	if (ParasiteEatingMe && ParasiteEatingMe->ParasiteImUsing && damage < 0) {
 		ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = 50;
 		ParasiteEatingMe->ParasiteImUsing->ExitUnit();
 	}
@@ -1675,7 +1681,6 @@ void FootClass::Per_Cell_Process(PCPType why)
 		IsUnloading = false;
 
 		if (Techno_Type_Class()->SensorsSight != 0) {
-			RemoveSensorsAt(LastAdjacencyCell);
 			AddSensorsAt(CELL_NONE);
 		}
 
@@ -1737,9 +1742,8 @@ void FootClass::Per_Cell_Process(PCPType why)
 		if (((!cellptr->IsUnderBridge && !cellptr->WasUnderBridge) || IsOnBridge) && tag != NULL) {
 			tag->Spring(TEVENT_PLAYER_ENTERED, this, Get_Cell());
 			tag->Spring(TEVENT_ENTERED_OR_OVERFLOWN, this, Get_Cell());
-			if (RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsAgent) {
-				tag->Spring(TEVENT_SPY_AS_HOUSE, this, Get_Cell());
-				tag->Spring(TEVENT_SPY_AS_INFANTRY, this, Get_Cell());
+			if (cellptr->Tag && RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsAgent) {
+				cellptr->Tag->Spring(TEVENT_SPY_AS_HOUSE, this, Get_Cell());
 			}
 		}
 
@@ -1929,10 +1933,12 @@ int FootClass::Do_MISSION_ENTER(void)
 	}
 
 	if (contact != NULL) {
-		if (Transmit_Message(RADIO_DOCKING, contact) != RADIO_ROGER && !IsTethered) {
+		const auto reply = Transmit_Message(RADIO_DOCKING, contact);
+		const auto action = Movement::Docking_Reply(reply, IsTethered);
+		if (action == Movement::Boarding::Refuse) {
 			Transmit_Message(RADIO_OVER_OUT);
 			Enter_Idle_Mode();
-		} else {
+		} else if (action == Movement::Boarding::Proceed) {
 			if (NavCom == NULL && RouteQueue.Count() > 0) {
 				IPiggybackPtr piggy(Locomotion);
 				if (piggy != NULL && piggy->Is_Ok_To_End()) {
@@ -2010,6 +2016,12 @@ void FootClass::Assign_Destination(AbstractClass * target, bool)
 
 		if (IsMoveToSkipped) {
 			IsMoveToSkipped = false;
+		} else if (NavCom == SpawnOwner) {
+			// Return to the carrier's current deck, not the cell it will
+			// drive to next or an unrelated service bay on the building.
+			Coord deck = SpawnOwner->Center_Coord();
+			deck.Z = SpawnOwner->PositionCoord.Z;
+			Locomotion->Move_To(deck);
 		} else {
 			Locomotion->Move_To(NavCom->Destination_Coord(this));
 		}
@@ -2115,13 +2127,13 @@ void FootClass::Detach(AbstractClass const * target, bool all)
 		Team = NULL;
 	}
 
-	if (ParasiteEatingMe == target) {
+	if (ParasiteEatingMe && ParasiteEatingMe == target) {
 		if (ParasiteEatingMe->Strength == 0 || !ScenarioActive) {
 			ParasiteEatingMe = NULL;
 		}
 	}
 
-	if (ParasiteEatingMe != NULL && ParasiteEatingMe->Strength > 0) {
+	if (ParasiteEatingMe && ParasiteEatingMe->ParasiteImUsing && ParasiteEatingMe->Strength > 0) {
 		ParasiteEatingMe->ParasiteImUsing->Detach(target, true);
 	}
 
@@ -2143,14 +2155,16 @@ void FootClass::Detach(AbstractClass const * target, bool all)
 		SuspendedNavCom = NULL;
 	}
 
-	if (NavCom == target) {
-		bool clear = true;
-		CellClass * cptr;
-		if (!all && target != NULL && target->Is_Techno() && (cptr = &Map[target->Center_Coord()], cptr->Is_Sensed(House->HeapID))) {
-			clear = false;
-		}
-		if (Get_Mission() == MISSION_CAPTURE && RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->Occupier && NavCom != NULL && (NavCom->AbstractFlags & ABSTRACT_OBJECT) && ((ObjectClass *)NavCom)->IsActive && ((ObjectClass *)NavCom)->Strength > 0 && ((ObjectClass *)NavCom)->Get_Mission() != MISSION_DECONSTRUCTION) {
-		} else if (clear) {
+	if (all && FollowTarget == target) FollowTarget = NULL;
+	if (target && NavCom == target) {
+		// A hidden but sensed target can still be followed. A deleted object
+		// must be released even if an occupier was about to enter it.
+		const bool sensed = !all && target->Is_Techno() && Map[target->Center_Coord()].Is_Sensed(House->HeapID);
+		const bool entering = !all && target->Fetch_RTTI() == RTTI_BUILDING && Get_Mission() == MISSION_CAPTURE && RTTI == RTTI_INFANTRY
+			&& static_cast<InfantryClass *>(this)->Class->Occupier && (NavCom->AbstractFlags & ABSTRACT_OBJECT)
+			&& static_cast<ObjectClass *>(NavCom)->IsActive && static_cast<ObjectClass *>(NavCom)->Strength > 0
+			&& static_cast<ObjectClass *>(NavCom)->Get_Mission() != MISSION_DECONSTRUCTION;
+		if (!sensed && !entering) {
 			FollowTarget = NULL;
 			NavCom = NULL;
 		}
@@ -2519,7 +2533,7 @@ void FootClass::AI(void)
 				return;
 			}
 			UnitClass * unit = (this == NULL) ? NULL : (RTTI == RTTI_UNIT) ? (UnitClass *)this : NULL;
-			if (((Locomotion->Is_Moving_Now() && !IsWarpingIn()) || (TarCom != NULL && Techno_Type_Class()->HoverAttack && unit != NULL && !unit->Is_Deployed())) && Frame % Techno_Type_Class()->WalkRate == 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
+			if (((Locomotion->Is_Moving_Now() && !IsWarpingIn()) || (TarCom != NULL && Techno_Type_Class()->HoverAttack && unit != NULL && !unit->Is_Deployed())) && Techno_Type_Class()->WalkRate > 0 && Frame % Techno_Type_Class()->WalkRate == 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
 				TotalFramesWalked++;
 			} else if (Techno_Type_Class()->IdleRate != 0 && !Locomotion->Is_Moving_Now() && Frame % Techno_Type_Class()->IdleRate == 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
 				TotalFramesWalked++;
@@ -2578,7 +2592,7 @@ void FootClass::AI(void)
 		}
 
 		if (IsRocking != WasCrashingAlready) {
-			if (IsRocking) {
+			if (IsRocking && !IsAttackedByLocomotor) {
 				MoveSoundAudioController.EndLooping();
 				if (Techno_Type_Class()->VoiceCrashing != -1 && House->Is_Player_Control()) {
 					VocClass::PlayAt(Techno_Type_Class()->VoiceCrashing, PositionCoord, NULL);
@@ -2676,6 +2690,69 @@ void FootClass::Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_i
 	}
 }
 
+bool FootClass::Is_Using_Jumpjet(void) const
+{
+	if (Locomotion == NULL) return false;
+	IPersistPtr persist(Locomotion);
+	CLSID id;
+	return persist && SUCCEEDED(persist->GetClassID(&id)) && id == CLSID_JumpjetLocomotion;
+}
+
+bool FootClass::Must_Finish_Move(void) const
+{
+	if (!Locomotion || !Locomotion->Is_Moving_Now()) return false;
+	if (MissionQueue == MISSION_UNLOAD || CurrentMission == MISSION_ENTER || CurrentMission == MISSION_CAPTURE
+		|| CurrentMission == MISSION_EATEN || CurrentMission == MISSION_SABOTAGE) return true;
+	// Ground units need to reach a safe spot in the cell before stopping.
+	return !Is_Using_Jumpjet();
+}
+
+bool FootClass::Try_Exit_Transport(TechnoClass const & carrier, Cell & destination)
+{
+	const int back = carrier.PrimaryFacing.Current().Right_180().Round_To_8();
+	// First allow room to move away from the exit. Retry all eight near
+	// cells when the second ring is blocked, including the original heading.
+	for (int pass = 0; pass < 2; ++pass) {
+		for (int attempt = 0; attempt < FACING_COUNT; ++attempt) {
+			const FacingType heading = Facing_Add(back, attempt);
+			const Cell near_cell = ::Adjacent_Cell(carrier.Get_Cell(), heading);
+			if (!Map.In_Radar(near_cell) || Map[near_cell].IsUnderBridge) continue;
+			if (Can_Enter_Cell(&Map[near_cell], heading, carrier.Get_Cell_Height(), NULL, true) != MOVE_OK) continue;
+			const Cell far_cell = ::Adjacent_Cell(near_cell, heading);
+			if (!pass && (!Map.In_Radar(far_cell)
+				|| Can_Enter_Cell(&Map[far_cell], heading, carrier.Get_Cell_Height(), NULL, true) != MOVE_OK)) continue;
+
+			Coord position = Map[near_cell].Center_Coord();
+			if (RTTI == RTTI_INFANTRY) {
+				position = Map[near_cell].Closest_Free_Spot(position, false);
+				if (position == COORD_NONE) continue;
+			}
+			const bool bridge = IsOnBridge;
+			IsOnBridge = false;
+			++ScenarioInit;
+			const bool placed = Unlimbo(position, DirType(heading).As_Dir256());
+			--ScenarioInit;
+			if (placed) {
+				destination = pass ? near_cell : far_cell;
+				Transporter = NULL;
+				IsInTransport = false;
+				return true;
+			}
+			IsOnBridge = bridge;
+			if (!IsActive) return false;
+		}
+	}
+	return false;
+}
+
+// Flying and tunnelling have their own base speed and throttle. Apply only
+// the common modifiers here, without changing the speed of the shared type.
+double FootClass::Movement_Speed_Multiplier(void) const
+{
+	const double veteran = Has_Ability(ABILITY_FASTER) ? Rule->VeteranSpeed : 1.0;
+	return House->Speed_Multiplier(TClass) * SpeedBias * veteran;
+}
+
 // FUNCTION: GAMEMD 0x004DB1A0
 int FootClass::Current_Speed(void)
 {
@@ -2716,7 +2793,7 @@ bool FootClass::Limbo(void)
 		if (Techno_Type_Class()->SensorsSight != 0) {
 			RemoveSensorsAt(CELL_NONE);
 		}
-		if (GetLastFlightMapCoords() != CELL_NONE) {
+		if (GetLastFlightMapCoords() != CELL_NONE || TClass->ConsideredAircraft || TClass->JumpJet || RTTI == RTTI_AIRCRAFT) {
 			AircraftTracker.Remove(this);
 		}
 	}
@@ -2730,44 +2807,11 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 
 	HRESULT result = TechnoClass::Load(stream);
 	if (SUCCEEDED(result)) {
-		int index;
-		int count;
-
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-
-		new (&RouteQueue) DynamicVectorClass<AbstractClass *>;
-
-		for (index = 0; index < count; index++) {
-			AbstractClass * obj = NULL;
-			result = stream->Read(&obj, sizeof(obj), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			RouteQueue.Add(obj);
-		}
-
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-
-		new (&NavQueue) DynamicVectorClass<AbstractClass *>;
-
-		for (index = 0; index < count; index++) {
-			AbstractClass * obj = NULL;
-			result = stream->Read(&obj, sizeof(obj), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			NavQueue.Add(obj);
-		}
-
-		Locomotion.Detach();
-		OleLoadFromStream(stream, IID_ILocomotion, (LPVOID *)&Locomotion);
-		FollowTarget = NULL;
+		result = save::ReadReferences(stream, RouteQueue);
+		if (FAILED(result)) return result;
+		result = save::ReadReferences(stream, NavQueue);
+		if (FAILED(result)) return result;
+		if (FAILED(save::LoadObject(stream, IID_ILocomotion, (LPVOID *)&Locomotion))) return STG_E_READFAULT;
 		Swizzle_Pointer(&Team);
 		Swizzle_Pointer(&Member);
 		Swizzle_Pointer(&NavCom);
@@ -2780,12 +2824,6 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 		MoveSoundAudioController.Init();
 		IsMoveSoundPlaying = false;
 		MoveSoundDelay = 0;
-		for (index = 0; index < NavQueue.Count(); index++) {
-			Swizzle_Pointer(&NavQueue[index]);
-		}
-		for (index = 0; index < RouteQueue.Count(); index++) {
-			Swizzle_Pointer(&RouteQueue[index]);
-		}
 		return(S_OK);
 	}
 	return(result);
@@ -2799,13 +2837,13 @@ HRESULT STDMETHODCALLTYPE FootClass::Save(IStream * stream, BOOL cleardirty)
 		int index;
 		int count = RouteQueue.Count();
 
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&RouteQueue[index], sizeof(RouteQueue[index]), NULL);
+			result = save::Write(stream, RouteQueue[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
@@ -2813,20 +2851,20 @@ HRESULT STDMETHODCALLTYPE FootClass::Save(IStream * stream, BOOL cleardirty)
 
 		count = NavQueue.Count();
 
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&NavQueue[index], sizeof(NavQueue[index]), NULL);
+			result = save::Write(stream, NavQueue[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		IPersistStreamPtr persist(Locomotion);
-		OleSaveToStream(persist, stream);
+		if (FAILED(save::SaveObject(stream, persist))) return STG_E_WRITEFAULT;
 
 		result = S_OK;
 	}
@@ -2858,6 +2896,9 @@ void FootClass::Set_Coord(Coord const & coord)
 	}
 	if (moved && Techno_Type_Class()->OpenTopped) {
 		UpdatePassengerCoords();
+	}
+	if (moved && ParasiteEatingMe && ParasiteEatingMe->IsInLimbo) {
+		ParasiteEatingMe->Set_Coord(coord);
 	}
 }
 
@@ -2968,7 +3009,7 @@ Coord FootClass::Destination_Coord(TechnoClass * docker) const
 bool FootClass::Captured(HouseClass * newowner, bool announce)
 {
 	if (Techno_Type_Class()->SensorsSight != 0) {
-		RemoveSensorsAt(PositionCell);
+		RemoveSensorsAt(CELL_NONE);
 	}
 	if (BASECLASS::Captured(newowner, true)) {
 		if (House->IsHuman && Team != NULL) {
@@ -3555,7 +3596,7 @@ bool FootClass::Is_LZ_Clear(AbstractClass * target) const
 		return(false);
 	}
 
-	if (!Map[cell].Is_Clear_To_Move(SPEED_TRACK, false, false)) return(false);
+	if (!Map[cell].Is_Clear_To_Move(TClass->Speed, false, false, -1, TClass->MZone)) return(false);
 
 	for (int i = 0; i < Aircraft.Count(); i++) {
 		AircraftClass * aptr = Aircraft[i];
@@ -3798,17 +3839,22 @@ bool FootClass::IsParalyzed(void) const
 void FootClass::AddSensorsAt(Cell cell)
 {
 	int radius = Techno_Type_Class()->SensorsSight;
+	if (radius <= 0 || IsInLimbo) return;
 	int radius_sq = radius * radius;
 	HousesType house = House->HeapID;
 
 	if (cell == CELL_NONE) {
 		cell = Center_Coord().As_Cell();
 	}
+	if (cell == LastSensorsCell) return;
+	if (LastSensorsCell != CELL_NONE) RemoveSensorsAt(LastSensorsCell);
+	if (cell == CELL_NONE) return;
+	LastSensorsCell = cell;
 
 	for (int y = -radius; y < radius; y++) {
 		for (int x = -radius; x < radius; x++) {
 			Cell here = Cell(cell.X + x, cell.Y + y);
-			if (x * x + y * y < radius_sq) {
+			if (x * x + y * y < radius_sq && Map.In_Radar(here)) {
 				CellClass * cptr = &Map[here];
 				cptr->Sensed_By(house);
 				for (ObjectClass * obj = cptr->Cell_Occupier(); obj; obj = obj->Next) {
@@ -3833,14 +3879,16 @@ void FootClass::RemoveSensorsAt(Cell cell)
 	int radius_sq = radius * radius;
 	HousesType house = House->HeapID;
 
-	if (cell == CELL_NONE) {
-		cell = Center_Coord().As_Cell();
-	}
+	// Use the location where the counters were incremented. PositionCell and
+	// LastAdjacencyCell may already refer to another cell when in flight.
+	if (LastSensorsCell == CELL_NONE) return;
+	cell = LastSensorsCell;
+	LastSensorsCell = CELL_NONE;
 
 	for (int y = -radius; y < radius; y++) {
 		for (int x = -radius; x < radius; x++) {
 			Cell here = Cell(cell.X + x, cell.Y + y);
-			if (x * x + y * y < radius_sq) {
+			if (x * x + y * y < radius_sq && Map.In_Radar(here)) {
 				CellClass * cptr = &Map[here];
 				if (!cptr->Is_Sensed(house)) {
 					continue;
@@ -3928,11 +3976,12 @@ void const * FootClass::Get_Image_Data(void) const
 	Cell cell = Center_Coord().As_Cell();
 	CellClass * cptr = &Map[cell];
 
-	if (!House->Is_Ally(PlayerPtr) && IsDisguised() && !cptr->Is_Disguise_Sensed(PlayerPtr->HeapID)) {
-		return(GetDisguise(false)->ImageData);
+	if (House && PlayerPtr && IsDisguised() && !House->Is_Ally(PlayerPtr) &&
+			!Can_Blink_Disguise(PlayerPtr) && !cptr->Is_Disguise_Sensed(PlayerPtr->HeapID)) {
+		if (auto *disguise = GetDisguise(false)) return disguise->ImageData;
 	}
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
-		return(GetDisguise(true)->ImageData);
+		if (auto *disguise = GetDisguise(true)) return disguise->ImageData;
 	}
 	return(BASECLASS::Get_Image_Data());
 }
@@ -4244,6 +4293,14 @@ bool FootClass::CanBeSelected(void) const
 	return(BASECLASS::CanBeSelected());
 }
 
+// A closer building may be unreachable from the current movement zone.
+static bool Can_Reach_Entrance(FootClass const & foot, BuildingClass const * building)
+{
+	return building && building->IsActive && !building->IsInLimbo
+		&& building->Strength > 0 && !building->IsBeingWarpedOut()
+		&& foot.Is_In_Same_Zone_As(building);
+}
+
 // FUNCTION: GAMEMD 0x004DFA70
 bool FootClass::EnterGrinder(void)
 {
@@ -4251,6 +4308,7 @@ bool FootClass::EnterGrinder(void)
 	int bestdist = 0x7FFFFFFF;
 	for (int index = House->Grinders.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = House->Grinders[index];
+		if (!Can_Reach_Entrance(*this, building)) continue;
 		int dist = (Center_Coord() - building->Center_Coord()).Length();
 		if (dist < bestdist) {
 			bestdist = dist;
@@ -4272,6 +4330,7 @@ bool FootClass::EnterBioReactor(void)
 	int bestdist = 0x7FFFFFFF;
 	for (int index = House->Absorbers.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = House->Absorbers[index];
+		if (!Can_Reach_Entrance(*this, building)) continue;
 		if (Transmit_Message(RADIO_CAN_LOAD, building) == RADIO_ROGER) {
 			int dist = (Center_Coord() - building->Center_Coord()).Length();
 			if (dist < bestdist) {
@@ -4299,6 +4358,7 @@ bool FootClass::EnterBattleBunker(void)
 	int bestdist = 0x7FFFFFFF;
 	for (int index = House->Occupiables.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = House->Occupiables[index];
+		if (!Can_Reach_Entrance(*this, building)) continue;
 		Coord diff = Center_Coord() - building->Center_Coord();
 		int dist = int(fastmath::sqrt((double)diff.X*(double)diff.X + (double)diff.Y*(double)diff.Y + (double)diff.Z*(double)diff.Z));
 		if (dist < bestdist && building->CanBeOccupiedBy((this == NULL) ? NULL : (RTTI == RTTI_INFANTRY) ? (InfantryClass *)this : NULL)) {
@@ -4325,6 +4385,7 @@ bool FootClass::GarrisonStructure(void)
 	int bestdist = 0x7FFFFFFF;
 	for (int index = ::Buildings.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = ::Buildings[index];
+		if (!Can_Reach_Entrance(*this, building)) continue;
 		if (building->CanBeOccupiedBy((this == NULL) ? NULL : (RTTI == RTTI_INFANTRY) ? (InfantryClass *)this : NULL)) {
 			int dist = (Center_Coord() - building->Center_Coord()).Length();
 			if (dist < bestdist) {
@@ -4355,6 +4416,7 @@ bool FootClass::EnterTankBunker(void)
 	int bestdist = 0x7FFFFFFF;
 	for (int index = House->Bunkers.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = House->Bunkers[index];
+		if (!Can_Reach_Entrance(*this, building)) continue;
 		int dist = (Center_Coord() - building->Center_Coord()).Length();
 		if (dist < bestdist && !building->Radio_Link(0) && !building->BunkerLinkedItem) {
 			bestdist = dist;

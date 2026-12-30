@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 #include "ftimer.h"
 #include "fastmath.h"
 #include "wwmath.h"
@@ -41,6 +42,7 @@
 #include "scheme.h"
 #include "capmgr.h"
 #include "lightcon.h"
+#include "light.h"
 #include <objidl.h>
 #include "msanim.h"
 #include "cast.h"
@@ -162,72 +164,72 @@ HRESULT IonStormClass::Save(IStream * stream)
 {
 	int count;
 	AnimClass const * item;
-	HRESULT hr = stream->Write(&LightningStorm::Active, sizeof(LightningStorm::Active), NULL);
+	HRESULT hr = save::Write(stream, LightningStorm::Active);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&LightningStorm::StartTime, sizeof(LightningStorm::StartTime), NULL);
+	hr = save::Write(stream, LightningStorm::StartTime);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&LightningStorm::Duration, sizeof(LightningStorm::Duration), NULL);
+	hr = save::Write(stream, LightningStorm::Duration);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&LightningStorm::Deferment, sizeof(LightningStorm::Deferment), NULL);
+	hr = save::Write(stream, LightningStorm::Deferment);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&LightningStorm::TimeToEnd, sizeof(LightningStorm::TimeToEnd), NULL);
+	hr = save::Write(stream, LightningStorm::TimeToEnd);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&NukeFlash::StartTime, sizeof(NukeFlash::StartTime), NULL);
+	hr = save::Write(stream, NukeFlash::StartTime);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&NukeFlash::Duration, sizeof(NukeFlash::Duration), NULL);
+	hr = save::Write(stream, NukeFlash::Duration);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&NukeFlash::Status, sizeof(NukeFlash::Status), NULL);
+	hr = save::Write(stream, NukeFlash::Status);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&PsyDom::Status, sizeof(PsyDom::Status), NULL);
+	hr = save::Write(stream, PsyDom::Status);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&PsyDom::Anim, sizeof(PsyDom::Anim), NULL);
+	hr = save::Write(stream, PsyDom::Anim);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&LightningStorm::Coords, sizeof(LightningStorm::Coords), NULL);
+	hr = save::Write(stream, LightningStorm::Coords);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&PsyDom::Coords, sizeof(PsyDom::Coords), NULL);
+	hr = save::Write(stream, PsyDom::Coords);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&LightningStorm::Owner, sizeof(LightningStorm::Owner), NULL);
+	hr = save::Write(stream, LightningStorm::Owner);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Write(&PsyDom::Owner, sizeof(PsyDom::Owner), NULL);
+	hr = save::Write(stream, PsyDom::Owner);
 	if (FAILED(hr)) return(hr);
 
 	count = LightningStorm::CloudsManifesting.Count();
-	hr = stream->Write(&count, sizeof(count), NULL);
+	hr = save::WriteCount(stream, count);
 	if (FAILED(hr)) return(hr);
 	for (int i1 = 0; i1 < count; i1++) {
 		item = LightningStorm::CloudsManifesting[i1];
-		hr = stream->Write(&item, sizeof(item), NULL);
+		hr = save::Write(stream, item);
 		if (FAILED(hr)) return(hr);
 	}
 
 	count = LightningStorm::CloudsPresent.Count();
-	hr = stream->Write(&count, sizeof(count), NULL);
+	hr = save::WriteCount(stream, count);
 	if (FAILED(hr)) return(hr);
 	for (int i2 = 0; i2 < count; i2++) {
 		item = LightningStorm::CloudsPresent[i2];
-		hr = stream->Write(&item, sizeof(item), NULL);
+		hr = save::Write(stream, item);
 		if (FAILED(hr)) return(hr);
 	}
 
 	count = LightningStorm::BoltsPresent.Count();
-	hr = stream->Write(&count, sizeof(count), NULL);
+	hr = save::WriteCount(stream, count);
 	if (FAILED(hr)) return(hr);
 	for (int i3 = 0; i3 < count; i3++) {
 		item = LightningStorm::BoltsPresent[i3];
-		hr = stream->Write(&item, sizeof(item), NULL);
+		hr = save::Write(stream, item);
 		if (FAILED(hr)) return(hr);
 	}
 	return(hr);
@@ -236,88 +238,57 @@ HRESULT IonStormClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x00539AE0
 HRESULT IonStormClass::Load(IStream * stream)
 {
-	int count;
-	AnimClass const * item;
-	HRESULT hr = stream->Read(&LightningStorm::Active, sizeof(LightningStorm::Active), NULL);
+	HRESULT hr = save::Read(stream, LightningStorm::Active);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&LightningStorm::StartTime, sizeof(LightningStorm::StartTime), NULL);
+	hr = save::Read(stream, LightningStorm::StartTime);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&LightningStorm::Duration, sizeof(LightningStorm::Duration), NULL);
+	hr = save::Read(stream, LightningStorm::Duration);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&LightningStorm::Deferment, sizeof(LightningStorm::Deferment), NULL);
+	hr = save::Read(stream, LightningStorm::Deferment);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&LightningStorm::TimeToEnd, sizeof(LightningStorm::TimeToEnd), NULL);
+	hr = save::Read(stream, LightningStorm::TimeToEnd);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&NukeFlash::StartTime, sizeof(NukeFlash::StartTime), NULL);
+	hr = save::Read(stream, NukeFlash::StartTime);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&NukeFlash::Duration, sizeof(NukeFlash::Duration), NULL);
+	hr = save::Read(stream, NukeFlash::Duration);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&NukeFlash::Status, sizeof(NukeFlash::Status), NULL);
+	hr = save::Read(stream, NukeFlash::Status);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&PsyDom::Status, sizeof(PsyDom::Status), NULL);
+	hr = save::Read(stream, PsyDom::Status);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&PsyDom::Anim, sizeof(PsyDom::Anim), NULL);
+	hr = save::Read(stream, PsyDom::Anim);
 	if (FAILED(hr)) return(hr);
 
 	Swizzle_Pointer(&PsyDom::Anim);
 
-	hr = stream->Read(&LightningStorm::Coords, sizeof(LightningStorm::Coords), NULL);
+	hr = save::Read(stream, LightningStorm::Coords);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&PsyDom::Coords, sizeof(PsyDom::Coords), NULL);
+	hr = save::Read(stream, PsyDom::Coords);
 	if (FAILED(hr)) return(hr);
 
-	hr = stream->Read(&LightningStorm::Owner, sizeof(LightningStorm::Owner), NULL);
+	hr = save::Read(stream, LightningStorm::Owner);
 	if (FAILED(hr)) return(hr);
 
 	Swizzle_Pointer(&LightningStorm::Owner);
 
-	hr = stream->Read(&PsyDom::Owner, sizeof(PsyDom::Owner), NULL);
+	hr = save::Read(stream, PsyDom::Owner);
 	if (FAILED(hr)) return(hr);
 
 	Swizzle_Pointer(&PsyDom::Owner);
 
-	hr = stream->Read(&count, sizeof(count), NULL);
-	if (FAILED(hr)) return(hr);
-	for (int i1 = 0; i1 < count; i1++) {
-		hr = stream->Read(&item, sizeof(item), NULL);
-		if (FAILED(hr)) return(hr);
-		LightningStorm::CloudsManifesting.Add(item);
-	}
-	for (int j1 = 0; j1 < count; j1++) {
-		Swizzle_Pointer(&LightningStorm::CloudsManifesting[j1]);
-	}
-
-	hr = stream->Read(&count, sizeof(count), NULL);
-	if (FAILED(hr)) return(hr);
-	for (int i2 = 0; i2 < count; i2++) {
-		hr = stream->Read(&item, sizeof(item), NULL);
-		if (FAILED(hr)) return(hr);
-		LightningStorm::CloudsPresent.Add(item);
-	}
-	for (int j2 = 0; j2 < count; j2++) {
-		Swizzle_Pointer(&LightningStorm::CloudsPresent[j2]);
-	}
-
-	hr = stream->Read(&count, sizeof(count), NULL);
-	if (FAILED(hr)) return(hr);
-	for (int i3 = 0; i3 < count; i3++) {
-		hr = stream->Read(&item, sizeof(item), NULL);
-		if (FAILED(hr)) return(hr);
-		LightningStorm::BoltsPresent.Add(item);
-	}
-	for (int j3 = 0; j3 < count; j3++) {
-		Swizzle_Pointer(&LightningStorm::BoltsPresent[j3]);
-	}
+	if (FAILED(save::ReadReferences(stream, LightningStorm::CloudsManifesting)) ||
+		FAILED(save::ReadReferences(stream, LightningStorm::CloudsPresent)) ||
+		FAILED(save::ReadReferences(stream, LightningStorm::BoltsPresent))) return save::Error(stream);
 
 	TimeWarpSnapshot = NULL;
 	return(hr);
@@ -630,9 +601,12 @@ void __fastcall UpdateHashPalLighting(int r, int g, int b, bool tint)
 	HashIterator it = {0, 0, false};
 	DynamicVectorClass<ColorScheme *> * schemes;
 	while ((schemes = GetPaletteSchemesFromIterator(&it)) != NULL) {
-		int count = SchemeLibrary_Count();
+		int count = schemes->Count();
 		for (int i = 0; i < count; i++) {
-			(*schemes)[i]->Converter->Apply_Tint(r, g, b, tint);
+			ColorScheme *scheme = (*schemes)[i];
+			if (scheme && scheme->IntensityLevels > 1 && scheme->Converter) {
+				scheme->Converter->Apply_Tint(r, g, b, tint);
+			}
 		}
 	}
 }
@@ -640,18 +614,21 @@ void __fastcall UpdateHashPalLighting(int r, int g, int b, bool tint)
 // FUNCTION: GAMEMD 0x0053AD00
 void __fastcall RecalcLighting(int r, int g, int b, bool tint)
 {
-	int i;
-	for (i = 0; i < TileDrawers.Count(); i++) {
-		TileDrawers[i]->Apply_Tint(r, g, b, tint);
-	}
-	for (i = 0; i < ColorSchemes.Count(); i++) {
+	for (int i = 0; i < ColorSchemes.Count(); i++) {
 		ColorScheme * scheme = ColorSchemes[i];
-		if (scheme->IntensityLevels > 1) {
+		if (scheme && scheme->IntensityLevels > 1 && scheme->Converter) {
 			scheme->Converter->Apply_Tint(r, g, b, tint);
 		}
 	}
 	UpdateHashPalLighting(r, g, b, tint);
-	Map.Update_Cell_Colors();
+	if (!tint && r >= 0) {
+		LightSourceClass::Retint_Map(r, g, b);
+	} else {
+		for (int i = 0; i < TileDrawers.Count(); ++i) {
+			if (TileDrawers[i]) TileDrawers[i]->Apply_Tint(r, g, b, tint);
+		}
+		Map.Update_Cell_Colors();
+	}
 	Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 }
 
@@ -902,79 +879,15 @@ void __fastcall Time_Warp_Fade_From_White(DSurface * surface)
 	if (TimeWarpPhase != TIME_WARP_IN) {
 		return;
 	}
-	int width = surface->Get_Width();
-	int height = surface->Get_Height();
-	int pad = (surface->Stride() - width * 2) / 2;
-	height -= TabBarHeight;
-	void * buffer = surface->Lock(Point2D(0, 0));
-	unsigned short alpha = TimeWarpTicksLeft * 255 / TimeWarpDuration;
-	switch (DSurface::Get_Primary_Color_Mode()) {
-	case COLORMODE_556: {
-		int row;
-		int col;
-		unsigned short * dest = (unsigned short *)buffer;
-		unsigned short * source = dest;
-		for (row = height; row > 0; row--) {
-			for (col = width; col > 0; col--) {
-				unsigned short pixel = *source;
-				unsigned short r = pixel >> 11;
-				unsigned short g = (pixel >> 6) & 0x1F;
-				unsigned short b = pixel & 0x3F;
-				r += ((0x1F - r) * alpha) >> 8;
-				g += ((0x1F - g) * alpha) >> 8;
-				b += ((0x3F - b) * alpha) >> 8;
-				*dest++ = (r << 11) | (g << 6) | b;
-				source++;
-			}
-			dest += pad;
-			source += pad;
-		}
-		break;
-	}
-	case COLORMODE_565: {
-		int row;
-		int col;
-		unsigned short * dest = (unsigned short *)buffer;
-		unsigned short * source = dest;
-		for (row = height; row > 0; row--) {
-			for (col = width; col > 0; col--) {
-				unsigned short pixel = *source;
-				unsigned short r = pixel >> 11;
-				unsigned short g = (pixel >> 5) & 0x3F;
-				unsigned short b = pixel & 0x1F;
-				r += ((0x1F - r) * alpha) >> 8;
-				g += ((0x3F - g) * alpha) >> 8;
-				b += ((0x1F - b) * alpha) >> 8;
-				*dest++ = (r << 11) | (g << 5) | b;
-				source++;
-			}
-			dest += pad;
-			source += pad;
-		}
-		break;
-	}
-	default: {
-		int row;
-		int col;
-		unsigned short * dest = (unsigned short *)buffer;
-		unsigned short * source = dest;
-		for (row = height; row > 0; row--) {
-			for (col = width; col > 0; col--) {
-				unsigned short pixel = *source;
-				unsigned short r = (pixel >> 10) & 0x1F;
-				unsigned short g = (pixel >> 5) & 0x1F;
-				unsigned short b = pixel & 0x1F;
-				r += ((0x1F - r) * alpha) >> 8;
-				g += ((0x1F - g) * alpha) >> 8;
-				b += ((0x1F - b) * alpha) >> 8;
-				*dest++ = (r << 10) | (g << 5) | b;
-				source++;
-			}
-			dest += pad;
-			source += pad;
-		}
-		break;
-	}
+	if (!surface || TimeWarpDuration <= 0) return;
+	const int width = surface->Get_Width();
+	const int height = surface->Get_Height() - TabBarHeight;
+	const int pitch = surface->Stride() / int(sizeof(Pixel32));
+	auto row = static_cast<Pixel32 *>(surface->Lock());
+	if (!row) return;
+	const unsigned percent = std::clamp(TimeWarpTicksLeft, 0, TimeWarpDuration) * 100 / TimeWarpDuration;
+	for (int y = 0; y < height; ++y, row += pitch) {
+		for (int x = 0; x < width; ++x) row[x] = Blend_RGB32(0xFFFFFF, row[x], percent);
 	}
 	surface->Unlock();
 }
@@ -1015,140 +928,31 @@ void Delete_Time_Warp_Snapshot(void)
 	TimeWarpSnapshot = NULL;
 }
 
-void __fastcall Draw_Time_Warp_565(unsigned short * dest, unsigned short const * source,
-	unsigned short alpha, int width, int height, int dest_pad, int source_stride);
-
 // FUNCTION: GAMEMD 0x0053BBA0
 void __fastcall Draw_Time_Warp(bool forward)
 {
-	int width = TimeWarpSnapshot->Get_Width();
-	int height = TimeWarpSnapshot->Get_Height() - TabBarHeight;
-	int bytes_per_pixel = TimeWarpSnapshot->Bytes_Per_Pixel();
-	int source_stride = TimeWarpSnapshot->Stride() / bytes_per_pixel;
-	int dest_pad = (CompositeSurface->Stride() - width * bytes_per_pixel) / bytes_per_pixel;
-	unsigned short * dest = (unsigned short *)CompositeSurface->Lock(Point2D(0, 0));
-	unsigned short const * source = (unsigned short const *)TimeWarpSnapshot->Lock(Point2D(0, 0));
-
-	if (dest != NULL && source != NULL) {
-		TimeWarpTwistSpeed = 0.0f;
-		TimeWarpTwist = 0.0f;
-		int step;
-		if (!forward) {
-			step = TimeWarpDuration - TimeWarpTicksLeft;
-		} else {
-			step = TimeWarpTicksLeft;
-		}
-		for (int i = 0; i < step; i++) {
-			TimeWarpTwistSpeed += 0.002;
-			TimeWarpTwist += TimeWarpTwistSpeed;
-		}
-		unsigned short alpha = step * 255 / TimeWarpDuration;
-
-		switch (DSurface::Get_Primary_Color_Mode()) {
-		case COLORMODE_565:
-			Draw_Time_Warp_565(dest, source, alpha, width, height, dest_pad, source_stride);
-			break;
-
-		case COLORMODE_556:
-		{
-			unsigned short * output = dest;
-			float center_x = float(width / 2);
-			float center_y = float(height / 2);
-			float radius_squared = center_x * center_x + center_y * center_y;
-			float y = -center_y;
-			for (int row = height; row > 0; row--) {
-				float x = -center_x;
-				for (int col = width; col > 0; col--) {
-					float falloff = (1.0f - (x * x + y * y) / radius_squared) * 5.0f;
-					float angle = falloff * falloff;
-					angle *= TimeWarpTwist;
-					float cosine = fastmath::cosf(angle);
-					float sine = fastmath::sinf(angle);
-					int source_x = WWMath::Float_To_Long(cosine * x + sine * y + center_x);
-					int source_y = WWMath::Float_To_Long(cosine * y - sine * x + center_y);
-
-					if (source_x < 0) {
-						source_x = 0;
-					} else if (source_x >= width) {
-						source_x = width - 1;
-					}
-					if (source_y < 0) {
-						source_y = 0;
-					} else if (source_y >= height) {
-						source_y = height - 1;
-					}
-
-					unsigned short const * pixel_source = source + source_y * source_stride + source_x;
-					unsigned short red = *pixel_source >> 11;
-					unsigned short green = (*pixel_source >> 6) & 0x1F;
-					unsigned short blue = *pixel_source & 0x3F;
-					red += ((0x1F - red) * alpha) >> 8;
-					green += ((0x1F - green) * alpha) >> 8;
-					blue += ((0x3F - blue) * alpha) >> 8;
-					*output++ = (red << 11) | (green << 6) | blue;
-					x += 1.0f;
-				}
-				y += 1.0f;
-				output += dest_pad;
-			}
-			break;
-		}
-
-		default:
-		{
-			unsigned short * output = dest;
-			float center_x = float(width / 2);
-			float center_y = float(height / 2);
-			float radius_squared = center_x * center_x + center_y * center_y;
-			float y = -center_y;
-			for (int row = height; row > 0; row--) {
-				float x = -center_x;
-				for (int col = width; col > 0; col--) {
-					float falloff = (1.0f - (x * x + y * y) / radius_squared) * 5.0f;
-					float angle = falloff * falloff;
-					angle *= TimeWarpTwist;
-					float cosine = fastmath::cosf(angle);
-					float sine = fastmath::sinf(angle);
-					int source_x = WWMath::Float_To_Long(cosine * x + sine * y + center_x);
-					int source_y = WWMath::Float_To_Long(cosine * y - sine * x + center_y);
-
-					if (source_x < 0) {
-						source_x = 0;
-					} else if (source_x >= width) {
-						source_x = width - 1;
-					}
-					if (source_y < 0) {
-						source_y = 0;
-					} else if (source_y >= height) {
-						source_y = height - 1;
-					}
-
-					unsigned short const * pixel_source = source + source_y * source_stride + source_x;
-					unsigned short red = (*pixel_source >> 10) & 0x1F;
-					unsigned short green = (*pixel_source >> 5) & 0x1F;
-					unsigned short blue = *pixel_source & 0x1F;
-					red += ((0x1F - red) * alpha) >> 8;
-					green += ((0x1F - green) * alpha) >> 8;
-					blue += ((0x1F - blue) * alpha) >> 8;
-					*output++ = (red << 10) | (green << 5) | blue;
-					x += 1.0f;
-				}
-				y += 1.0f;
-				output += dest_pad;
-			}
-			break;
-		}
-		}
+	if (!TimeWarpSnapshot || !CompositeSurface || TimeWarpDuration <= 0) return;
+	const int width = min(TimeWarpSnapshot->Get_Width(), CompositeSurface->Get_Width());
+	const int height = min(TimeWarpSnapshot->Get_Height(), CompositeSurface->Get_Height()) - TabBarHeight;
+	if (width < 2 || height < 2) return;
+	const int source_stride = TimeWarpSnapshot->Stride() / int(sizeof(Pixel32));
+	const int dest_pad = CompositeSurface->Stride() / int(sizeof(Pixel32)) - width;
+	auto dest = static_cast<Pixel32 *>(CompositeSurface->Lock());
+	if (!dest) return;
+	auto source = static_cast<Pixel32 const *>(TimeWarpSnapshot->Lock());
+	if (!source) {
+		CompositeSurface->Unlock();
+		return;
 	}
 
-	TimeWarpSnapshot->Unlock();
-	CompositeSurface->Unlock();
-}
-
-// FUNCTION: GAMEMD 0x0053C0A0
-void __fastcall Draw_Time_Warp_565(unsigned short * dest, unsigned short const * source,
-	unsigned short alpha, int width, int height, int dest_pad, int source_stride)
-{
+	TimeWarpTwistSpeed = 0.0f;
+	TimeWarpTwist = 0.0f;
+	const int step = std::clamp(forward ? TimeWarpTicksLeft : TimeWarpDuration - TimeWarpTicksLeft, 0, TimeWarpDuration);
+	for (int i = 0; i < step; ++i) {
+		TimeWarpTwistSpeed += 0.002f;
+		TimeWarpTwist += TimeWarpTwistSpeed;
+	}
+	const unsigned percent = step * 100 / TimeWarpDuration;
 	float center_x = float(width / 2);
 	float center_y = float(height / 2);
 	float radius_squared = center_x * center_x + center_y * center_y;
@@ -1175,19 +979,14 @@ void __fastcall Draw_Time_Warp_565(unsigned short * dest, unsigned short const *
 				source_y = height - 1;
 			}
 
-			unsigned short const * pixel = source + source_y * source_stride + source_x;
-			unsigned short red = *pixel >> 11;
-			unsigned short green = (*pixel >> 5) & 0x3F;
-			unsigned short blue = *pixel & 0x1F;
-			red += ((0x1F - red) * alpha) >> 8;
-			green += ((0x3F - green) * alpha) >> 8;
-			blue += ((0x1F - blue) * alpha) >> 8;
-			*dest++ = (red << 11) | (green << 5) | blue;
+			*dest++ = Blend_RGB32(0xFFFFFF, source[source_y * source_stride + source_x], percent);
 			x += 1.0f;
 		}
 		dest += dest_pad;
 		y += 1.0f;
 	}
+	TimeWarpSnapshot->Unlock();
+	CompositeSurface->Unlock();
 }
 
 // FUNCTION: GAMEMD 0x0053C280

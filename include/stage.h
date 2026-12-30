@@ -8,6 +8,7 @@
 #include "timer.h"
 
 class StageClass {
+	friend struct SaveFields;
 
 		unsigned Stage;
 

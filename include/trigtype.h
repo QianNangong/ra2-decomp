@@ -18,6 +18,7 @@ template<class T> class DynamicVectorClass;
 
 class TriggerTypeClass : public AbstractTypeClass
 {
+	friend struct SaveFields;
 		typedef AbstractTypeClass BASECLASS;
 
 	public:

@@ -181,7 +181,7 @@ void init_sin_tab(void)
 // FUNCTION: GAMEMD 0x004CB150
 float fastmath::sinf(float f)
 {
-	static float _s = SIN_TABLE_SIZE / M_PI;
+	static constexpr float _s = static_cast<float>(SIN_TABLE_SIZE / M_PI);
 
 	int scaled = f * _s;
 	bool odd = scaled & 1;
@@ -200,7 +200,7 @@ float fastmath::sinf(float f)
 // FUNCTION: GAMEMD 0x004CB1A0
 float fastmath::cosf(float f)
 {
-	static float _s = SIN_TABLE_SIZE / M_PI;
+	static constexpr float _s = static_cast<float>(SIN_TABLE_SIZE / M_PI);
 
 	int scaled = f * _s;
 	bool odd = scaled & 1;
@@ -270,7 +270,7 @@ float init_atan_tab(void)
 {
 	float size = ATAN_TABLE_SIZE;
 
-	float pi = M_PI;
+	const float pi = static_cast<float>(M_PI);
 	float maxtan = tan_tab[ATAN_MAX_INDEX];
 	atan_tab[ATAN_TABLE_SIZE + 1] = pi/size/pi * maxtan;
 	float value = 0;
@@ -290,9 +290,9 @@ float fastmath::atan2f(float y, float x)
 		}
 
 		if (y > 0) {
-			return(M_PI/2);
+			return static_cast<float>(M_PI/2);
 		}
-		return(-M_PI/2);
+		return static_cast<float>(-M_PI/2);
 	}
 
 	float result;
@@ -302,7 +302,7 @@ float fastmath::atan2f(float y, float x)
 	if (i < ATAN_TABLE_SIZE + 1) {
 		result = atan_tab[i];
 	} else  {
-		result = M_PI/2;
+		result = static_cast<float>(M_PI/2);
 	}
 
 	if (x < 0) {

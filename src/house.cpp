@@ -5,6 +5,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include <vector>
+#include "saverefs.h"
 #include "cast.h"
 #include "rect.h"
 #include "ftimer.h"
@@ -67,6 +69,7 @@
 #include "sun.h"
 #include "super.h"
 #include "suprtype.h"
+#include "superlookup.h"
 #include "surface.h"
 #include "swizzle.h"
 #include "tactical.h"
@@ -805,7 +808,8 @@ HouseClass::~HouseClass(void)
 	}
 
 	while (HouseTags.Count() > 0) {
-		delete HouseTags[0];
+		if (HouseTags[0]) delete HouseTags[0];
+		else HouseTags.Delete_Index(0); // Pending reference in a cancelled load.
 	}
 
 	for (index = StartingUnits.Count() - 1; index >= 0; index--) {
@@ -973,25 +977,18 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 				default: {
 					BuildingTypeClass * btype = BuildingTypes[pre[i]];
 					if (btype->PowersUpBuilding[0] != '\0') {
-						BuildingClass * bptr;
-						bool found = false;
-						for (int j = Buildings.Count() - 1; j >= 0; j--) {
-							bptr = Buildings[j];
-							if (!bptr->IsInLimbo && bptr->IsOn) {
-								if (bptr->Get_Mission() != MISSION_DECONSTRUCTION && bptr->MissionQueue != MISSION_DECONSTRUCTION) {
-									found = true;
-									break;
-								}
-							}
-						}
 						bool upgraded = false;
-						if (found) {
+						for (int j = Buildings.Count() - 1; j >= 0; j--) {
+							const auto *bptr = Buildings[j];
+							if (!bptr || bptr->IsInLimbo || !bptr->IsOn || bptr->Get_Mission() == MISSION_DECONSTRUCTION ||
+								bptr->MissionQueue == MISSION_DECONSTRUCTION) continue;
 							for (int k = 0; k < BUILDING_UPGRADE_MAX; k++) {
 								if (bptr->Upgrades[k] == btype) {
 									upgraded = true;
 									break;
 								}
 							}
+							if (upgraded) break;
 						}
 						if (!upgraded) return(0);
 					} else {
@@ -1220,8 +1217,10 @@ void HouseClass::AI()
 		TeamTime = CDTimerClass<FrameTimerClass>(Rule->TeamDelays[Difficulty]);
 	}
 	if (PlayerPtr == this) {
-		if (!CurBuildings && Map.IsSellMode)
-			Map.Sell_Mode_Control(0);
+		if (!Map.Can_Repair_Or_Sell()) {
+			if (Map.IsSellMode) Map.Sell_Mode_Control(0);
+			if (Map.IsRepairMode) Map.Repair_Mode_Control(0);
+		}
 		if (PlayerPtr == this) {
 			if (SpeakMaxedDelay.Value() == 0 && Available_Money() < 100 &&
 			    NumShipyards + BuildingFactories + UnitFactories + InfantryFactories > 0) {
@@ -1317,8 +1316,11 @@ void HouseClass::AI()
 				AI_Infantry();
 				AI_Aircraft();
 			}
-			bool none = BuildUnit == UNIT_NONE && BuildInfantry == INFANTRY_NONE && BuildAircraft == AIRCRAFT_NONE;
+			bool none = BuildUnit == UNIT_NONE && BuildNavalUnit == UNIT_NONE &&
+				BuildInfantry == INFANTRY_NONE && BuildAircraft == AIRCRAFT_NONE;
 			if (BuildUnit != UNIT_NONE && !UnitTypes[BuildUnit]->Who_Can_Build_Me(true, true, true, this))
+				none = true;
+			if (BuildNavalUnit != UNIT_NONE && !UnitTypes[BuildNavalUnit]->Who_Can_Build_Me(true, true, true, this))
 				none = true;
 			if (BuildInfantry != INFANTRY_NONE && !InfantryTypes[BuildInfantry]->Who_Can_Build_Me(true, true, true, this))
 				none = true;
@@ -1650,17 +1652,16 @@ void HouseClass::Make_Enemy(HousesType house, bool announce)
 // FUNCTION: GAMEMD 0x004F9F90
 void HouseClass::Make_Enemy(HouseClass * house, bool announce)
 {
+	if (!house || house == this) return;
 	bool broken = false;
 
 	if (Session.Type == GAME_NORMAL || (!house->Class->IsMultiplayPassive && !Class->IsMultiplayPassive)) {
 		Map.Update_Technos_Visibility(false, false);
-		Add_Anger(1, house);
-
-		if (house != NULL && Is_Ally(house)) {
+		if (Is_Ally(house)) {
 			Allies &= ~(1L << house->HeapID);
 
 			if (ScenarioInit) {
-				Control.Allies &= !(1L << house->HeapID);
+				Control.Allies &= ~(1UL << house->HeapID);
 			}
 
 			Recalc_Threat_Regions();
@@ -1670,10 +1671,10 @@ void HouseClass::Make_Enemy(HouseClass * house, bool announce)
 				broken = true;
 
 				if (ScenarioInit) {
-					Control.Allies &= ~(1L << HeapID);
+					house->Control.Allies &= ~(1UL << HeapID);
 				}
 				house->Recalc_Threat_Regions();
-				house->Add_Anger(1, house);
+				house->Add_Anger(1, this);
 			}
 
 			if (Session.Type != GAME_NORMAL && !ScenarioInit && IsHuman) {
@@ -1690,6 +1691,7 @@ void HouseClass::Make_Enemy(HouseClass * house, bool announce)
 			}
 		}
 
+		Add_Anger(1, house);
 		Map.Reveal_Technos(false, false);
 	}
 }
@@ -2074,19 +2076,37 @@ void HouseClass::Special_Weapon_AI(SuperWeaponType id)
 // FUNCTION: GAMEMD 0x004FAE50
 bool HouseClass::Place_Special_Blast(SuperWeaponType id, Cell const & cell)
 {
-	SuperClass * super = SuperWeapon[id];
+	SuperClass * super = House_Super_At(this, id);
+	if (!super) return false;
 	SuperClass * linked = NULL;
 
+	if ((super->Class->Type == SUPER_CHRONO_SPHERE || super->Class->Type == SUPER_CHRONO_WARP) &&
+		(cell == CELL_NONE || !Map.In_Radar(cell) || !Map.Is_Valid(cell))) return false;
+	if (super->Class->Type == SUPER_CHRONO_SPHERE && !Find_House_Super(this, SUPER_CHRONO_WARP)) return false;
 	if (super->Class->PostClick) {
-		linked = SuperWeapon[super->Class->PreDependent];
-		if (linked) {
-			super->ChronoMapCoords = linked->ChronoMapCoords;
+		const auto effect = static_cast<SuperWeaponType>(super->Class->PreDependent);
+		if (super->Class->Type == SUPER_CHRONO_WARP) {
+			// Several weapons can expose the same effect. The source is the
+			// one for which the first click actually selected a map cell.
+			for (int i = 0; i < SuperWeapon.Count(); ++i) {
+				auto *candidate = SuperWeapon[i];
+				if (!candidate || !candidate->Class || candidate->Class->Type != effect ||
+					!candidate->Is_Present() || candidate->ChronoMapCoords == CELL_NONE) continue;
+				if (!Map.In_Radar(candidate->ChronoMapCoords) || !Map.Is_Valid(candidate->ChronoMapCoords)) continue;
+				linked = candidate;
+				break;
+			}
+		} else {
+			linked = Find_House_Super(this, effect);
 		}
+		if (!linked || linked == super) return false;
+		super->ChronoMapCoords = linked->ChronoMapCoords;
 	}
 
 	super->Discharged(this == PlayerPtr, cell);
 
 	if (super->Class->PostClick && linked) {
+		linked->ChronoMapCoords = CELL_NONE;
 		linked->SetReadiness(false);
 		linked->Recharge(this == PlayerPtr);
 	}
@@ -2178,6 +2198,8 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 					builder->Transmit_Message(RADIO_HELLO, tech);
 					if (tech->Unlimbo(Coord(pos), DIR_N)) {
 						if (tech->Fetch_RTTI() == RTTI_BUILDING) {
+							// Failed placement must leave the tab hotkey linked to its ready building.
+							tech->ClearSidebarTabObject();
 							if (((BuildingClass *)tech)->SlaveManager) {
 								((BuildingClass *)tech)->SlaveManager->Building_Placed();
 							}
@@ -2422,7 +2444,7 @@ bool HouseClass::Does_Enemy_Building_Exist(StructType btype) const
 }
 
 // FUNCTION: GAMEMD 0x004FBD80
-TechnoTypeClass const * HouseClass::Suggest_New_Object(RTTIType objecttype, bool kennel) const
+TechnoTypeClass const * HouseClass::Suggest_New_Object(RTTIType objecttype, bool naval) const
 {
 	switch (objecttype) {
 		case RTTI_AIRCRAFT:
@@ -2433,11 +2455,10 @@ TechnoTypeClass const * HouseClass::Suggest_New_Object(RTTIType objecttype, bool
 			return(NULL);
 
 		case RTTI_UNIT:
-		case RTTI_UNITTYPE:
-			if (BuildUnit != UNIT_NONE) {
-				return(UnitTypes[BuildUnit]);
-			}
-			return(NULL);
+		case RTTI_UNITTYPE: {
+			const UnitType type = naval ? BuildNavalUnit : BuildUnit;
+			return unsigned(type) < unsigned(UnitTypes.Count()) ? UnitTypes[type] : nullptr;
+		}
 
 		case RTTI_INFANTRY:
 		case RTTI_INFANTRYTYPE:
@@ -2947,44 +2968,43 @@ void HouseClass::Recalc_Center(void)
 		ZoneInfo[zone].InfantryDefense = 0;
 	}
 	if (CurBuildings > 0) {
-		int x = 0;
-		int y = 0;
-		int count = 0;
+		const auto onMap = [](const BuildingClass *b) {
+			return b && !b->IsInLimbo && b->Strength > 0 && Map.In_Radar(b->PositionCoord);
+		};
+		long long x = 0, y = 0, count = 0;
 		int index;
 		int bcount = Buildings.Count();
 		for (index = 0; index < bcount; index++) {
 			BuildingClass const * b = Buildings[index];
-			if (b != NULL && !b->IsInLimbo && b->Strength > 0) {
-				int weight = (b->Class->Cost_Of(this) / 1000) + 1;
-				for (int i = 0; i < weight; i++) {
-					x += b->Center_Coord().X;
-					y += b->Center_Coord().Y;
-					count++;
-				}
+			if (onMap(b)) {
+				const long long weight = (b->Class->Cost_Of(this) / 1000) + 1;
+				if (weight <= 0) continue;
+				const Coord center = b->Center_Coord();
+				x += center.X * weight;
+				y += center.Y * weight;
+				count += weight;
 			}
 		}
 		if (count > 0) {
-			x /= count;
-			y /= count;
-			Cell cell = Coord(x, y).As_Cell();
+			Cell cell = Coord(static_cast<int>(x / count), static_cast<int>(y / count)).As_Cell();
 			cell = Map.Nearby_Location(cell, SPEED_FOOT, -1, MZONE_NORMAL, false, Point2D(1, 1), false, false, false, true, Cell(0, 0), false, false);
 			BaseSpawnCell = cell;
 		}
 		if (count > 1) {
-			int radius = 0;
+			long long radius = 0;
 			int index;
 			int bcount = Buildings.Count();
 			for (index = 0; index < bcount; index++) {
 				BuildingClass const * b = Buildings[index];
-				if (b != NULL && !b->IsInLimbo && b->Strength > 0) {
+				if (onMap(b)) {
 					radius += Center_Of_Base().Distance_To(b->Center_Coord());
 				}
 			}
-			Radius = MAX(radius / count, 2 * CELL_LEPTON_W);
+			Radius = MAX(static_cast<int>(radius / count), 2 * CELL_LEPTON_W);
 			bcount = Buildings.Count();
 			for (int index3 = 0; index3 < bcount; index3++) {
 				BuildingClass const * b = Buildings[index3];
-				if (b != NULL && !b->IsInLimbo && b->Strength > 0) {
+				if (onMap(b)) {
 					ZoneType z = Which_Zone(b->Center_Coord());
 					if (z != ZONE_NONE) {
 						ZoneInfo[z].ArmorDefense += b->Anti_Armor();
@@ -3011,8 +3031,10 @@ int HouseClass::Expert_AI(void)
 
 				for (HousesType house = HOUSE_FIRST; house < Houses.Count(); house++) {
 					HouseClass * h = Houses[house];
-					if (h != this && !h->Class->IsMultiplayPassive && !h->IsDefeated) {
-						int value = (Center_Of_Base() - center).Length();
+					if (!Is_Ally(h) && !h->Class->IsMultiplayPassive && !h->IsDefeated) {
+						const Coord target = h->Center_Of_Base();
+						if (target == COORD_NONE) continue;
+						int value = (target - center).Length();
 						if (value < close) {
 							enemy = h;
 							close = value;
@@ -3030,9 +3052,8 @@ int HouseClass::Expert_AI(void)
 	if (Enemy != HOUSE_NONE) {
 		HouseClass * h = Houses[Enemy];
 
-		if (h->IsDefeated) {
+		if (h->IsDefeated || Is_Ally(h)) {
 			Clear_Anger(h);
-			Enemy = HOUSE_NONE;
 		}
 	}
 
@@ -3252,8 +3273,7 @@ bool HouseClass::AI_Raise_Money(UrgencyType urgency)
 		if (bptr != NULL && bptr->Can_Demolish()) {
 			char level = bptr->UpgradeLevel;
 			if (level != 0) {
-				int cost = bptr->Upgrades[level - 1]->GetRefund(this, true);
-				Credits += cost;
+				if (auto upgrade = bptr->Upgrades[level - 1]) Credits += upgrade->GetRefund(this, true);
 				bptr->Remove_Upgrade();
 				RecalcPower = true;
 				RecalcRadar = true;
@@ -3276,11 +3296,13 @@ bool HouseClass::AI_Raise_Money(UrgencyType urgency)
 				}
 			}
 			BuildUnit = UNIT_NONE;
+			BuildNavalUnit = UNIT_NONE;
 			BuildInfantry = INFANTRY_NONE;
 			BuildAircraft = AIRCRAFT_NONE;
 			BuildStructure = STRUCT_NONE;
 			if (build_harvester) {
-				BuildUnit = Get_First_Ownable(Rule->HarvesterUnit)->HeapID;
+				const auto *harvester = Get_First_Ownable(Rule->HarvesterUnit);
+				if (harvester) Pending_Unit(harvester->Naval) = harvester->HeapID;
 				ProductionMode = UNITS;
 			} else if (build_weapons) {
 				int next = Base.Next_Buildable_Index();
@@ -3365,7 +3387,7 @@ int HouseClass::AI_Building(void)
 
 		if (node->Type == STOP) return(TICKS_PER_SECOND);
 		BuildingTypeClass * b = BuildingTypes[node->Type];
-		if (b->Drain + Drain > Power - PowerSurplus && !Rule->BuildConst.Is_In_List(b) && b->Drain > 0
+		if (static_cast<long long>(b->Drain) + Drain + PowerSurplus > Power && !Rule->BuildConst.Is_In_List(b) && b->Drain > 0
 				&& PowerBlackoutTimer == 0 && !IsBeingDrained) {
 			BuildingTypeClass const * choice;
 			if (ActLike == HOUSE_GOOD) {
@@ -3390,271 +3412,152 @@ int HouseClass::AI_Building(void)
 			return(1);
 		}
 
-		if (b->PowersUpToLevel <= 0 && b->PowersUpToLevel == -1 && node->CellID != CELL_NONE && b->PowersUpBuilding[0]) {
-			char const * upgrade_name = b->PowersUpBuilding;
-			BuildingClass * existing_building = Map[node->CellID].Cell_Building();
-			BuildingTypeClass * powerup = BuildingTypes[BuildingTypeClass::From_Name(upgrade_name)];
-			if (existing_building == NULL) {
-				node->CellID = Cell(0, 0);
-			} else if (existing_building->Class != powerup) {
-				node->CellID = Cell(0, 0);
-			} else if ((existing_building->Class->PowersUpToLevel == -1 && existing_building->UpgradeLevel >= existing_building->Class->Upgrades)
-					|| (existing_building->Class->PowersUpToLevel > 0 && existing_building->UpgradeLevel > 0)) {
-				node->CellID = Cell(0, 0);
-			}
+		if (node->CellID != CELL_NONE && b->PowersUpBuilding[0]) {
+			auto host = Map[node->CellID].Cell_Building();
+			if (!host || !host->Can_Upgrade(b, this)) node->CellID = Cell(0, 0);
 		}
 		BuildStructure = node->Type;
 	}
 	return(TICKS_PER_SECOND);
 }
 
-// FUNCTION: GAMEMD 0x004FEA60
-int HouseClass::AI_Unit(void)
+namespace {
+struct ProductionChoice {
+	int earliest = -1;
+	int firstFrame = INT_MAX;
+	int peak = 0;
+	std::vector<int> best;
+
+	void Offer(int index, int count, int frame)
+	{
+		if (earliest == -1 || frame < firstFrame) {
+			firstFrame = frame;
+			earliest = index;
+		}
+		if (count > peak) {
+			best.clear();
+			peak = count;
+		}
+		if (count == peak) best.push_back(index);
+	}
+
+	int Pick(int earliestChance) const
+	{
+		if (Random_Double(0, INT_MAX - 1) < earliestChance / 100.0) return earliest;
+		return best.empty() ? -1 : best[Random_Pick(0, int(best.size()) - 1)];
+	}
+};
+
+// Unit, aircraft and infantry production use the same team demand logic.
+// Size the table from the loaded rules. Type indices can exceed 99 in mods.
+template<class Types, class Objects>
+void Collect_Production_Choices(HouseClass *owner, RTTIType kind, const Types &types, const Objects &objects,
+	ProductionChoice *normal, ProductionChoice *naval = nullptr)
 {
-	if (BuildUnit != UNIT_NONE) return(TICKS_PER_SECOND);
+	struct Demand { int count = 0; int frame = INT_MAX; };
+	std::vector<Demand> demand(types.Count());
+	for (int i = 0; i < Teams.Count(); ++i) {
+		const auto *team = Teams[i];
+		if (!team || team->House != owner || !team->Class || !team->Class->TaskForce) continue;
+		if ((!team->Class->IsReinforcable || team->IsFullStrength) &&
+			(team->IsForcedActive || team->IsHasBeen)) continue;
 
-	UnitTypeClass const * harvtype = Get_First_Ownable(Rule->HarvesterUnit);
-	if (harvtype != NULL) {
-		int gatherers = CountResourceGatherers;
-		int wanted = Rule->HarvestersPerRefinery[Difficulty] * CountResourceDestinations;
-		if (FirstBuildableFromArray(Rule->BuildRefinery) == NULL) {
-			wanted = Rule->AISlaveMinerNumber[Difficulty];
+		// Count missing members directly, without allocating one pointer
+		// for every requested unit or subtracting the same recruit twice.
+		const auto *force = team->Class->TaskForce;
+		if (unsigned(force->ClassCount) > MAX_TEAM_CLASSCOUNT) continue;
+		int missing[MAX_TEAM_CLASSCOUNT]{};
+		for (int slot = 0; slot < force->ClassCount; ++slot) {
+			missing[slot] = force->Members[slot].Quantity;
 		}
-		if (IQ >= Rule->IQHarvester && !IsTiberiumShort && !Is_Human_Player() && wanted > gatherers) {
-			if ((unsigned int)harvtype->Level <= (unsigned int)Control.TechLevel) {
-				BuildUnit = harvtype->HeapID;
-				return(TICKS_PER_SECOND);
-			}
-		}
-	} else if (CountResourceGatherers < Rule->AISlaveMinerNumber[Difficulty]) {
-		BuildingTypeClass const * ref = (BuildingTypeClass const *)FirstBuildableFromArray(Rule->BuildRefinery);
-		if (ref != NULL && ref->UndeploysInto != NULL) {
-			BuildUnit = ref->UndeploysInto->HeapID;
-			return(TICKS_PER_SECOND);
-		}
-	}
-
-	int i;
-	int counter[100];
-	int value[ARRAY_SIZE(counter)];
-	memset(counter, 0x00, sizeof(counter));
-	for (i = 0; i < ARRAY_SIZE(value); i++) {
-		value[i] = 0x7FFFFFFF;
-	}
-
-	for (i = 0; i < Teams.Count(); i++) {
-		TeamClass * tptr = Teams[i];
-		if (tptr != NULL) {
-
-			int val = tptr->CreationFrame;
-
-			if (((tptr->Class->IsReinforcable && !tptr->IsFullStrength) || (!tptr->IsForcedActive && !tptr->IsHasBeen)) && tptr->House == this) {
-				TEAM_MEMBER_LIST _members;
-				tptr->Team_Members(_members);
-
-				for (int subindex = 0; subindex < _members.Count(); subindex++) {
-
-					UnitTypeClass const * memtype = (UnitTypeClass const *)_members[subindex];
-
-					if (memtype->RTTI == RTTI_UNITTYPE) {
-						counter[memtype->HeapID]++;
-						if (val < value[memtype->HeapID]) {
-							value[memtype->HeapID] = val;
-						}
-					}
+		const auto *member = team->Member;
+		for (int n = 0; member && n < Technos.Count(); ++n, member = member->Member) {
+			for (int slot = 0; slot < force->ClassCount; ++slot) {
+				if (missing[slot] > 0 && force->Members[slot].Class == member->TClass) {
+					--missing[slot];
+					break;
 				}
 			}
 		}
-	}
-
-	for (int oindex = 0; oindex < Units.Count(); oindex++) {
-		UnitClass * obj = Units[oindex];
-		if (obj != NULL && counter[obj->Class->HeapID] > 0 && obj->Is_Recruitable(this)) {
-			counter[obj->Class->HeapID]--;
+		for (int slot = 0; slot < force->ClassCount; ++slot) {
+			const auto *type = force->Members[slot].Class;
+			if (missing[slot] <= 0 || !type || type->RTTI != kind) continue;
+			const int index = type->Fetch_Heap_ID();
+			if (unsigned(index) >= demand.size() || types[index] != type) continue;
+			auto &need = demand[index];
+			need.count += MIN(missing[slot], INT_MAX - need.count);
+			need.frame = MIN(need.frame, team->CreationFrame);
 		}
 	}
 
-	int bestval = -1;
-	int bestcount = 0;
-	UnitType lasttype = UNIT_NONE;
-	int lastval = 0x7FFFFFFF;
-	UnitType bestlist[ARRAY_SIZE(counter)];
-	for (UnitType type = UnitType(0); type < UnitTypes.Count(); type++) {
-		if (counter[type] > 0 && Can_Build(UnitTypes[type], false, false) && UnitTypes[type]->Cost_Of(this) <= Available_Money()) {
-			if (bestval == -1 || bestval < counter[type]) {
-				bestval = counter[type];
-				bestcount = 0;
-			}
-			bestlist[bestcount++] = type;
-
-			if (lasttype == UNIT_NONE || value[type] < lastval) {
-				lasttype = type;
-				lastval = value[type];
-			}
+	for (int i = 0; i < objects.Count(); ++i) {
+		auto *object = objects[i];
+		if (!object || !object->Class || object->IsSinking || (object->IsRocking && !object->IsAttackedByLocomotor)) continue;
+		const int index = object->Class->HeapID;
+		if (unsigned(index) < demand.size() && demand[index].count && object->Is_Recruitable(owner)) {
+			--demand[index].count;
 		}
 	}
 
-	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
-		BuildUnit = lasttype;
-	} else {
-		if (bestcount) {
-			BuildUnit = bestlist[Random_Pick(0, bestcount-1)];
+	const long credits = owner->Available_Money();
+	for (int i = 0; i < types.Count(); ++i) {
+		auto *type = types[i];
+		if (!type || !demand[i].count) continue;
+		auto *choice = kind == RTTI_UNITTYPE && type->Naval ? naval : normal;
+		if (!choice || !owner->Can_Build(type, false, false) || type->Cost_Of(owner) > credits) continue;
+		choice->Offer(i, demand[i].count, demand[i].frame);
+	}
+}
+}
+
+// FUNCTION: GAMEMD 0x004FEA60
+int HouseClass::AI_Unit(void)
+{
+	if (BuildUnit != UNIT_NONE && BuildNavalUnit != UNIT_NONE) return TICKS_PER_SECOND;
+
+	UnitTypeClass const *harvester = Get_First_Ownable(Rule->HarvesterUnit);
+	if (harvester && Pending_Unit(harvester->Naval) == UNIT_NONE) {
+		int wanted = Rule->HarvestersPerRefinery[Difficulty] * CountResourceDestinations;
+		if (!FirstBuildableFromArray(Rule->BuildRefinery)) wanted = Rule->AISlaveMinerNumber[Difficulty];
+		if (IQ >= Rule->IQHarvester && !IsTiberiumShort && !Is_Human_Player() && wanted > CountResourceGatherers &&
+			unsigned(harvester->Level) <= unsigned(Control.TechLevel)) {
+			Pending_Unit(harvester->Naval) = harvester->HeapID;
 		}
+	} else if (!harvester && CountResourceGatherers < Rule->AISlaveMinerNumber[Difficulty]) {
+		const auto *refinery = static_cast<const BuildingTypeClass *>(FirstBuildableFromArray(Rule->BuildRefinery));
+		if (refinery && refinery->UndeploysInto && Pending_Unit(refinery->UndeploysInto->Naval) == UNIT_NONE)
+			Pending_Unit(refinery->UndeploysInto->Naval) = refinery->UndeploysInto->HeapID;
 	}
 
-	return(TICKS_PER_SECOND);
+	ProductionChoice land, sea;
+	Collect_Production_Choices(this, RTTI_UNITTYPE, UnitTypes, Units,
+		BuildUnit == UNIT_NONE ? &land : nullptr, BuildNavalUnit == UNIT_NONE ? &sea : nullptr);
+	const int chance = Rule->FillEarliestTeamProbability[Difficulty];
+	if (BuildUnit == UNIT_NONE) BuildUnit = static_cast<UnitType>(land.Pick(chance));
+	if (BuildNavalUnit == UNIT_NONE && !sea.best.empty()) BuildNavalUnit = static_cast<UnitType>(sea.Pick(chance));
+	return TICKS_PER_SECOND;
 }
 
 // FUNCTION: GAMEMD 0x004FEEE0
 int HouseClass::AI_Infantry(void)
 {
-	if (BuildInfantry != INFANTRY_NONE) return(TICKS_PER_SECOND);
-
-	int i;
-	int counter[100];
-	int value[ARRAY_SIZE(counter)];
-	memset(counter, 0x00, sizeof(counter));
-	for (i = 0; i < ARRAY_SIZE(value); i++) {
-		value[i] = 0x7FFFFFFF;
+	if (BuildInfantry == INFANTRY_NONE) {
+		ProductionChoice choice;
+		Collect_Production_Choices(this, RTTI_INFANTRYTYPE, InfantryTypes, Infantry, &choice);
+		BuildInfantry = static_cast<InfantryType>(choice.Pick(Rule->FillEarliestTeamProbability[Difficulty]));
 	}
-
-	for (i = 0; i < Teams.Count(); i++) {
-		TeamClass * tptr = Teams[i];
-		if (tptr != NULL) {
-
-			int val = tptr->CreationFrame;
-
-			if (((tptr->Class->IsReinforcable && !tptr->IsFullStrength) || (!tptr->IsForcedActive && !tptr->IsHasBeen)) && tptr->House == this) {
-				TEAM_MEMBER_LIST _members;
-				tptr->Team_Members(_members);
-
-				for (int subindex = 0; subindex < _members.Count(); subindex++) {
-
-					InfantryTypeClass const * memtype = (InfantryTypeClass const *)_members[subindex];
-
-					if (memtype->RTTI == RTTI_INFANTRYTYPE) {
-						counter[memtype->HeapID]++;
-						if (val < value[memtype->HeapID]) {
-							value[memtype->HeapID] = val;
-						}
-					}
-				}
-			}
-		}
-	}
-
-	for (int oindex = 0; oindex < Infantry.Count(); oindex++) {
-		InfantryClass * obj = Infantry[oindex];
-		if (obj != NULL && counter[obj->Class->HeapID] > 0 && obj->Is_Recruitable(this)) {
-			counter[obj->Class->HeapID]--;
-		}
-	}
-
-	int bestval = -1;
-	int bestcount = 0;
-	InfantryType lasttype = INFANTRY_NONE;
-	int lastval = 0x7FFFFFFF;
-	InfantryType bestlist[ARRAY_SIZE(counter)];
-	for (InfantryType type = InfantryType(0); type < InfantryTypes.Count(); type++) {
-		if (counter[type] > 0 && Can_Build(InfantryTypes[type], false, false) && InfantryTypes[type]->Cost_Of(this) <= Available_Money()) {
-			if (bestval == -1 || bestval < counter[type]) {
-				bestval = counter[type];
-				bestcount = 0;
-			}
-			bestlist[bestcount++] = type;
-
-			if (lasttype == INFANTRY_NONE || value[type] < lastval) {
-				lasttype = type;
-				lastval = value[type];
-			}
-		}
-	}
-
-	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
-		BuildInfantry = lasttype;
-	} else {
-		if (bestcount) {
-			BuildInfantry = bestlist[Random_Pick(0, bestcount-1)];
-		}
-	}
-
-	return(TICKS_PER_SECOND);
+	return TICKS_PER_SECOND;
 }
 
 // FUNCTION: GAMEMD 0x004FF210
 int HouseClass::AI_Aircraft(void)
 {
-	if (BuildAircraft != AIRCRAFT_NONE) return(TICKS_PER_SECOND);
-
-	int i;
-	int counter[100];
-	int value[ARRAY_SIZE(counter)];
-	memset(counter, 0x00, sizeof(counter));
-	for (i = 0; i < ARRAY_SIZE(value); i++) {
-		value[i] = 0x7FFFFFFF;
+	if (BuildAircraft == AIRCRAFT_NONE) {
+		ProductionChoice choice;
+		Collect_Production_Choices(this, RTTI_AIRCRAFTTYPE, AircraftTypes, Aircraft, &choice);
+		BuildAircraft = static_cast<AircraftType>(choice.Pick(Rule->FillEarliestTeamProbability[Difficulty]));
 	}
-
-	for (i = 0; i < Teams.Count(); i++) {
-		TeamClass * tptr = Teams[i];
-		if (tptr != NULL) {
-
-			int val = tptr->CreationFrame;
-
-			if (((tptr->Class->IsReinforcable && !tptr->IsFullStrength) || (!tptr->IsForcedActive && !tptr->IsHasBeen)) && tptr->House == this) {
-				TEAM_MEMBER_LIST _members;
-				tptr->Team_Members(_members);
-
-				for (int subindex = 0; subindex < _members.Count(); subindex++) {
-
-					AircraftTypeClass const * memtype = (AircraftTypeClass const *)_members[subindex];
-
-					if (memtype->RTTI == RTTI_AIRCRAFTTYPE) {
-						counter[memtype->HeapID]++;
-						if (val < value[memtype->HeapID]) {
-							value[memtype->HeapID] = val;
-						}
-					}
-				}
-			}
-		}
-	}
-
-	for (int oindex = 0; oindex < Aircraft.Count(); oindex++) {
-		AircraftClass * obj = Aircraft[oindex];
-		if (obj != NULL && counter[obj->Class->HeapID] > 0 && obj->Is_Recruitable(this)) {
-			counter[obj->Class->HeapID]--;
-		}
-	}
-
-	int bestval = -1;
-	int bestcount = 0;
-	AircraftType lasttype = AIRCRAFT_NONE;
-	int lastval = 0x7FFFFFFF;
-	AircraftType bestlist[ARRAY_SIZE(counter)];
-	for (AircraftType type = AircraftType(0); type < AircraftTypes.Count(); type++) {
-		if (counter[type] > 0 && Can_Build(AircraftTypes[type], false, false) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
-			if (bestval == -1 || bestval < counter[type]) {
-				bestval = counter[type];
-				bestcount = 0;
-			}
-			bestlist[bestcount++] = type;
-
-			if (lasttype == AIRCRAFT_NONE || value[type] < lastval) {
-				lasttype = type;
-				lastval = value[type];
-			}
-		}
-	}
-
-	if (Random_Double(0, 0x7FFFFFFE) < Rule->FillEarliestTeamProbability[Difficulty] / 100.0) {
-		BuildAircraft = lasttype;
-	} else {
-		if (bestcount) {
-			BuildAircraft = bestlist[Random_Pick(0, bestcount-1)];
-		}
-	}
-
-	return(TICKS_PER_SECOND);
+	return TICKS_PER_SECOND;
 }
 
 // FUNCTION: GAMEMD 0x004FF540
@@ -4229,7 +4132,7 @@ HRESULT STDMETHODCALLTYPE HouseClass::All_To_Hunt(void)
 					techno->QueueMission(MISSION_HUNT, false);
 				} else if (techno->Fetch_RTTI() == RTTI_BUILDING) {
 					if (techno->GetOccupantCount() > 0) {
-						((BuildingClass *)techno)->Eject_Occupants(true, false);
+						((BuildingClass *)techno)->Eject_Occupants(BuildingClass::GarrisonExit::Hunt);
 					}
 				}
 			}
@@ -4640,7 +4543,6 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 		CountResourceDestinations--;
 	}
 
-	Map.OnTechnoDestroyed(techno);
 
 	if (techno->Techno_Type_Class()->PowersUnit && techno != NULL && techno->Fetch_RTTI() == RTTI_BUILDING) {
 		BuildingClass * bptr = As_Building(techno);
@@ -4796,6 +4698,9 @@ HouseClass * HouseClass::House_From_HousesType(int index)
 void HouseClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+	crc(BuildUnit);
+	crc(BuildNavalUnit);
+	crc(PowerSurplus);
 	crc(Difficulty);
 	crc(Class->House);
 	crc(FirepowerBias);
@@ -4860,13 +4765,11 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 	}
 	StartingUnits.Clear();
 
-	for (index = 0; index < PowerEventConnectionPoints.Count(); index++) {
-		while (PowerEventConnectionPoints[index]->Release() > 0U) {
-			;
-		}
-		PowerEventConnectionPoints[index] = NULL;
-	}
-	PowerEventConnectionPoints.Clear();
+	// The constructor installed a live connection point. It belongs to this
+	// process and must survive loading so power notifications still work.
+	AngerNodes.Clear();
+	ScoutNodes.Clear();
+	HouseTags.Clear();
 
 	while (SuperWeapon.Count()) {
 		delete SuperWeapon[0];
@@ -4875,25 +4778,23 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new(this) HouseClass(NoInitClass());
-
 		BaseClass * base = &Base;
-		base->Load(stream);
+		if (FAILED(base->Load(stream))) return STG_E_READFAULT;
 
-		BQuantity.Load(stream);
-		UQuantity.Load(stream);
-		IQuantity.Load(stream);
-		AQuantity.Load(stream);
+		if (FAILED(BQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(UQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(IQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(AQuantity.Load(stream))) return STG_E_READFAULT;
 
-		ABQuantity.Load(stream);
-		AUQuantity.Load(stream);
-		AIQuantity.Load(stream);
-		AAQuantity.Load(stream);
+		if (FAILED(ABQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(AUQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(AIQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(AAQuantity.Load(stream))) return STG_E_READFAULT;
 
-		PBQuantity.Load(stream);
-		PUQuantity.Load(stream);
-		PIQuantity.Load(stream);
-		PAQuantity.Load(stream);
+		if (FAILED(PBQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(PUQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(PIQuantity.Load(stream))) return STG_E_READFAULT;
+		if (FAILED(PAQuantity.Load(stream))) return STG_E_READFAULT;
 
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&InfantryFactory);
@@ -4915,312 +4816,29 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 			DropshipLoadouts[index].Swizzle();
 		}
 
-		int count;
+		// Bind only permanent slots. Partially decoded lists are safe to
+		// destroy if a later field fails and the active match is restored.
+		if (FAILED(save::ReadReferences(stream, SuperWeapon)) ||
+			FAILED(save::ReadReferences(stream, HouseTags)) ||
+			FAILED(save::ReadRecords(stream, AngerNodes)) ||
+			FAILED(save::ReadRecords(stream, ScoutNodes)) ||
+			FAILED(save::ReadReferences(stream, ConYards)) ||
+			FAILED(save::ReadReferences(stream, Buildings)) ||
+			FAILED(save::ReadReferences(stream, UnitRepairStations)) ||
+			FAILED(save::ReadReferences(stream, Grinders)) ||
+			FAILED(save::ReadReferences(stream, Absorbers)) ||
+			FAILED(save::ReadReferences(stream, Bunkers)) ||
+			FAILED(save::ReadReferences(stream, Occupiables)) ||
+			FAILED(save::ReadReferences(stream, CloningVats)) ||
+			FAILED(save::ReadReferences(stream, SecretLabs)) ||
+			FAILED(save::ReadReferences(stream, PsychicDetectionBuildings)) ||
+			FAILED(save::ReadReferences(stream, FactoryPlants)) ||
+			FAILED(save::ReadRecords(stream, StartingUnits))) return save::Error(stream);
 
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			SuperClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			SuperWeapon.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			TagClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			HouseTags.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			AngerStruct node;
-			result = stream->Read(&node, sizeof(node), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			AngerNodes.Add(node);
-		}
-		for (index = 0; index < AngerNodes.Count(); index++) {
-			Swizzle_Pointer(&AngerNodes[index].House);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			ScoutStruct node;
-			result = stream->Read(&node, sizeof(node), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			ScoutNodes.Add(node);
-		}
-		for (index = 0; index < ScoutNodes.Count(); index++) {
-			Swizzle_Pointer(&ScoutNodes[ScoutNodes.Count() - 1].House);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			ConYards.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			Buildings.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			UnitRepairStations.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			Grinders.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			Absorbers.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			Bunkers.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			Occupiables.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			CloningVats.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			SecretLabs.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			PsychicDetectionBuildings.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			BuildingClass * ptr = NULL;
-			result = stream->Read(&ptr, sizeof(ptr), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			FactoryPlants.Add(ptr);
-		}
-
-		count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-		while (count--) {
-			StartingTechnoStruct * unit = new StartingTechnoStruct;
-			TechnoTypeClass const * type = NULL;
-			result = stream->Read(&type, sizeof(type), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			short x;
-			result = stream->Read(&x, sizeof(x), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			short y;
-			result = stream->Read(&y, sizeof(y), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			unit->Type = type;
-			unit->CellID.X = x;
-			unit->CellID.Y = y;
-			StartingUnits.Add(unit);
-		}
-
-		for (index = 0; index < SuperWeapon.Count(); index++) {
-			Swizzle_Pointer(&SuperWeapon[index]);
-		}
-
-		for (index = 0; index < HouseTags.Count(); index++) {
-			Swizzle_Pointer(&HouseTags[index]);
-		}
-
-		for (index = 0; index < ConYards.Count(); index++) {
-			Swizzle_Pointer(&ConYards[index]);
-		}
-
-		for (index = 0; index < Buildings.Count(); index++) {
-			Swizzle_Pointer(&Buildings[index]);
-		}
-
-		for (index = 0; index < UnitRepairStations.Count(); index++) {
-			Swizzle_Pointer(&UnitRepairStations[index]);
-		}
-
-		for (index = 0; index < Grinders.Count(); index++) {
-			Swizzle_Pointer(&Grinders[index]);
-		}
-
-		for (index = 0; index < Absorbers.Count(); index++) {
-			Swizzle_Pointer(&Absorbers[index]);
-		}
-
-		for (index = 0; index < Bunkers.Count(); index++) {
-			Swizzle_Pointer(&Bunkers[index]);
-		}
-
-		for (index = 0; index < Occupiables.Count(); index++) {
-			Swizzle_Pointer(&Occupiables[index]);
-		}
-
-		for (index = 0; index < CloningVats.Count(); index++) {
-			Swizzle_Pointer(&CloningVats[index]);
-		}
-
-		for (index = 0; index < SecretLabs.Count(); index++) {
-			Swizzle_Pointer(&SecretLabs[index]);
-		}
-
-		for (index = 0; index < PsychicDetectionBuildings.Count(); index++) {
-			Swizzle_Pointer(&PsychicDetectionBuildings[index]);
-		}
-
-		for (index = 0; index < FactoryPlants.Count(); index++) {
-			Swizzle_Pointer(&FactoryPlants[index]);
-		}
-
-		for (index = 0; index < StartingUnits.Count(); index++) {
-			Swizzle_Pointer(&StartingUnits[index]->Type);
-		}
-
-		int hasaigen = false;
-		result = stream->Read(&hasaigen, sizeof(hasaigen), NULL);
+		bool hasaigen = false;
+		result = save::Read(stream, hasaigen);
 		if (SUCCEEDED(result) && hasaigen) {
-			result = OleLoadFromStream(stream, IID_IAIHouse, (void **)&AIGeneral);
+			result = save::LoadObject(stream, IID_IAIHouse, (void **)&AIGeneral);
 		}
 	}
 	return(result);
@@ -5236,229 +4854,229 @@ HRESULT STDMETHODCALLTYPE HouseClass::Save(IStream * stream, BOOL cleardirty)
 	if (SUCCEEDED(result)) {
 
 		BaseClass * base = &Base;
-		base->Save(stream);
+		if (FAILED(base->Save(stream))) return STG_E_WRITEFAULT;
 
-		BQuantity.Save(stream);
-		UQuantity.Save(stream);
-		IQuantity.Save(stream);
-		AQuantity.Save(stream);
+		if (FAILED(BQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(UQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(IQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(AQuantity.Save(stream))) return STG_E_WRITEFAULT;
 
-		ABQuantity.Save(stream);
-		AUQuantity.Save(stream);
-		AIQuantity.Save(stream);
-		AAQuantity.Save(stream);
+		if (FAILED(ABQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(AUQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(AIQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(AAQuantity.Save(stream))) return STG_E_WRITEFAULT;
 
-		PBQuantity.Save(stream);
-		PUQuantity.Save(stream);
-		PIQuantity.Save(stream);
-		PAQuantity.Save(stream);
+		if (FAILED(PBQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(PUQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(PIQuantity.Save(stream))) return STG_E_WRITEFAULT;
+		if (FAILED(PAQuantity.Save(stream))) return STG_E_WRITEFAULT;
 
 		count = SuperWeapon.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&SuperWeapon[index], sizeof(SuperWeapon[index]), NULL);
+			result = save::Write(stream, SuperWeapon[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = HouseTags.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&HouseTags[index], sizeof(HouseTags[index]), NULL);
+			result = save::Write(stream, HouseTags[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = AngerNodes.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&AngerNodes[index], sizeof(AngerNodes[index]), NULL);
+			result = save::Write(stream, AngerNodes[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = ScoutNodes.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&ScoutNodes[index], sizeof(ScoutNodes[index]), NULL);
+			result = save::Write(stream, ScoutNodes[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = ConYards.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&ConYards[index], sizeof(ConYards[index]), NULL);
+			result = save::Write(stream, ConYards[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = Buildings.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&Buildings[index], sizeof(Buildings[index]), NULL);
+			result = save::Write(stream, Buildings[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = UnitRepairStations.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&UnitRepairStations[index], sizeof(UnitRepairStations[index]), NULL);
+			result = save::Write(stream, UnitRepairStations[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = Grinders.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&Grinders[index], sizeof(Grinders[index]), NULL);
+			result = save::Write(stream, Grinders[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = Absorbers.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&Absorbers[index], sizeof(Absorbers[index]), NULL);
+			result = save::Write(stream, Absorbers[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = Bunkers.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&Bunkers[index], sizeof(Bunkers[index]), NULL);
+			result = save::Write(stream, Bunkers[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = Occupiables.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&Occupiables[index], sizeof(Occupiables[index]), NULL);
+			result = save::Write(stream, Occupiables[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = CloningVats.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&CloningVats[index], sizeof(CloningVats[index]), NULL);
+			result = save::Write(stream, CloningVats[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = SecretLabs.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&SecretLabs[index], sizeof(SecretLabs[index]), NULL);
+			result = save::Write(stream, SecretLabs[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = PsychicDetectionBuildings.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&PsychicDetectionBuildings[index], sizeof(PsychicDetectionBuildings[index]), NULL);
+			result = save::Write(stream, PsychicDetectionBuildings[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = FactoryPlants.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&FactoryPlants[index], sizeof(FactoryPlants[index]), NULL);
+			result = save::Write(stream, FactoryPlants[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = StartingUnits.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 		for (index = 0; index < count; index++) {
 			StartingTechnoStruct * unit = StartingUnits[index];
-			result = stream->Write(unit, sizeof(unit->Type), NULL);
+			result = save::Write(stream, unit->Type);
 			if (FAILED(result)) {
 				return(result);
 			}
-			result = stream->Write(&unit->CellID.X, sizeof(unit->CellID.X), NULL);
+			result = save::Write(stream, unit->CellID.X);
 			if (FAILED(result)) {
 				return(result);
 			}
-			result = stream->Write(&unit->CellID.Y, sizeof(unit->CellID.Y), NULL);
+			result = save::Write(stream, unit->CellID.Y);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
-		int hasaigen = AIGeneral != NULL;
-		result = stream->Write(&hasaigen, sizeof(hasaigen), NULL);
+		bool hasaigen = AIGeneral != NULL;
+		result = save::Write(stream, hasaigen);
 		if (SUCCEEDED(result) && hasaigen) {
 			IPersistStreamPtr ptr(AIGeneral);
-			result = OleSaveToStream(ptr, stream);
+			result = save::SaveObject(stream, ptr);
 		}
 	}
 	return(result);
@@ -5492,6 +5110,7 @@ WaypointPathClass * HouseClass::Ensure_Path(PathType path)
 // FUNCTION: GAMEMD 0x00504790
 void HouseClass::Add_Anger(int level, HouseClass const * house)
 {
+	if (!house || (level > 0 && Is_Ally(house))) return;
 	int i;
 
 	for (i = 0; i < AngerNodes.Count(); i++) {
@@ -6611,6 +6230,13 @@ void HouseClass::Recalc_Power_Drain(void)
 
 	IsBeingDrained = drained;
 
+	PowerSurplus = 0;
+	if (Rule->EnablePowerSurplus) {
+		const int scale = Rule->PowerSurplusScaleToDrainAmount;
+		const long long target = scale > 0 ? static_cast<long long>(Rule->PowerSurplus) * Drain / scale : Rule->PowerSurplus;
+		PowerSurplus = static_cast<int>(target > INT_MAX ? INT_MAX : target < INT_MIN ? INT_MIN : target);
+	}
+
 	if ((int)PowerBlackoutTimer != 0 || IsBeingDrained) {
 		Power = 0;
 	}
@@ -6667,7 +6293,7 @@ void HouseClass::Recalc_Spy_Satellite(void)
 	int count = Buildings.Count();
 	for (int i = 0; i < count; i++) {
 		BuildingClass * b = Buildings[i];
-		if (b && b->Class->SpySat && !b->IsInLimbo && b->IsDown) {
+		if (b && b->IsActive && !b->IsInLimbo && b->IsDown && b->Has_Spy_Satellite()) {
 			if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
 			if (b->CurrentMission != MISSION_DECONSTRUCTION && b->MissionQueue != MISSION_DECONSTRUCTION) {
 				if (!b->IsBeingWarpedOut()) {
@@ -6680,7 +6306,6 @@ void HouseClass::Recalc_Spy_Satellite(void)
 					}
 					return;
 				}
-				break;
 			}
 		}
 	}
@@ -7327,7 +6952,7 @@ void HouseClass::AI_Takeover(void)
 		int count = Base.Nodes.Count();
 		while (l < count) {
 			if (Base.Nodes[l].Type == STRUCT_NONE) {
-				if (building->Class == Rule->WallTower) {
+				if (building->Class == Rule->WallTower && building->UpgradeLevel > 0 && building->Upgrades[building->UpgradeLevel - 1]) {
 					Base.Nodes.Insert_After(l, BaseNodeClass(building->Upgrades[building->UpgradeLevel - 1]->HeapID, building->PositionCoord.As_Cell()));
 					Base.Nodes[l].Type = building->Class->HeapID;
 					Base.Nodes[l].CellID = building->PositionCoord.As_Cell();
@@ -7344,13 +6969,13 @@ void HouseClass::AI_Takeover(void)
 	}
 
 	int node_index = 0;
-	int power_add = 0;
-	int drain_add = 0;
+	long long power_add = 0;
+	long long drain_add = 0;
 	bcount = Buildings.Count();
 	for (index = 0; index < bcount; index++) {
 		BuildingClass * building = Buildings[index];
 		if (!building->IsInLimbo && building->Class->Drain < 0
-			&& !(building->PositionCoord.As_Cell() == Base.Nodes[1].CellID)
+			&& (Base.Nodes.Count() <= 1 || building->PositionCoord.As_Cell() != Base.Nodes[1].CellID)
 			&& building->Class->Who_Can_Build_Me(true, false, true, this)) {
 
 			int count = Base.Nodes.Count();
@@ -7374,8 +6999,8 @@ void HouseClass::AI_Takeover(void)
 
 	if (stricmp(Class->IniName, "GDI") == 0) {
 		int bindex = 0;
-		int power = 0;
-		int drain = 0;
+		long long power = 0;
+		long long drain = 0;
 		for (index = 0; index < ::Buildings.Count(); index++) {
 			BuildingClass * building = ::Buildings[index];
 			if (building->House == this && !building->IsInLimbo && building->Class == Rule->GDIPowerPlant && building->UpgradeLevel > 0) {

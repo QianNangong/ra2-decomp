@@ -279,6 +279,7 @@ bool OwnerTalkClass::Start_Router(unsigned char * ip)
 		result = FALSE;
 		while (timer) {
 			Call_Back();
+			length = sizeof(buffer);
 			if (Ipx.Get_Lobby_Message(buffer, &length, &address, &product_id) && buffer[0] == TALK_HELLO) {
 				result = TRUE;
 				DebugString("Received TALK_HELLO from router\n");
@@ -298,7 +299,10 @@ void OwnerTalkClass::Handle_Router_Messages(void)
 	unsigned short product_id;
 
 	if (Frame > 0) {
-		while (Ipx.Get_Lobby_Message(&LobbyMessageBuffer, &length, &address, &product_id)) {
+		while (true) {
+			length = sizeof(LobbyMessageBuffer);
+			if (!Ipx.Get_Lobby_Message(&LobbyMessageBuffer, &length, &address, &product_id)) break;
+			if (length != sizeof(LobbyMessageBuffer)) continue;
 			if (LobbyMessageBuffer.Command != TALK_ADDRESS_CHANGE) {
 				DebugString("Got spurious message %d from the router\n", LobbyMessageBuffer.Command);
 			} else {

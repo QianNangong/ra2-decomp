@@ -4,6 +4,13 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "d2d_display.h"
+#include "display_viewport.h"
+#include "windlg.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/game_driver.h"
+#include "saveload.h"
+#endif
 #include "init.h"
 #include "firewall.h"
 #include "_bench.h"
@@ -135,6 +142,7 @@
 #include "wonline.h"
 #include "worlddom.h"
 #include "wspipx.h"
+#include "lanconfig.h"
 #include "wsproto.h"
 #include "wspudp.h"
 #include "wwfont.h"
@@ -230,7 +238,6 @@ void __fastcall Init_Vocs(INIClass & ini);
 void __fastcall Init_Vox_List(INIClass & ini);
 void __fastcall Speech_Free_All(void);
 void Init_Game_Modes(void);
-namespace Game { extern bool bVideoBackBuffer; }
 extern int AudioAllowed;
 extern ShapeSet const * StartupMouseShapes;
 extern bool HasAllocatedMouseCursorShapes;
@@ -247,7 +254,9 @@ static void Init_Mouse(void)
 	Map.Set_Default_Mouse(MOUSE_NORMAL, false);
 	Call_Back();
 }
+#if RA2_REQUIRE_CD
 static bool Init_CDROM_Access(void);
+#endif
 
 
 void __cdecl DebugStringNoPrefix(char const * text, ...);
@@ -281,11 +290,13 @@ int Init_Game(int, char *[])
 	DebugStringNoPrefix(" ...OK\n");
 	DebugString("Init Mouse\n");
 	Init_Mouse();
+#if RA2_REQUIRE_CD
 	DebugString("Init CDROM\n");
 	if (!Init_CDROM_Access()) {
 		DebugString("Failed to initialize CDROM access!\n");
 		return 1;
 	}
+#endif
 	DebugString("Init Secondary Mixfiles.....");
 	if (!Init_Secondary_Mixfiles()) {
 		DebugStringNoPrefix(" ...Failed!!!\n");
@@ -316,7 +327,7 @@ int Init_Game(int, char *[])
 
 	DebugString("Reading SOUNDMD.INI\n");
 	CCFileClass voc_file("SOUNDMD.INI");
-	if (!voc_file.Is_Available()) {
+	if (!voc_file.Require()) {
 		DebugString("Failed to find SOUNDMD.INI!\n");
 		return -1;
 	}
@@ -330,7 +341,7 @@ int Init_Game(int, char *[])
 
 	DebugString("Reading EVAMD.INI\n");
 	CCFileClass eva_file("EVAMD.INI");
-	if (!eva_file.Is_Available()) {
+	if (!eva_file.Require()) {
 		DebugString("Failed to find EVAMD.INI!\n");
 		return -1;
 	}
@@ -344,7 +355,7 @@ int Init_Game(int, char *[])
 
 	DebugString("Reading THEMEMD.INI\n");
 	CCFileClass theme_file("THEMEMD.INI");
-	if (!theme_file.Is_Available()) {
+	if (!theme_file.Require()) {
 		DebugString("Failed to find THEMEMD.INI!\n");
 		return -1;
 	}
@@ -376,8 +387,9 @@ int Init_Game(int, char *[])
 		BuildingTypeClass *type = BuildingTypes[building];
 		type->Read_INI(*RuleINI);
 	}
-	while (AudioGetTime() < TitlePageEndTime) {
-	}
+#ifndef RA2_GAME_TESTS
+	while (AudioGetTime() < TitlePageEndTime) Sleep(1);
+#endif
 	Play_First_Run_Intro();
 	Session.MaxPlayers = Rule->MaxPlayers;
 	GadgetClass::Set_Color_Scheme(DEFAULT_GADGET_SCHEME);
@@ -407,7 +419,11 @@ int Init_Game(int, char *[])
 // FUNCTION: GAMEMD 0x0052CB50
 void Play_First_Run_Intro(void)
 {
+#ifdef RA2_GAME_TESTS
+	if (GameTest::FullMovies) {
+#else
 	if (Special.IsFromInstall) {
+#endif
 		Play_Movie("A00_F00E", THEME_NONE, true, true, true, false);
 	}
 	Darken_Surface(NULL, true);
@@ -507,8 +523,12 @@ bool Init_Rules(void)
 
 	if (!found) {
 		CCFileClass file("RULESMD.INI");
+		if (!file.Require()) return false;
 		CCINIClass * rule = new CCINIClass;
-		rule->Load(file, false, false);
+		if (!rule->Load(file, false, false)) {
+			delete rule;
+			return false;
+		}
 		Rules.Add_Head(rule);
 	}
 
@@ -517,7 +537,7 @@ bool Init_Rules(void)
 	}
 
 	CCFileClass art_file("ARTMD.INI");
-	if (!ArtINI.Load(art_file, false, false)) {
+	if (!art_file.Require() || !ArtINI.Load(art_file, false, false)) {
 		DebugString("Failed to load ARTMD.INI!\n");
 		return false;
 	}
@@ -913,17 +933,28 @@ static CampaignType Choose_Campaign(void)
 		SetWindowLong(dialog, DWL_USER, (LONG)&pick);
 		Center_Window_Within_Window(dialog, MainWindow);
 		OwnerDraw::Display_Dialog(dialog);
+#ifdef RA2_GAME_TESTS
+		const DWORD test_start = GetTickCount();
+#endif
 		while (!pick.Done && OwnerDraw::Dialog_Message_Handler() != true) {
+#ifdef RA2_GAME_TESTS
+			if (GetTickCount() - test_start > 650) {
+				GameTest::Capture(L"campaign-select.png");
+				if (UseCampaignList) {
+					SendDlgItemMessage(dialog, IDC_LIST, LB_SETCURSEL, GameTest::Soviet ? 1 : 0, 0);
+					GameTest::Click_Control(IDC_CAMPAIGN_LOAD);
+				} else {
+					GameTest::Click_Control(GameTest::Soviet ? IDC_CAMPAIGN_SOVIET : IDC_CAMPAIGN_ALLIED);
+				}
+				if (!pick.Done) break;
+			}
+#endif
 			if (PendingSideVoc != VOC_NONE && CampaignAudioTime < AudioGetTime()) {
 				CampaignAudio.Stop();
 				VocClass::PlayGlobal(PendingSideVoc, 1.0f, AUDIO_PAN_CENTER, &CampaignAudio);
 				PendingSideVoc = VOC_NONE;
 			}
-			if (SurfacesRestored) {
-				SurfacesRestored = false;
-				Darken_Surface(NULL, true);
-				Update_Visible_Surface(false, HiddenSurface);
-			}
+			Title_Screen_Restore(false);
 		}
 		OwnerDraw::End_Dialog(dialog);
 	}
@@ -1081,12 +1112,11 @@ restart:
 					wchar_t const * text = StringTable::LoadString("GUI:ExitAreYouSure", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C6);
 					wchar_t const * ok = StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C7);
 					wchar_t const * cancel = StringTable::LoadString("GUI:Cancel", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C8);
-					Darken_Surface(NULL, true);
 					if (WWMessageBox().Process(text, ok, cancel, NULL) == 0) {
 						selection = SEL_EXIT;
 						Options.Save_Settings();
 					} else {
-						Darken_Surface(NULL, true);
+						Darken_Surface(NULL, false);
 						selection = SEL_NONE;
 					}
 					break;
@@ -1129,9 +1159,6 @@ restart:
 
 					Theme.Stop();
 
-					if (!HicolorFlag) {
-						Set_Palette(BlackPalette, FADE_PALETTE_SLOW);
-					}
 
 					return(false);
 				}
@@ -1140,6 +1167,9 @@ restart:
 					new (&Environment) EnvironmentClass;
 
 					Scen->Campaign = Choose_Campaign();
+#ifdef RA2_GAME_TESTS
+					if (Scen->Campaign != CAMPAIGN_NONE) DebugString("TEST campaign selected\n");
+#endif
 					if (Scen->Campaign == CAMPAIGN_NONE) {
 						process = true;
 						selection = SEL_SINGLE_PLAYER;
@@ -1185,6 +1215,9 @@ restart:
 						process = false;
 						gameloaded = true;
 					} else {
+#ifdef RA2_GAME_TESTS
+						if (GameTest::Load) GameTest::Finished = true;
+#endif
 						selection = SEL_SINGLE_PLAYER;
 					}
 					break;
@@ -1258,9 +1291,6 @@ restart:
 								case WONLINE_DOWNLOAD_PATCH:
 									Theme.Stop(true);
 
-									if (!HicolorFlag) {
-										Set_Palette(BlackPalette, FADE_PALETTE_SLOW);
-									}
 
 									if (PacketTransport != NULL) {
 										delete PacketTransport;
@@ -1367,24 +1397,24 @@ restart:
 		}
 	}
 
+#ifdef RA2_LAN_TESTS
+	if (Session.Type != GAME_SKIRMISH || !GameTest::Prepare_Lan()) return false;
+#endif
 	if (Session.Type == GAME_INTERNET) {
 		Set_Chat_Auto_Reply(true, StringTable::LoadString("TXT_AWAY_LOADING", NULL, "D:\\ra2mdpost\\Init.CPP", 0xBB1));
 	}
 
 	Keyboard->Clear();
 
-	Init_Random();
-	Planning_Reset_State();
-
 	if (!gameloaded && !Session.LoadGame) {
+		// A restored game already owns its simulation RNG and plan state.
+		Init_Random();
+		Planning_Reset_State();
 		DebugString("About to load a %d player game.\n", Session.Players.Count());
 
 		Hide_Mouse();
 
 		if (selection != SEL_CAMPAIGN_GAME) {
-			if (!HicolorFlag) {
-				Set_Palette(BlackPalette, FADE_PALETTE_MEDIUM, Call_Back);
-			}
 
 			HiddenSurface->Fill(0);
 			Update_Visible_Surface(true, HiddenSurface);
@@ -1449,9 +1479,6 @@ restart:
 	Call_Back();
 	Hide_Mouse();
 
-	if (!HicolorFlag) {
-		Set_Palette(BlackPalette, FADE_PALETTE_MEDIUM, Call_Back);
-	}
 
 	HiddenSurface->Fill(0);
 	Update_Visible_Surface(true, HiddenSurface);
@@ -1473,13 +1500,13 @@ restart:
 	return(true);
 }
 
-static inline HWND Child_At(HWND window, LPARAM lparam)
+static inline HWND Child_At(HWND window, LPARAM lparam, bool hit_test = false)
 {
-	POINT pt = { LOWORD(lparam), HIWORD(lparam) };
-	RECT rect;
-	GetWindowRect(window, &rect);
-	pt.x -= rect.left;
-	pt.y -= rect.top;
+	POINT pt = {short(LOWORD(lparam)), short(HIWORD(lparam))};
+	if (hit_test) {
+		pt = Display::LogicalScreenPoint(lparam);
+		ScreenToClient(window, &pt);
+	}
 	return ChildWindowFromPointEx(window, pt, CWP_SKIPINVISIBLE);
 }
 
@@ -1533,9 +1560,10 @@ BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 			}
 			break;
 
+		case WM_MOUSEMOVE:
 		case WM_NCHITTEST:
 			if (CampaignPressedButton == NULL) {
-				HWND child = Child_At(window, lparam);
+				HWND child = Child_At(window, lparam, message == WM_NCHITTEST);
 				if (child) {
 					int id = GetDlgCtrlID(child);
 					if (CampaignHoverID != id) {
@@ -1796,6 +1824,15 @@ bool Parse_Command_Line(int argc, char * argv[])
 	Debug_Map = false;
 
 	for (int index = 1; index < argc; index++) {
+		// Preserve the spelling of an explicitly configured media path.
+		if (_strnicmp(argv[index], "-CD", 3) == 0) {
+			char *path = argv[index] + 3;
+			if (*path == '=') ++path;
+			if (!*path && index + 1 < argc && argv[index + 1][0] != '-') path = argv[++index];
+			CD::Override_Swap(true);
+			if (*path) CDFileClass::Set_Search_Drives(path);
+			continue;
+		}
 		char * string = strupr(argv[index]);
 
 		if (stricmp("-jabber", string) == 0) {
@@ -1838,45 +1875,19 @@ bool Parse_Command_Line(int argc, char * argv[])
 			continue;
 		}
 
-		if (strstr(string, "-CD")) {
-			CD::Override_Swap(true);
-			CDFileClass::Set_Search_Drives(&string[3]);
+		if (strncmp(string, "-DESTNET", 8) == 0) {
+			const char *address = string + 8;
+			if (*address == '=') ++address;
+			unsigned long peer;
+			if (!lan::Parse_IPv4(address, peer) || !lan::Private_IPv4(peer)) return false;
+			strcpy_s(lan::DestinationOverride, address);
 			continue;
 		}
 
-		if (strstr(string, "-DESTNET")) {
-			NetNumType net;
-			NetNodeType node;
-
-			int i = 0;
-			char * p = strtok(string + 8, ".");
-			while (p) {
-				int x;
-				sscanf(p, "%x", &x);
-				if (i < 4) {
-					net[i] = (char)x;
-				} else {
-					node[i-4] = (char)x;
-				}
-				i++;
-				p = strtok(NULL, ".");
-			}
-
-			if (i >= 4) {
-				Session.IsBridge = 1;
-				memset(node, 0xff, 6);
-				Session.BridgeNet = IPXAddressClass(net, node, 0);
-			}
-			continue;
-		}
-
-		if (strstr(string, "-SOCKET")) {
-			unsigned short socket;
-			socket = (unsigned short)(atoi(string + strlen("SOCKET")));
-			socket += (unsigned short)0x4000;
-			if (socket >= 0x4000 && socket < 0x8000) {
-				Ipx.Set_Socket(socket);
-			}
+		if (strncmp(string, "-SOCKET", 7) == 0) {
+			const char *index_text = string + 7;
+			if (*index_text == '=') ++index_text;
+			if (!lan::Parse_Socket(index_text, lan::SocketOverride)) return false;
 			continue;
 		}
 
@@ -1918,18 +1929,12 @@ bool Parse_Command_Line(int argc, char * argv[])
 			continue;
 		}
 
-		if (isdigit(string[1])) {
-			sscanf(string, "-%dX%d", &Options.ScreenWidth, &Options.ScreenHeight);
-			continue;
-		}
 		if (strcmp(string, "-480") == 0) {
+			Options.ScreenWidth = 640;
 			Options.ScreenHeight = 480;
 			continue;
 		}
-		if (strcmp(string, "-16") == 0) {
-			HicolorFlag = true;
-			continue;
-		}
+		if (string[0] == '-' && Display::ParseMode(string + 1, Options.ScreenWidth, Options.ScreenHeight)) continue;
 		if (stricmp(string, "-WIN") == 0) {
 			WindowedMode = true;
 			continue;
@@ -2014,7 +2019,7 @@ void __fastcall Darken_Surface(Surface * surface, bool update)
 	int width = surface->Get_Width();
 	int height = surface->Get_Height();
 	Rect rect(0, 0, width, height);
-	BSurface * image = new BSurface(width, height, 2);
+	BSurface * image = new BSurface(width, height, sizeof(Pixel32));
 	Fill_Surface_Rect(image, &rect, false);
 	surface->Blit_From(*image, false, true);
 	delete image;
@@ -2111,33 +2116,33 @@ bool Init_Bootstrap_Mixfiles(void)
 		}
 	}
 
-	GameMDMix = new MFCD("RA2MD.MIX", &FastKey);
+	GameMDMix = MFCD::Open_Required("RA2MD.MIX", &FastKey);
 	if (GameMDMix == NULL) {
 		return(false);
 	}
-	GameMix = new MFCD("RA2.MIX", &FastKey);
+	GameMix = MFCD::Open_Required("RA2.MIX", &FastKey);
 	if (GameMix == NULL) {
 		return(false);
 	}
 
 	DebugStringNoPrefix(" CACHE.MIX");
-	CacheMDMix = new MFCD("CACHEMD.MIX", &FastKey);
+	CacheMDMix = MFCD::Open_Required("CACHEMD.MIX", &FastKey);
 	if ((CacheMDMix == NULL) || (MFCD::Cache("CACHEMD.MIX") == false)) {
 		return(false);
 	}
 
 	DebugStringNoPrefix(" CACHE.MIX");
-	CacheMix = new MFCD("CACHE.MIX", &FastKey);
+	CacheMix = MFCD::Open_Required("CACHE.MIX", &FastKey);
 	if ((CacheMix == NULL) || (MFCD::Cache("CACHE.MIX") == false)) {
 		return(false);
 	}
 
 	DebugStringNoPrefix(" CACHE.MIX");
-	LocalMDMix = new MFCD("LOCALMD.MIX", &FastKey);
+	LocalMDMix = MFCD::Open_Required("LOCALMD.MIX", &FastKey);
 	if (LocalMDMix == NULL) {
 		return(false);
 	}
-	LocalMix = new MFCD("LOCAL.MIX", &FastKey);
+	LocalMix = MFCD::Open_Required("LOCAL.MIX", &FastKey);
 	if (LocalMix == NULL) {
 		return(false);
 	}
@@ -2169,15 +2174,29 @@ unsigned char * FileSystem::GRFXTXT_PAL;
 SHPStruct * FileSystem::GRFXTXT_SHP;
 ConvertClass * FileSystem::GRFXTXT_Convert;
 
+// A wildcard is only for discovery. Keep the actual path so archives
+// in MIXFILES or on an explicitly configured media path can be reopened.
+static void Open_Archive_Set(char const *pattern, MFCD *&first, DynamicVectorClass<MFCD *> &more)
+{
+	char path[MAX_PATH];
+	strcpy_s(path, pattern);
+	if (!CDFileClass::Find_First_File(path)) return;
+	do {
+		auto *archive = new MFCD(path, &FastKey);
+		if (!archive->Is_Valid_Archive()) delete archive;
+		else if (!first) first = archive;
+		else more.Add(archive);
+	} while (CDFileClass::Find_Next_File(path));
+	CDFileClass::Find_Close();
+}
+
 // FUNCTION: GAMEMD 0x00530460
 bool Init_Secondary_Mixfiles(void)
 {
 	char name[_MAX_PATH];
 	int cd;
 
-	if (CCFileClass("CONQMD.MIX").Is_Available()) {
-		ConquerMDMix = new MFCD("CONQMD.MIX", &FastKey);
-	}
+	ConquerMDMix = MFCD::Open_Required("CONQMD.MIX", &FastKey);
 	DebugStringNoPrefix(" CONQMD.MIX");
 	if (ConquerMDMix == NULL) return false;
 
@@ -2201,51 +2220,21 @@ bool Init_Secondary_Mixfiles(void)
 	}
 	IsoGenericMix = new MFCD("ISOGEN.MIX", &FastKey);
 
-	if (CCFileClass("CONQUER.MIX").Is_Available()) {
-		ConquerMix = new MFCD("CONQUER.MIX", &FastKey);
-	}
+	ConquerMix = MFCD::Open_Required("CONQUER.MIX", &FastKey);
 	DebugStringNoPrefix(" CONQUER.MIX");
 	if (ConquerMix == NULL) return false;
-	if (CCFileClass("CAMEOMD.MIX").Is_Available()) {
-		CameoMDMix = new MFCD("CAMEOMD.MIX", &FastKey);
-	}
+	CameoMDMix = MFCD::Open_Required("CAMEOMD.MIX", &FastKey);
 	DebugStringNoPrefix(" CAMEOMD.MIX");
 	if (CameoMDMix == NULL) return false;
-	if (CCFileClass("CAMEO.MIX").Is_Available()) {
-		CameoMix = new MFCD("CAMEO.MIX", &FastKey);
-	}
+	CameoMix = MFCD::Open_Required("CAMEO.MIX", &FastKey);
 	DebugStringNoPrefix(" CAMEO.MIX");
 	if (CameoMix == NULL) return false;
 
-	cd = CD::Get_Current_Disk(TIMER_SECOND) + 1;
+	cd = CD::Is_Override_Swap() ? 0 : CD::Get_Current_Disk(TIMER_SECOND) + 1;
 	if (CD::Is_Override_Swap() == true) {
-		strcpy(name, "MAPSMD*.MIX");
-		if (CDFileClass::Find_First_File(name) == true) {
-			DebugStringNoPrefix(" %s", name);
-			MapsMDMix = new MFCD(name, &FastKey);
-			while (CDFileClass::Find_Next_File(name) == true) {
-				DebugStringNoPrefix(" %s", name);
-				MFCD * mix = new MFCD(name, &FastKey);
-				if (mix != NULL) {
-					ExpandMapsMix.Add(mix);
-				}
-			}
-			CDFileClass::Find_Close();
-		} else {
-			strcpy(name, "MAPS*.MIX");
-			if (CDFileClass::Find_First_File(name) == true) {
-				DebugStringNoPrefix(" %s", name);
-				MapsMix = new MFCD(name, &FastKey);
-				while (CDFileClass::Find_Next_File(name) == true) {
-					DebugStringNoPrefix(" %s", name);
-					MFCD * mix = new MFCD(name, &FastKey);
-					if (mix != NULL) {
-						ExpandMapsMix.Add(mix);
-					}
-				}
-				CDFileClass::Find_Close();
-			}
-		}
+		Open_Archive_Set("MAPSMD*.MIX", MapsMDMix, ExpandMapsMix);
+		if (!MapsMDMix) Open_Archive_Set("MIXFILES\\MAPSMD*.MIX", MapsMDMix, ExpandMapsMix);
+		Open_Archive_Set("MAPS??.MIX", MapsMix, ExpandMapsMix);
 	} else {
 		sprintf(name, "MAPSMD%02d.MIX", cd);
 		if (CCFileClass(name).Is_Available()) {
@@ -2258,11 +2247,10 @@ bool Init_Secondary_Mixfiles(void)
 		}
 		DebugStringNoPrefix(" %s", name);
 	}
-	if (MapsMDMix == NULL) return false;
+	if (!MapsMDMix) MapsMDMix = MFCD::Open_Required("MAPSMD03.MIX", &FastKey);
+	if (!MapsMDMix) return false;
 
-	if (CCFileClass("MULTIMD.MIX").Is_Available()) {
-		MultiMDMix = new MFCD("MULTIMD.MIX", &FastKey);
-	}
+	MultiMDMix = MFCD::Open_Required("MULTIMD.MIX", &FastKey);
 	DebugStringNoPrefix(" MULTIMD.MIX");
 	if (MultiMDMix == NULL) return false;
 
@@ -2278,49 +2266,10 @@ bool Init_Secondary_Mixfiles(void)
 	Theme.Scan();
 
 	if (CD::Is_Override_Swap() == true) {
-		strcpy(name, "MOVMD*.MIX");
-		if (RawFileClass("MOVIES01.MIX").Is_Available()) {
-			strcpy(name, "MOVIES*.MIX");
-		}
-		if (RawFileClass("MIXFILES\\MOVIES01.MIX").Is_Available()) {
-			strcpy(name, "MIXFILES\\MOVIES*.MIX");
-		}
-		if (RawFileClass("MOVMD01.MIX").Is_Available()) {
-			strcpy(name, "MOVMD*.MIX");
-		}
-		if (RawFileClass("MIXFILES\\MOVMD01.MIX").Is_Available()) {
-			strcpy(name, "MIXFILES\\MOVMD*.MIX");
-		}
-		if (RawFileClass("MOVMD03.MIX").Is_Available()) {
-			strcpy(name, "MOVMD*.MIX");
-		}
-		if (RawFileClass("MIXFILES\\MOVMD03.MIX").Is_Available()) {
-			strcpy(name, "MIXFILES\\MOVMD*.MIX");
-		}
-		if (CDFileClass::Find_First_File(name) == true) {
-			DebugStringNoPrefix(" %s", name);
-			MoviesMix = new MFCD(name, &FastKey);
-			while (CDFileClass::Find_Next_File(name) == true) {
-				DebugStringNoPrefix(" %s", name);
-				MFCD * mix = new MFCD(name, &FastKey);
-				if (mix != NULL) {
-					MoviesMixLocal.Add(mix);
-				}
-			}
-			CDFileClass::Find_Close();
-		} else {
-			strcpy(name, "MOVIES*.MIX");
-			DebugStringNoPrefix(" %s", name);
-			MoviesMix = new MFCD(name, &FastKey);
-			while (CDFileClass::Find_Next_File(name) == true) {
-				DebugStringNoPrefix(" %s", name);
-				MFCD * mix = new MFCD(name, &FastKey);
-				if (mix != NULL) {
-					MoviesMixLocal.Add(mix);
-				}
-			}
-			CDFileClass::Find_Close();
-		}
+		Open_Archive_Set("MOVMD*.MIX", MoviesMix, MoviesMixLocal);
+		if (!MoviesMix) Open_Archive_Set("MIXFILES\\MOVMD*.MIX", MoviesMix, MoviesMixLocal);
+		Open_Archive_Set("MOVIES*.MIX", MoviesMix, MoviesMixLocal);
+		if (!MoviesMix) Open_Archive_Set("MIXFILES\\MOVIES*.MIX", MoviesMix, MoviesMixLocal);
 	} else {
 		sprintf(name, "MOVMD%02d.MIX", cd);
 		if (CCFileClass(name).Is_Available()) {
@@ -2333,7 +2282,7 @@ bool Init_Secondary_Mixfiles(void)
 		}
 		DebugStringNoPrefix(" %s", name);
 	}
-	return MoviesMix ? true : false;
+	return true;
 }
 
 
@@ -2395,16 +2344,16 @@ void Draw_Loading_Screen(void)
 	SHPStruct * shp = NULL;
 	ConvertClass * convert = NULL;
 
-	if (file.Is_Available()) {
-		pal = (PaletteClass *)Load_Alloc_Data(file);
+	if (file.Is_Available() && file.Size() >= 256 * sizeof(RGBClass)) {
+		pal = static_cast<PaletteClass *>(Load_Alloc_Data(file));
 		file.Close();
-		for (int index = 0; index < 256; index++) {
-			(*pal)[index] = RGBClass(
-				(unsigned char)((*pal)[index].Get_Red() << 2),
-				(unsigned char)((*pal)[index].Get_Green() << 2),
-				(unsigned char)((*pal)[index].Get_Blue() << 2));
-		}
-		if (pal != NULL) {
+		if (pal) {
+			for (int index = 0; index < 256; index++) {
+				(*pal)[index] = RGBClass(
+					(unsigned char)((*pal)[index].Get_Red() << 2),
+					(unsigned char)((*pal)[index].Get_Green() << 2),
+					(unsigned char)((*pal)[index].Get_Blue() << 2));
+			}
 			convert = new ConvertClass(*pal, GamePalette, *VisibleSurface, 1, false);
 			if (convert != NULL) {
 				shp = (SHPStruct *)FileSystem::LoadFile(VideoModeWidth == 640 ? "GLSSMD.SHP" : "GLSLMD.SHP", false);
@@ -2412,9 +2361,7 @@ void Draw_Loading_Screen(void)
 		}
 	}
 
-	RECT client;
-	GetClientRect(MainWindow, &client);
-	Rect bounds(0, 0, client.right - client.left, client.bottom - client.top);
+	Rect bounds = HiddenSurface->Get_Rect();
 	if (shp != NULL) {
 		Point2D pt((bounds.Width - shp->Get_Width()) / 2, (bounds.Height - shp->Get_Height()) / 2);
 		Draw_Shape(*HiddenSurface, *convert, (ShapeSet *)shp, 0, pt, bounds);
@@ -2428,42 +2375,36 @@ void Draw_Loading_Screen(void)
 	if (font) {
 		textpt.X = bounds.Width - font->String_Pixel_Width(text, 0) - 10;
 	}
-	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFF, TBLACK, TPF_TEXT);
+	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
 
 	text = StringTable::LoadString("GUI:WWBrand", NULL, "D:\\ra2mdpost\\Init.CPP", 0x134D);
 	if (font) {
 		textpt.X = bounds.Width - font->String_Pixel_Width(text, 0) - 10;
-		textpt.Y = textpt.Y + font->LineHeight + 3;
+		textpt.Y = textpt.Y + (font ? font->LineHeight : 0) + 3;
 	}
-	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFF, TBLACK, TPF_TEXT);
+	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
 
 	text = StringTable::LoadString("GUI:LoadingEx", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1357);
 	textpt.X = 10;
 	textpt.Y = 10;
-	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFF, TBLACK, TPF_TEXT);
+	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
 
 	text = StringTable::LoadString("GUI:TradeMarkTop", NULL, "D:\\ra2mdpost\\Init.CPP", 0x135E);
 	textpt.X = 10;
 	textpt.Y = bounds.Height - 40;
-	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFF, TBLACK, TPF_TEXT);
+	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
 
 	text = StringTable::LoadString("GUI:TradeMarkBottom", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1365);
 	textpt.X = 10;
-	textpt.Y = textpt.Y + font->LineHeight + 3;
-	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFF, TBLACK, TPF_TEXT);
+	textpt.Y = textpt.Y + (font ? font->LineHeight : 0) + 3;
+	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
 
 	Update_Visible_Surface(true, HiddenSurface);
 	TitlePageEndTime = AudioGetTime() + 5000;
 
-	if (pal != NULL) {
-		delete pal;
-	}
-	if (shp != NULL) {
-		delete shp;
-	}
-	if (convert != NULL) {
-		delete convert;
-	}
+	delete convert;
+	delete[] reinterpret_cast<char *>(pal);
+	// FileSystem::LoadFile returns borrowed data from the MIX cache.
 }
 
 // FUNCTION: GAMEMD 0x00531680
@@ -2563,7 +2504,7 @@ BOOL CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPAR
 			SendMessage(handle, OD_ADDSTRING, 0, (LPARAM)BlitInfo);
 			SendMessage(handle, OD_ADDSTRING, 0, (LPARAM)ProfileInfo);
 			Get_CPU_Type(cpu_type, mmx, NULL, 0);
-			sprintf(buffer, "MMX %s, Vendor: %s", mmx ? "Yes" : "No", &VendorID);
+			sprintf(buffer, "MMX %s, Vendor: %s", mmx ? "Yes" : "No", VendorID);
 			SendMessage(handle, OD_ADDSTRING, 0, (LPARAM)buffer);
 
 			Get_Language_Version(buffer);
@@ -2651,15 +2592,17 @@ int Main_Menu(unsigned int timeout)
 
 	CD::Set_Required_Disk(DISK_ANY);
 
+	DebugString("Create main menu\n");
 	dialog = OwnerDraw::Begin_Dialog(IDD_MAIN_MENU, (DLGPROC)Main_Menu_Dialog_Proc, 0);
 	if (dialog != NULL) {
 		SetWindowLong(dialog, DWL_USER, (LONG)&retval);
 		Center_Window_Within_Window(dialog, MainWindow);
+		Show_Title_Movie(dialog);
 		OwnerDraw::Display_Dialog(dialog);
 		SetFocus(MainWindow);
-
-		Show_Title_Movie(dialog);
-
+#ifdef RA2_GAME_TESTS
+		DWORD test_start = GetTickCount();
+#endif
 		do {
 			if (OwnerDraw::Dialog_Message_Handler()) {
 				retval = SEL_EXIT;
@@ -2675,6 +2618,20 @@ int Main_Menu(unsigned int timeout)
 					}
 				}
 			}
+#ifdef RA2_GAME_TESTS
+			if (GetTickCount() - test_start >= (GameTest::Selected ? 100u : 2400u)) {
+				DebugString("TEST main menu ready\n");
+				if (GameTest::Menus && GameTest::Begin_Shell_Check()) continue;
+				retval = SEL_EXIT;
+				if (!GameTest::Selected) {
+					GameTest::Capture(L"menu.png");
+					GameTest::Selected = true;
+					if (GameTest::Click_Control(IDC_SINGLE_PLAYER) && retval == SEL_SINGLE_PLAYER)
+						DebugString("TEST main menu button activated\n");
+					else retval = SEL_EXIT;
+				}
+			}
+#endif
 		} while (retval == SEL_NONE);
 
 		OwnerDraw::End_Dialog(dialog);
@@ -2733,8 +2690,14 @@ void Title_Screen_Restore(bool force)
 {
 	if (SurfacesRestored || force) {
 		SurfacesRestored = false;
-		Darken_Surface(NULL, true);
-		Update_Visible_Surface(false, HiddenSurface);
+		HWND dialog = WS_Top_Window();
+		// A full-screen menu already owns its background. Avoid publishing
+		// an empty frame between the movie, the backdrop and its controls.
+		if (!dialog || !IsWindowVisible(dialog)) {
+			Darken_Surface(NULL, true);
+			return;
+		}
+		RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 	}
 }
 
@@ -4052,30 +4015,8 @@ class ScreenCaptureCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
-			RECT win_rect;
-			
-			if (GetClientRect(MainWindow, &win_rect)) {
-			
-				POINT upper_left;
-				upper_left.x = win_rect.left;
-				upper_left.y = win_rect.top;
-			
-				if (!ClientToScreen(MainWindow, &upper_left)) {
-					return;
-				}
-			
-				POINT lower_right;
-				lower_right.x = win_rect.right;
-				lower_right.y = win_rect.bottom;
-			
-				if (!ClientToScreen(MainWindow, &lower_right)) {
-					return;
-				}
-			
-				Rect dest_rect(upper_left.x, upper_left.y, win_rect.right + 1, win_rect.bottom + 1);
-				dest_rect.Width = MIN(dest_rect.Width, HiddenSurface->Get_Width());
-				dest_rect.Height = MIN(dest_rect.Height, HiddenSurface->Get_Height());
-			
+			if (VisibleSurface && HiddenSurface) {
+				Rect dest_rect = VisibleSurface->Get_Rect();
 				Hide_Mouse();
 			
 				HiddenSurface->Blit_From(Rect(0, 0, HiddenSurface->Get_Width(), HiddenSurface->Get_Height()),
@@ -4349,114 +4290,36 @@ void Execute_Command(char const * name)
 	}
 }
 
-static inline int System_Memory_Flag(bool system_memory)
-{
-	if (system_memory) {
-		return(1);
-	}
-	return(0);
-}
-
 // FUNCTION: GAMEMD 0x00533FD0
-bool Allocate_Surfaces(const Rect & hidden_rect, const Rect & composite_rect, const Rect & tile_rect, const Rect & sidebar_rect, bool hidden_first)
+bool Allocate_Surfaces(const Rect &hidden_rect, const Rect &composite_rect, const Rect &tile_rect, const Rect &sidebar_rect, bool)
 {
-	DebugString("Allocating new surfaces\n");
-
-	if (AlternateSurface != NULL) {
-		DebugString("Deleting AlternateSurface\n");
-		delete AlternateSurface;
-		AlternateSurface = NULL;
-	}
-
-	if (HiddenSurface != NULL) {
-		DebugString("Deleting HiddenSurface\n");
-		delete HiddenSurface;
-		HiddenSurface = NULL;
-	}
-
-	if (CompositeSurface != NULL) {
-		DebugString("Deleting CompositeSurface\n");
-		delete CompositeSurface;
-		CompositeSurface = NULL;
-	}
-
-	if (TileSurface != NULL) {
-		DebugString("Deleting TileSurface\n");
-		delete TileSurface;
-		TileSurface = NULL;
-	}
-
-	if (SidebarSurface != NULL) {
-		DebugString("Deleting SidebarSurface\n");
-		delete SidebarSurface;
-		SidebarSurface = NULL;
-	}
-
-	bool tile_in_system = !Game::bVideoBackBuffer;
-	bool sidebar_in_system = !Options.AllowVRAMSidebar;
-
-	if (hidden_first && hidden_rect.Is_Valid()) {
-		HiddenSurface = new DSurface(hidden_rect.Width, hidden_rect.Height, false, false);
-		HiddenSurface->Fill(0);
-
-		DebugString("HiddenSurface (%dx%d) %s\n", hidden_rect.Width, hidden_rect.Height,
-					((DSurface *)HiddenSurface)->In_Video_Ram() ? "VRAM" : "SYSTEM MEMORY");
-	}
-
-	if (composite_rect.Is_Valid()) {
-		CompositeSurface = new DSurface(composite_rect.Width, composite_rect.Height, System_Memory_Flag(tile_in_system), true);
-		CompositeSurface->Fill(0);
-
-		DebugString("CompositeSurface (%dx%d) %s ENABLE_3D\n", composite_rect.Width, composite_rect.Height,
-					CompositeSurface->In_Video_Ram() ? "VRAM" : "SYSTEM MEMORY");
-	}
-
-	if (tile_rect.Is_Valid()) {
-		TileSurface = new DSurface(tile_rect.Width, tile_rect.Height, System_Memory_Flag(tile_in_system), true);
-		TileSurface->Fill(0);
-
-		DebugString("TileSurface (%dx%d) %s ENABLE_3D\n", tile_rect.Width, tile_rect.Height,
-					((DSurface *)TileSurface)->In_Video_Ram() ? "VRAM" : "SYSTEM MEMORY");
-	}
-
-	if ((CompositeSurface != NULL) && (TileSurface != NULL)) {
-		bool is_composite_surf_in_vram = CompositeSurface->In_Video_Ram();
-		bool is_tile_surf_in_vram = ((DSurface *)TileSurface)->In_Video_Ram();
-
-		if (is_composite_surf_in_vram ^ is_tile_surf_in_vram) {
-			delete CompositeSurface;
-			delete TileSurface;
-			DebugString("Moving TileSurface and CompositeSurface into system memory\n");
-			CompositeSurface = new DSurface(composite_rect.Width, composite_rect.Height, true, true);
-			TileSurface = new DSurface(tile_rect.Width, tile_rect.Height, true, true);
+	const Rect sizes[] = {hidden_rect, composite_rect, tile_rect, sidebar_rect, hidden_rect};
+	DSurface *pages[5] = {};
+	for (int i = 0; i < 5; ++i) {
+		if (!sizes[i].Is_Valid()) continue;
+		pages[i] = new DSurface(sizes[i].Width, sizes[i].Height);
+		if (!pages[i] || pages[i]->Is_Lost() || !pages[i]->Fill(0)) {
+			for (DSurface *page : pages) delete page;
+			return false;
 		}
 	}
 
-	if (sidebar_rect.Is_Valid()) {
-		SidebarSurface = new DSurface(sidebar_rect.Width, sidebar_rect.Height, System_Memory_Flag(sidebar_in_system), false);
-		SidebarSurface->Fill(0);
-
-		DebugString("SidebarSurface (%dx%d) %s\n", sidebar_rect.Width, sidebar_rect.Height,
-					((DSurface *)SidebarSurface)->In_Video_Ram() ? "VRAM" : "SYSTEM MEMORY");
-	}
-
-	if (!hidden_first && hidden_rect.Is_Valid()) {
-		HiddenSurface = new DSurface(hidden_rect.Width, hidden_rect.Height, false, false);
-		HiddenSurface->Fill(0);
-
-		DebugString("HiddenSurface (%dx%d) %s\n", hidden_rect.Width, hidden_rect.Height,
-					((DSurface *)HiddenSurface)->In_Video_Ram() ? "VRAM" : "SYSTEM MEMORY");
-	}
-
-	if (hidden_rect.Is_Valid()) {
-		AlternateSurface = new DSurface(hidden_rect.Width, hidden_rect.Height, true, false);
-		AlternateSurface->Fill(0);
-
-		DebugString("AlternateSurface (%dx%d) %s\n", hidden_rect.Width, hidden_rect.Height,
-					((DSurface *)AlternateSurface)->In_Video_Ram() ? "VRAM" : "SYSTEM MEMORY");
-	}
-
-	return(true);
+	if (LogicalSurface == HiddenSurface) LogicalSurface = pages[0];
+	else if (LogicalSurface == CompositeSurface) LogicalSurface = pages[1];
+	else if (LogicalSurface == TileSurface) LogicalSurface = pages[2];
+	else if (LogicalSurface == SidebarSurface) LogicalSurface = pages[3];
+	else if (LogicalSurface == AlternateSurface) LogicalSurface = pages[4];
+	delete HiddenSurface;
+	delete CompositeSurface;
+	delete TileSurface;
+	delete SidebarSurface;
+	delete AlternateSurface;
+	HiddenSurface = pages[0];
+	CompositeSurface = pages[1];
+	TileSurface = pages[2];
+	SidebarSurface = pages[3];
+	AlternateSurface = pages[4];
+	return true;
 }
 
 void __fastcall SHPUnloadAll(void);
@@ -4799,7 +4662,7 @@ bool __fastcall Prep_For_Side(int side)
 	}
 	int disk = side;
 	if (side == SIDE_NONE) {
-		int cd = DiskSwap::Get_Disk_ID(CDFileClass::Get_CD_Drive(), TIMER_SECOND);
+		int cd = CD::Is_Override_Swap() ? DISK_GDI : CD::Get_Current_Disk(TIMER_SECOND);
 		if (cd != DISK_GDI && cd != DISK_NOD) {
 			DebugString("     FAILED!  This was not disk one or two!!!\n");
 			return(false);
@@ -4831,25 +4694,15 @@ bool __fastcall Prep_For_Side(int side)
 
 	sprintf(name, "SIDEC%02dMD.MIX", disk + 1);
 	DebugString("     Initilizing %s\n", name);
+	// Some sides have only the base art, with no expansion override.
 	if (CCFileClass(name).Is_Available()) {
 		SideCMDMix = new MFCD(name, &FastKey);
+		if (!SideCMDMix->Is_Valid_Archive() || !SideCMDMix->Cache()) return false;
 	}
-	SideCMDMix->Cache();
 
 	sprintf(name, "SIDEC%02d.MIX", disk + 1);
-	DebugString("     Initilizing %s\n", name);
-	if (CCFileClass(name).Is_Available()) {
-		SideCMix = new MFCD(name, &FastKey);
-		if (SideCMix == NULL) {
-			DebugString("     FAILED!\n");
-			return(false);
-		}
-	}
-	if (SideCMix == NULL) {
-		DebugString("     FAILED!\n");
-		return(false);
-	}
-	SideCMix->Cache();
+	SideCMix = MFCD::Open_Required(name, &FastKey);
+	if (!SideCMix || !SideCMix->Cache()) return false;
 
 	sprintf(name, "SIDENC%02d.MIX", disk + 1);
 	DebugString("     Initilizing %s\n", name);
@@ -4861,7 +4714,7 @@ bool __fastcall Prep_For_Side(int side)
 	Select_Tooltip_Color(disk);
 
 	CCFileClass uimd("UIMD.INI");
-	if (UIMDINI.Load(uimd, false, false)) {
+	if (uimd.Require() && UIMDINI.Load(uimd, false, false)) {
 		Rule->Read_AdvancedCommandBar(UIMDINI, Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
 		Map.TabClass::Init_For_House();
 		return(true);
@@ -4933,7 +4786,6 @@ ThemeType Fetch_Main_Menu_Theme(void)
 	return(Theme.From_Name("INTRO"));
 }
 
-extern IDirectDraw * DirectDrawObject;
 extern int PerformanceProfile;
 int Get_CPU_Class(void);
 int Get_RDTSC_CPU_Speed(void);
@@ -4953,7 +4805,6 @@ int Get_Performance_Profile(void)
 		int mhz = Get_RDTSC_CPU_Speed();
 		int cpu_rating;
 		int ram_rating;
-		int vram_rating;
 		cpu_rating = 5;
 		switch (cpu_type) {
 			case CPU_CLASS_UNKNOWN:
@@ -4995,80 +4846,11 @@ int Get_Performance_Profile(void)
 		DebugString("Profile: RAM:%d (%dMb)\n", ram_rating, ram);
 		sprintf(RAMInfo, "RAM reported: %d Mb", ram);
 
-		unsigned int vram = 4;
-		vram_rating = 5;
-		if (DirectDrawObject != NULL) {
-			DDCAPS_DX3 caps;
-			caps.dwSize = sizeof(caps);
-			if (DirectDrawObject->GetCaps((LPDDCAPS)&caps, NULL) == 0) {
-				DWORD total = caps.dwVidMemTotal;
-				if (total <= caps.dwVidMemFree) {
-					total = caps.dwVidMemFree;
-				}
-				vram = (total + 0xFFFFF) >> 20;
-			}
-		}
-		if (vram >= 32) {
-			vram_rating = 10;
-		} else if (vram >= 16) {
-			vram_rating = 9;
-		} else if (vram >= 8) {
-			vram_rating = 7;
-		} else if (vram >= 4) {
-			vram_rating = 5;
-		} else if (vram <= 2) {
-			vram_rating = 3;
-		}
-		DebugString("Profile: VRAM:%d (%dMb)\n", vram_rating, vram);
-		sprintf(VRAMInfo, "VRAM reported: %d Mb", vram);
-
-		int blits = 0;
-		int speed_rating = 5;
-		if (TileSurface != NULL && ((DSurface *)TileSurface)->In_Video_Ram() && !((DSurface *)AlternateSurface)->In_Video_Ram()) {
-			Rect area = TileSurface->Get_Rect();
-			Rect other = AlternateSurface->Get_Rect();
-			if (area.Width >= other.Width) {
-				area.Width = other.Width;
-			}
-			if (area.Height >= other.Height) {
-				area.Height = other.Height;
-			}
-			if (area.Width >= 480) {
-				area.Width = 480;
-			}
-			if (area.Height >= 400) {
-				area.Height = 400;
-			}
-			for (int pass = 0; pass < 4; pass++) {
-				TileSurface->Blit_From(area, *AlternateSurface, area);
-				AlternateSurface->Blit_From(area, *TileSurface, area);
-				Sleep(0);
-			}
-			DWORD start = timeGetTime();
-			if ((start & 0xFF000000) != 0xFF) {
-				TileSurface->Blit_From(area, *AlternateSurface, area);
-				AlternateSurface->Blit_From(area, *TileSurface, area);
-				blits = 1;
-				while (timeGetTime() - start <= 1000 && blits <= 5000) {
-					TileSurface->Blit_From(area, *AlternateSurface, area);
-					AlternateSurface->Blit_From(area, *TileSurface, area);
-					blits++;
-				}
-				speed_rating = MAX(1, blits / 4);
-			}
-		}
-		DebugString("Profile: VRAM speed:%d (%d blits per second)\n", speed_rating, blits * 2);
-		sprintf(BlitInfo, "%d blits per second\n", blits * 2);
-
+		strcpy(VRAMInfo, "Direct2D presentation");
+		strcpy(BlitInfo, "CPU framebuffer");
 		PerformanceProfile = cpu_rating;
 		if (PerformanceProfile >= ram_rating) {
 			PerformanceProfile = ram_rating;
-		}
-		if (PerformanceProfile >= vram_rating) {
-			PerformanceProfile = vram_rating;
-		}
-		if (PerformanceProfile >= speed_rating) {
-			PerformanceProfile = speed_rating;
 		}
 		DebugString("Overall performance profile = %d\n", PerformanceProfile);
 		sprintf(ProfileInfo, "Profile: %d\n", PerformanceProfile);
@@ -5734,6 +5516,7 @@ int Get_Performance_Profile(void)
 
 
 
+#if RA2_REQUIRE_CD
 static bool Init_CDROM_Access(void)
 {
 	if (!CCFileClass::Is_There_Search_Drives()) {
@@ -5785,14 +5568,12 @@ static bool Init_CDROM_Access(void)
 	}
 	return true;
 }
+#endif
 
 static bool Bootstrap(void)
 {
 	int index;
 
-	if (!HicolorFlag) {
-		Set_Palette(BlackPalette, 0, NULL);
-	}
 
 	if (CD::Is_Override_Swap() == true) {
 		CD::Set_Required_Disk(DISK_LOCAL);
@@ -5897,10 +5678,10 @@ static bool Bootstrap(void)
 	TiberiumDrawer = VoxelDrawer;
 
 	CCFileClass palfile("GRFXTXT.PAL");
-	if (palfile.Is_Available()) {
+	if (palfile.Is_Available() && palfile.Size() >= int(sizeof(PaletteClass))) {
 		FileSystem::GRFXTXT_PAL = static_cast<unsigned char *>(Load_Alloc_Data(palfile));
 		palfile.Close();
-		for (index = 0; index < 256; index++) {
+		for (index = 0; FileSystem::GRFXTXT_PAL && index < 256; index++) {
 			(*(PaletteClass *)FileSystem::GRFXTXT_PAL)[index] = RGBClass(
 				(unsigned char)((*(PaletteClass *)FileSystem::GRFXTXT_PAL)[index].Get_Red() << 2),
 				(unsigned char)((*(PaletteClass *)FileSystem::GRFXTXT_PAL)[index].Get_Green() << 2),
@@ -5914,7 +5695,7 @@ static bool Bootstrap(void)
 
 	CCFileClass shpfile("GRFXTXT.SHP");
 	if (shpfile.Is_Available()) {
-		FileSystem::GRFXTXT_SHP = static_cast<SHPStruct *>(Load_Alloc_Data(shpfile));
+		FileSystem::GRFXTXT_SHP = SHPStruct::Load_Allocated(shpfile);
 		shpfile.Close();
 	}
 

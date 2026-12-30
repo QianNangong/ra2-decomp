@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include "vqaplay.h"
 #include "vqaplayp.h"
+#include "vqadim.h"
 #include "video.h"
 #include "ahandle.h"
 #include "vqadebug.h"
@@ -418,7 +419,8 @@ void VQA_Close(VQAHandle *vqa)
 	#endif
 
 	if (vqap->Flags & VQADATF_ALTIMG && vqap->AltImageBuf != NULL) {
-		config->MemoryHandler((VQAHandle *)vqap, VQAMEM_UNLOCK, vqap->AltImageBuf, vqap->AltImageWidth * vqap->AltImageHeight);
+		const int size = VQA_Image_Bytes(vqap->AltImageWidth, vqap->AltImageHeight, vqap->Header.ColorMode);
+		config->MemoryHandler((VQAHandle *)vqap, VQAMEM_UNLOCK, vqap->AltImageBuf, size);
 		config->MemoryHandler((VQAHandle *)vqap, VQAMEM_FREE, vqap->AltImageBuf, NULL);
 	}
 
@@ -456,7 +458,8 @@ long VQA_Play(VQAHandle *vqa, long mode, int flags)
 		}
 
 		if (!(vqabuf->Flags & VQADATF_BUFCONFIG)) {
-			VQA_Configure_Buffer((VQAHandleP *)vqa);
+			rc = VQA_Configure_Buffer(vqabuf);
+			if (rc != VQAERR_NONE) return rc;
 		}
 
 		#if(VQAAUDIO_ON)
@@ -846,10 +849,17 @@ long VQA_Set_DrawBuffer(VQAHandle *vqa, unsigned char *buffer, unsigned long wid
 	if (height == 0) {
 		height = header->ImageHeight;
 	}
+	const bool half = (config->DrawFlags & VQACFGF_HALFSIZE) && header->ColorMode == 0
+		&& header->BlockWidth == 4 && header->BlockHeight == 4
+		&& (!(header->Flags & VQAHDF_TRANS) || !(config->DrawFlags & VQACFGF_NOTRANS));
+	const unsigned draw_width = header->ImageWidth / (half ? 2 : 1);
+	const unsigned draw_height = header->ImageHeight / (half ? 2 : 1);
+	if (!VQA_Image_Bytes(width, height, header->ColorMode) || draw_width > width || draw_height > height)
+		return VQAERR_SETBUFFR;
 
 	if (xpos < 0 && ypos < 0) {
 		if (config->DrawFlags & VQACFGF_OFFSET) {
-			if (config->DrawFlags & VQACFGF_HALFSIZE) {
+			if (half) {
 				drawer->X1 = (header->Xpos / 2);
 				drawer->Y1 = (header->Ypos / 2);
 			} else {
@@ -857,7 +867,7 @@ long VQA_Set_DrawBuffer(VQAHandle *vqa, unsigned char *buffer, unsigned long wid
 				drawer->Y1 = header->Ypos;
 			}
 		} else {
-			if (config->DrawFlags & VQACFGF_HALFSIZE) {
+			if (half) {
 				drawer->X1 = (width - (header->ImageWidth / 2)) / 2;
 				drawer->Y1 = (height - (header->ImageHeight / 2)) / 2;
 			} else {
@@ -866,7 +876,7 @@ long VQA_Set_DrawBuffer(VQAHandle *vqa, unsigned char *buffer, unsigned long wid
 			}
 		}
 	} else {
-		if (config->DrawFlags & VQACFGF_HALFSIZE) {
+		if (half) {
 			xpos /= 2;
 			ypos /= 2;
 		}
@@ -890,7 +900,8 @@ long VQA_Set_DrawBuffer(VQAHandle *vqa, unsigned char *buffer, unsigned long wid
 		}
 	}
 
-	if (drawer->X1 >= 0 && drawer->Y1 >= 0 && (unsigned)drawer->X1 < width && (unsigned)drawer->Y1 < height) {
+	if (drawer->X1 >= 0 && drawer->Y1 >= 0 && (unsigned)drawer->X1 <= width - draw_width
+		&& (unsigned)drawer->Y1 <= height - draw_height) {
 		long x = drawer->X1;
 		long y = drawer->Y1;
 

@@ -198,8 +198,6 @@ HRESULT STDMETHODCALLTYPE AircraftTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) AircraftTypeClass(NoInitClass());
-
 		Swizzle_Pointer(&Trailer);
 
 		Fetch_Voxel_Image();
@@ -213,11 +211,7 @@ HRESULT STDMETHODCALLTYPE AircraftTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0041CE90
 HRESULT STDMETHODCALLTYPE AircraftTypeClass::Save(IStream *stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x0041CEB0

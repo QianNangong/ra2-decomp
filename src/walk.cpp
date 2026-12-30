@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "movement.h"
+#include "savefields.h"
 #include "walk.h"
 #include "_map.h"
 #include "_rules.h"
@@ -250,7 +252,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 					TubeClass * tube_ptr = Tubes[tube];
 					HeadToCoord = Coord(tube_ptr->Get_Exit(), 0);
 
-					memcpy(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (ARRAY_SIZE(LinkedTo->Path) - 1));
+					memmove(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (ARRAY_SIZE(LinkedTo->Path) - 1));
 					LinkedTo->Path[ARRAY_SIZE(LinkedTo->Path) - 1] = FACING_NONE;
 
 					LinkedTo->CurrentTube = tube;
@@ -403,14 +405,15 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 
 		IsReallyMoving = true;
 
-		if (Distance(Point2D(LinkedTo->Center_Coord()), Point2D(HeadToCoord)) < 17) {
+		const int distance = Distance(Point2D(LinkedTo->Center_Coord()), Point2D(HeadToCoord));
+		if (Movement::Reached(distance, LinkedTo->Current_Speed(), 17)) {
 			LinkedTo->Mark(MARK_UP);
 
 			if (LinkedTo->Path[0] == FACING_NONE) {
 				LinkedTo->Path[1] = FACING_NONE;
 			}
 
-			memcpy(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (ARRAY_SIZE(LinkedTo->Path) - 1));
+			memmove(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (ARRAY_SIZE(LinkedTo->Path) - 1));
 			LinkedTo->Path[ARRAY_SIZE(LinkedTo->Path) - 1] = FACING_NONE;
 
 			LinkedTo->Set_Coord(HeadToCoord);
@@ -564,13 +567,11 @@ HRESULT STDMETHODCALLTYPE WalkLocomotionClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) WalkLocomotionClass(NoInitClass());
-
-		bool haspiggy;
-		stream->Read(&haspiggy, sizeof(haspiggy), NULL);
+		bool haspiggy = false;
+		if (FAILED(save::Read(stream, haspiggy))) return STG_E_READFAULT;
 
 		if (haspiggy) {
-			result = OleLoadFromStream(stream, IID_ILocomotion, (void**)&Piggybacker);
+			result = save::LoadObject(stream, IID_ILocomotion, (void**)&Piggybacker);
 		}
 	}
 	return(result);
@@ -584,12 +585,12 @@ HRESULT STDMETHODCALLTYPE WalkLocomotionClass::Save(IStream * stream, BOOL clear
 		bool haspiggy;
 		if (Piggybacker != NULL) {
 			haspiggy = true;
-			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
+			if (FAILED(save::Write(stream, haspiggy))) return STG_E_WRITEFAULT;
 			IPersistStreamPtr ptr(Piggybacker);
-			result = OleSaveToStream(ptr, stream);
+			result = save::SaveObject(stream, ptr);
 		} else {
 			haspiggy = false;
-			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
+			if (FAILED(save::Write(stream, haspiggy))) return STG_E_WRITEFAULT;
 		}
 	}
 	return(result);

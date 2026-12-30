@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "geometry.h"
 #include "revent.h"
 #include "_map.h"
@@ -17,7 +18,7 @@
 #include "vector.h"
 
 // Half the square root of two.
-#define M_SQRT_2	0.7071067811865475
+constexpr double InverseRootTwo = 0.7071067811865475;
 
 // SYNTHETIC: GAMEMD 0x0065F7A0 SYMBOL
 // _$E2
@@ -151,7 +152,7 @@ RadarEventClass::RadarEventClass(RadarEventType type, Cell cell):
 {
 	Offset = Map.Cell_To_Radar_Pixel(cell).TopLeft - Map.RadarRect.TopLeft;
 	Radius = MAX(Offset.X, MAX(Offset.Y, MAX(Map.RadarRect.Width - Offset.X, Map.RadarRect.Height - Offset.Y)));
-	Remember_Radar_Event_Cell(cell);
+	if (type != RADAREVENT_NONE) Remember_Radar_Event_Cell(cell);
 	RadarEvents.Add(this);
 }
 
@@ -206,7 +207,7 @@ void RadarEventClass::Process(void)
 		}
 
 		if (RotationAngle > DEG_TO_RAD(360)) {
-			RotationAngle -= DEG_TO_RAD(360);
+			RotationAngle -= static_cast<float>(DEG_TO_RAD(360));
 		}
 
 		ColorFactor += ColorSpeed;
@@ -253,7 +254,7 @@ void RadarEventClass::Draw(void)
 	int dx = abs(event_rect[0].X - event_rect[1].X);
 	int maxdist = MAX(dx, dy);
 
-	float rate = (Radius * 2) * M_SQRT_2 / (float)maxdist * ColorSpeed;
+	float rate = (Radius * 2) * InverseRootTwo / (float)maxdist * ColorSpeed;
 
 
 	for (i = 0; i < ARRAY_SIZE(event_rect); i++) {
@@ -355,51 +356,49 @@ bool RadarEventClass::Save(IStream * stream)
 {
 	int count = RadarEvents.Count();
 
-	if (FAILED(stream->Write(&count, sizeof(count), NULL))) {
-		return(S_OK);
+	if (FAILED(save::WriteCount(stream, count))) {
+		return false;
 	}
 
 	for (int index = 0; index < count; index++) {
-		HRESULT hr = stream->Write(RadarEvents[index], sizeof(*RadarEvents[index]), NULL);
+		if (!RadarEvents[index] || unsigned(RadarEvents[index]->Type) >= RADAREVENT_COUNT) return false;
+		HRESULT hr = save::Write(stream, *RadarEvents[index]);
 		if (FAILED(hr)) {
-			return(S_OK);
+			return false;
 		}
 	}
 
-	if (SUCCEEDED(stream->Write(&LastRadarEventCell, sizeof(LastRadarEventCell), NULL))) {
-		return(true);
-	}
-
-	return(false);
+	return SUCCEEDED(save::Write(stream, LastRadarEventCell)) &&
+		SUCCEEDED(save::Write(stream, RadarEventWriteIndex)) &&
+		SUCCEEDED(save::Write(stream, RadarEventRecallCursor)) &&
+		SUCCEEDED(save::WriteArray(stream, RadarEventCells, RadarEventCellCount));
 }
 
 // FUNCTION: GAMEMD 0x00660840
 bool RadarEventClass::Load(IStream * stream)
 {
-	for (int i = RadarEvents.Count() - 1; i >= 0; i--) {
-		delete RadarEvents[i];
-		RadarEvents.Delete_Index(i);
-	}
-
+	// The destructor already removes each event from RadarEvents.
+	Clear();
 	int count;
 
-	if (FAILED(stream->Read(&count, sizeof(count), NULL))) {
+	if (FAILED(save::ReadCount(stream, count))) {
 		return(false);
 	}
 
-	for (int index = 0; index < count; index++) {
-		RadarEventClass * event = new RadarEventClass(RADAREVENT_NONE, Cell(0, 0));
-		HRESULT hr = stream->Read(event, sizeof(*event), NULL);
-		if (FAILED(hr)) {
-			return(S_OK);
-		}
+	if (count && !RadarEvents.Resize(count)) return false;
+	for (int index = 0; index < count; ++index) {
+		auto *event = new RadarEventClass(RADAREVENT_NONE, Cell(0, 0));
+		if (FAILED(save::Read(stream, *event)) || unsigned(event->Type) >= RADAREVENT_COUNT) return false;
 	}
 
-	if (SUCCEEDED(stream->Read(&LastRadarEventCell, sizeof(LastRadarEventCell), NULL))) {
-		return(true);
-	}
-
-	return(false);
+	int write = -1, recall = -1;
+	if (FAILED(save::Read(stream, LastRadarEventCell)) || FAILED(save::Read(stream, write)) ||
+		FAILED(save::Read(stream, recall)) || write < -1 || write >= RadarEventCellCount ||
+		recall < -1 || recall >= RadarEventCellCount || (write == -1) != (recall == -1) ||
+		FAILED(save::ReadArray(stream, RadarEventCells, RadarEventCellCount))) return false;
+	RadarEventWriteIndex = write;
+	RadarEventRecallCursor = recall;
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x00660950

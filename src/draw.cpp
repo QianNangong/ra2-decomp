@@ -22,7 +22,7 @@
 // _$E2
 
 // FUNCTION: GAMEMD 0x004AED70
-void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum, Point2D const & point, Rect const & window, ShapeFlags_Type flags, unsigned char const * remap, int height_offset, ZGradientType zgrad, int intensity, unsigned short tint_color, ShapeSet const * z_shapefile, int z_shapenum, Point2D z_off)
+void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum, Point2D const & point, Rect const & window, ShapeFlags_Type flags, unsigned char const * remap, int height_offset, ZGradientType zgrad, int intensity, Pixel32 tint_color, ShapeSet const * z_shapefile, int z_shapenum, Point2D z_off)
 {
 	SHPStruct * shp = (SHPStruct *)shapefile;
 	if (shp == NULL) return;
@@ -31,7 +31,7 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		if (!ref->Loaded) ref->Load();
 		shp = ref->Data;
 	}
-	if (shp == NULL) return;
+	if (!shp || shapenum < 0 || shapenum >= shp->Get_Count()) return;
 
 	Rect surfrect = surface.Get_Rect();
 	Rect bounds = window;
@@ -43,6 +43,7 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	int y = point.Y;
 	Rect rect = shp->Get_Rect(shapenum);
 	void const * buffer = shp->Get_Data(shapenum);
+	if (!buffer || rect.Width <= 0 || rect.Height <= 0) return;
 	int width = shp->Get_Width();
 	int height = shp->Get_Height();
 	BSurface const shape(rect.Width, rect.Height, 1, (void *)buffer);
@@ -54,7 +55,9 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 
 	if (zshp != NULL) {
 		z_rect = zshp->Get_Rect(z_shapenum);
-		z_shape = new BSurface(z_rect.Width, z_rect.Height, 1, zshp->Get_Data(z_shapenum));
+		auto *zdata = zshp->Get_Data(z_shapenum);
+		if (!zdata || z_rect.Width <= 0 || z_rect.Height <= 0) return;
+		z_shape = new BSurface(z_rect.Width, z_rect.Height, 1, zdata);
 	} else {
 		z_shape = NULL;
 		z_rect = RECT_NONE;
@@ -88,12 +91,12 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		if (shp->Is_RLE_Compressed(shapenum)) {
 			RLEBlitter const * blitter = convert.RLEBlitter_From_Flags(flags);
 			if (blitter != NULL) {
-				RLE_Blit(surface, bounds, Rect(x, y, rect.Width, rect.Height), shape, rect, rect, *blitter, height_offset, zgrad, intensity, 0, z_shape, zpoint, tint_color);
+				RLE_Blit(surface, bounds, Rect(x + rect.X, y + rect.Y, rect.Width, rect.Height), shape, shape.Get_Rect(), rect, *blitter, height_offset, zgrad, intensity, 0, z_shape, zpoint, tint_color);
 			}
 		} else {
 			Blitter const * blitter = convert.Blitter_From_Flags(flags);
 			if (blitter != NULL) {
-				Bit_Blit(surface, bounds, Rect(x, y, rect.Width, rect.Height), shape, shape.Get_Rect(), rect, *blitter, height_offset, zgrad, intensity, tint_color, 0);
+				Bit_Blit(surface, bounds, Rect(x + rect.X, y + rect.Y, rect.Width, rect.Height), shape, shape.Get_Rect(), rect, *blitter, height_offset, zgrad, intensity, tint_color, 0);
 			}
 		}
 	}
@@ -104,7 +107,7 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 }
 
 // FUNCTION: GAMEMD 0x004AF2A0
-void Blit_Block(Surface & surface, ConvertClass & convert, Surface const & source, Rect const & sourcerect, Point2D const & point, Rect const & clipwindow, unsigned char const * remap, Blitter const * blitter, int height_offset, ZGradientType zgrad, int intensity, unsigned short tint, int unknown)
+void Blit_Block(Surface & surface, ConvertClass & convert, Surface const & source, Rect const & sourcerect, Point2D const & point, Rect const & clipwindow, unsigned char const * remap, Blitter const * blitter, int height_offset, ZGradientType zgrad, int intensity, Pixel32 tint, int unknown)
 {
 	convert.Set_Remap(remap);
 

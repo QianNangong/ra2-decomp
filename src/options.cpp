@@ -18,6 +18,7 @@
 #include "globals.h"
 #include "init.h"
 #include "ipxmgr.h"
+#include "lanconfig.h"
 #include "keyboard.h"
 #include "language\language.h"
 #include "mouse.h"
@@ -286,8 +287,7 @@ void OptionsClass::Load_Settings(void)
 	ToolTips = ConfigINI.Get_Bool("Options", "ToolTips", ToolTips);
 	DebugString("ToolTips are %s\n", ToolTips == true ? "ON" : "OFF");
 
-	ScreenWidth = ConfigINI.Get_Int("Video", "ScreenWidth", ScreenWidth);
-	ScreenHeight = ConfigINI.Get_Int("Video", "ScreenHeight", ScreenHeight);
+	// Read_Setup_Options has already validated these and applied command-line overrides.
 	DebugString("Resolution = %d X %d\n", ScreenWidth, ScreenHeight);
 
 	StretchMovies = ConfigINI.Get_Bool("Video", "StretchMovies", StretchMovies);
@@ -340,7 +340,7 @@ void OptionsClass::Load_Settings(void)
 	SoundLatency = ConfigINI.Get_Int("Audio", "SoundLatency", SoundLatency);
 	DebugString("Emulated sound card latency default = %d\n", SoundLatency);
 
-	Socket = ConfigINI.Get_Int("Network", "Socket", Socket);
+	Socket = lan::Socket_Setting(ConfigINI.Get_Int("Network", "Socket", Socket));
 	NetCard = ConfigINI.Get_Int("Network", "NetCard", NetCard);
 	ConfigINI.Get_String("Network", "DestNet", "", DestNet, sizeof(DestNet));
 
@@ -401,43 +401,10 @@ void OptionsClass::Save_Settings(void)
 // FUNCTION: GAMEMD 0x005FB050
 void OptionsClass::Setup_Dest_Net(void)
 {
-	if (Socket == 0xFFFF) {
-		Ipx.Set_Socket(VIRGIN_SOCKET);
-	} else if (Socket < 0x4000) {
-		Ipx.Set_Socket(Socket + 0x4000);
-	}
-
-	int len = strlen(DestNet);
-	if (len != 0) {
-		char *string = new char[len + 1];
-		strcpy(string, DestNet);
-
-		NetNumType net;
-		NetNodeType node;
-
-		int i = 0;
-		char * p = strtok(string, ".");
-		if (p != NULL) {
-			while (p) {
-				int x;
-
-				sscanf(p, "%x", &x);
-				if (i < 4) {
-					net[i] = (char)x;
-				} else {
-					node[i-4] = (char)x;
-				}
-				i++;
-				p = strtok(NULL, ".");
-			}
-
-			if (i >= 4) {
-				Session.IsBridge = true;
-				memset(node, 0xff, sizeof(node));
-				Session.BridgeNet = IPXAddressClass(net, node, 0);
-			}
-		}
-	}
+	const int index = lan::SocketOverride < 0 ? Socket : lan::SocketOverride;
+	Ipx.Set_Socket(index < 0x4000 ? index + 0x4000 : VIRGIN_SOCKET);
+	// The LAN socket validates and applies DestNet as an IPv4 discovery peer.
+	Session.IsBridge = false;
 }
 
 // FUNCTION: GAMEMD 0x005FB160
@@ -511,6 +478,7 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 			int selection = SendMessage(list_commands, LB_GETCURSEL, 0, 0);
 			if (selection != LB_ERR) {
 				CommandClass const * cmd = (CommandClass const *)SendMessage(list_commands, LB_GETITEMDATA, selection, 0);
+			if (!cmd || cmd == reinterpret_cast<const CommandClass *>(LB_ERR)) return TRUE;
 				HWND hotkey = GetDlgItem(window, IDC_KEY_HOTKEY);
 				int key = Hotkey_To_Key(SendMessage(hotkey, HKM_GETHOTKEY, 0, 0));
 
@@ -543,7 +511,7 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 			SendMessage(cmb_category, CB_RESETCONTENT, 0, 0);
 			for (int i = 0; i < AllCommands.Count(); i++) {
 				CommandClass const * cmd = AllCommands[i];
-				if (SendMessage(cmb_category, OD_COMBOFINDSTRINGW, 0, (LPARAM)cmd->Get_Category()) == -1) {
+			if (SendMessage(cmb_category, OD_COMBOFINDSTRINGEXACTW, 0, (LPARAM)cmd->Get_Category()) == CB_ERR) {
 					SendMessage(cmb_category, OD_COMBOADDSTRINGW, 0, (LPARAM)cmd->Get_Category());
 				}
 			}
@@ -558,6 +526,7 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 			int selection = SendMessage(list_commands, LB_GETCURSEL, 0, 0);
 			if (selection != LB_ERR) {
 				CommandClass const * cmd = (CommandClass const *)SendMessage(list_commands, LB_GETITEMDATA, selection, 0);
+			if (!cmd || cmd == reinterpret_cast<const CommandClass *>(LB_ERR)) return TRUE;
 				HWND description = GetDlgItem(window, IDC_KEY_DESCRIPTION);
 				SendMessage(description, OD_SETTEXTW, 0, (LPARAM)cmd->Get_Description());
 
@@ -594,7 +563,7 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 					CommandClass const * cmd = AllCommands[i];
 					if (wcsicmp(cmd->Get_Category(), buffer) == 0) {
 						int index = SendMessage(list_commands, OD_ADDSTRINGW, 0, (LPARAM)cmd->Get_Display_Name());
-						if (index != LB_ERR) {
+					if (index >= 0) {
 							SendMessage(list_commands, LB_SETITEMDATA, index, (LPARAM)cmd);
 						}
 					}
@@ -605,7 +574,9 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 				SendMessage(key_label, OD_SETTEXTW, 0, (LPARAM)L"");
 				HWND hotkey_name = GetDlgItem(window, IDC_KEY_ASSIGNED_TO);
 				SendMessage(hotkey_name, OD_SETTEXTW, 0, (LPARAM)L"");
-				SendMessage(hotkey_name, LB_SETCURSEL, 0, 0);
+			if (SendMessage(list_commands, LB_GETCOUNT, 0, 0) > 0) {
+				SendMessage(list_commands, LB_SETCURSEL, 0, 0);
+			}
 				SendMessage(window, HKD_SHOW_COMMAND, 0, 0);
 				return(TRUE);
 			}

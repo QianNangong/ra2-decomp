@@ -11,6 +11,7 @@ template<class T> class DynamicVectorClass;
 
 class LightSourceClass : public AbstractClass
 {
+	friend struct SaveFields;
 		typedef AbstractClass BASECLASS;
 
 	public:
@@ -25,6 +26,8 @@ class LightSourceClass : public AbstractClass
 
 		static void Reset(void);
 		static void Process_Lighting(int time_budget_ms, bool force = false);
+		static void Retint_Map(int red, int green, int blue);
+		static bool Has_Pending_Updates(void);
 
 		virtual RTTIType Fetch_RTTI(void) const override;
 		virtual int Fetch_Object_Size(void) const override;
@@ -56,7 +59,7 @@ class LightSourceClass : public AbstractClass
 				LightConvertClass * Converter;
 
 				unsigned int Intensity;
-				unsigned short Ambient;
+				short Ambient;
 				unsigned short Brightness;
 				unsigned short TileBrightness;
 				unsigned short AltBrightness;

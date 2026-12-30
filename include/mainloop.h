@@ -7,6 +7,7 @@
 #include "keyboard.h"
 
 bool Main_Loop(void);
+void Pause_On_Focus_Loss(void);
 void Keyboard_Process(KeyNumType & input);
 void Message_Input(KeyNumType & input);
 void Sync_Delay(void);

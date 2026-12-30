@@ -21,7 +21,7 @@
 #include "stringtable.h"
 #include "volinfo.h"
 
-DiskID CD::RequiredCD = DISK_ANY;
+DiskID CD::RequiredCD = RA2_REQUIRE_CD ? DISK_ANY : DISK_LOCAL;
 
 // SYNTHETIC: GAMEMD 0x00479080 SYMBOL
 // _$E4
@@ -41,6 +41,7 @@ extern MixFileClass * MainMix;
 // FUNCTION: GAMEMD 0x004790A0
 DiskID CD::Get_Current_Disk(int timeout)
 {
+	if (_OverrideSwap) return DISK_LOCAL;
 	return DiskSwap::Get_Disk_ID(CDFileClass::Get_CD_Drive(), timeout);
 }
 
@@ -230,4 +231,4 @@ bool CD::Swap(DiskID disk)
 	return(VolumeCheck());
 }
 
-bool CD::_OverrideSwap;
+bool CD::_OverrideSwap = !RA2_REQUIRE_CD;

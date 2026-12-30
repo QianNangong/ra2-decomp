@@ -364,13 +364,13 @@ void IonBlastClass::Draw_It(void)
 		Rect drect(point.X - 256, point.Y - 128, 512, 256);
 
 		char * sbuffer;
-		short * dbuffer;
+		Pixel32 * dbuffer;
 
 		if (XSurface::Prep_For_Blit(*dest_surface, dcliprect, drect, *source_surface, scliprect, srect,
 									overlapped, (void *&)dbuffer, (void *&)sbuffer)) {
 			char * sptr;
-			short * dest_row = dbuffer;
-			short * dptr = dbuffer;
+			Pixel32 * dest_row = dbuffer;
+			Pixel32 * dptr = dbuffer;
 			char * source_row = sbuffer;
 			sptr = sbuffer;
 
@@ -404,7 +404,7 @@ void IonBlastClass::Draw_It(void)
 						zptr++;
 					}
 
-					dest_row = (short *)((char *)dest_row + stride);
+					dest_row = (Pixel32 *)((char *)dest_row + stride);
 					dptr = dest_row;
 					source_row += 512;
 					draw_z--;
@@ -412,7 +412,7 @@ void IonBlastClass::Draw_It(void)
 					zptr += buffer_width - x;
 				}
 			} else {
-				short * pixel = dptr;
+				Pixel32 * pixel = dptr;
 
 				for (int y = 0; y < srect.Height; ++y) {
 					for (int x = 0; x < srect.Width; ++x) {
@@ -426,7 +426,7 @@ void IonBlastClass::Draw_It(void)
 						pixel++;
 					}
 
-					dest_row = (short *)((char *)dest_row + stride);
+					dest_row = (Pixel32 *)((char *)dest_row + stride);
 					pixel = dest_row;
 					source_row += 512;
 					draw_z--;
@@ -513,7 +513,7 @@ void Calculate_Index_To_Surface_LUT(int stride)
 
 	for (int index = 1; index < ARRAY_SIZE(SpiralIndexToSurfaceLUT); index++) {
 		Point2D point = Spiral_Index_To_Point(index);
-		SpiralIndexToSurfaceLUT[index] = point.X + point.Y * stride;
+		SpiralIndexToSurfaceLUT[index] = point.X + point.Y * (stride / int(sizeof(Pixel32)));
 	}
 }
 

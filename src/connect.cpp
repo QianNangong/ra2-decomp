@@ -95,6 +95,8 @@ void ConnectionClass::Init (void)
 // FUNCTION: GAMEMD 0x0048BF40
 int ConnectionClass::Send_Packet (void * buf, int buflen, int ack_req, int extra)
 {
+	if (!buf || buflen <= 0 || buflen > MaxPacketLen - int(sizeof(CommHeaderType))) return 0;
+	memset(PacketBuf, 0, sizeof(CommHeaderType));
 	((CommHeaderType *)PacketBuf)->MagicNumber = MagicNum;
 
 	if (ack_req) {
@@ -108,12 +110,6 @@ int ConnectionClass::Send_Packet (void * buf, int buflen, int ack_req, int extra
 
 	if (Session.Type == GAME_INTERNET && Session.ViaPacketRouter) {
 		((CommHeaderType *)PacketBuf)->DestSet = extra;
-	}
-
-	if (MaxPacketLen < buflen) {
-		DebugString("MaxPacketLen = %d\n", MaxPacketLen);
-		DebugString("buflen = %d\n", buflen);
-		return(0);
 	}
 
 	memcpy(PacketBuf + sizeof(CommHeaderType), buf, buflen);
@@ -137,11 +133,12 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 	SendQueueType *send_entry;
 	ReceiveQueueType *rec_entry;
 	CommHeaderType *entry_data;
-	CommHeaderType ackpacket;
+	CommHeaderType ackpacket{};
 	int i;
 	int save_packet = 1;
 	int found;
 
+	if (!buf || buflen < int(sizeof(CommHeaderType)) || buflen > MaxPacketLen) return 0;
 	packet = (CommHeaderType *)buf;
 	if (packet->MagicNumber != MagicNum) {
 		MissedMagic++;
@@ -177,7 +174,7 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 
 		if (!Queue->Queue_Receive (buf, buflen, NULL, 0)) {
 #line 332 "D:\\ra2mdpost\\Connect.CPP"
-			DebugString("Error - unable to queue incoming packet. %s %s\n", __FILE__, __LINE__);
+			DebugString("Error - unable to queue incoming packet. %s %d\n", __FILE__, __LINE__);
 			MissedOverall++;
 			return(0);
 		}
@@ -275,48 +272,25 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 // FUNCTION: GAMEMD 0x0048C320
 int ConnectionClass::Get_Packet (void * buf, int *buflen)
 {
-	ReceiveQueueType *rec_entry;
-	int packetlen;
-	CommHeaderType *entry_data;
-	int i;
-
-	for (i = 0; i < Queue->Num_Receive(); i++) {
-
-		rec_entry = Queue->Get_Receive(i);
-
-		if (rec_entry && rec_entry->IsRead==0) {
-
-			entry_data = (CommHeaderType *)rec_entry->Buffer;
-
-			if ( (entry_data->Code == PACKET_DATA_ACK) &&
-				(entry_data->PacketID == (LastReadID + 1))) {
-
-				LastReadID = entry_data->PacketID;
-				rec_entry->IsRead = 1;
-
-				packetlen = rec_entry->BufLen - sizeof(CommHeaderType);
-				if (packetlen > 0) {
-					memcpy(buf, rec_entry->Buffer + sizeof(CommHeaderType),
-						packetlen);
-				}
-				(*buflen) = packetlen;
-				return(1);
-			}
-			else if (entry_data->Code == PACKET_DATA_NOACK) {
-				rec_entry->IsRead = 1;
-
-				packetlen = rec_entry->BufLen - sizeof(CommHeaderType);
-				if (packetlen > 0) {
-					memcpy(buf, rec_entry->Buffer + sizeof(CommHeaderType),
-						packetlen);
-				}
-				(*buflen) = packetlen;
-				return(1);
-			}
+	if (!buf || !buflen || *buflen <= 0) return 0;
+	for (int i = 0; i < Queue->Num_Receive(); ++i) {
+		auto *entry = Queue->Get_Receive(i);
+		if (!entry || entry->IsRead) continue;
+		const auto *header = reinterpret_cast<const CommHeaderType *>(entry->Buffer);
+		if (header->Code == PACKET_DATA_ACK) {
+			if (header->PacketID != LastReadID + 1) continue;
+			LastReadID = header->PacketID;
+		} else if (header->Code != PACKET_DATA_NOACK) {
+			continue;
 		}
+		entry->IsRead = true;
+		const int size = entry->BufLen - int(sizeof(CommHeaderType));
+		if (size <= 0 || size > *buflen) continue;
+		memcpy(buf, entry->Buffer + sizeof(CommHeaderType), size);
+		*buflen = size;
+		return 1;
 	}
-
-	return(0);
+	return 0;
 }
 
 // FUNCTION: GAMEMD 0x0048C3B0

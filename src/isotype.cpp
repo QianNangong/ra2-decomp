@@ -5,11 +5,13 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include <vector>
 #include "_convert.h"
 #include "_rules.h"
 #include "rect.h"
 #include "geometry.h"
 #include "isotype.h"
+#include "isospan.h"
 #include "_alpha.h"
 #include "_map.h"
 #include "_mixfile.h"
@@ -31,6 +33,7 @@
 #include "globals.h"
 #include "isotile.h"
 #include "lightcalc.h"
+#include "light.h"
 #include "lightcon.h"
 #include "mixfile.h"
 #include "palette.h"
@@ -149,10 +152,6 @@ enum {
 ShapeSet * SlopeZShapes[4];
 
 void * IsometricTileTypeClass::CellShadowShapes = NULL;
-
-int TileSetLookupCount;
-
-int TileSetIDLookup[256];
 
 PaletteClass IsoTilePalette;
 
@@ -325,7 +324,7 @@ LandType IsometricTileTypeClass::Land_Type(int tile) const
 				LAND_ROCK,
 			};
 
-			return(_land[record->TileType]);
+			if (static_cast<unsigned>(record->TileType) < ARRAY_SIZE(_land)) return _land[record->TileType];
 		}
 	}
 	return(LAND_CLEAR);
@@ -339,7 +338,7 @@ bool IsometricTileTypeClass::Is_Tile_Index_Valid(int tile, bool load)
 	}
 
 	IsoTileSet const * tileset = (IsoTileSet const *)Get_Image_Data();
-	if (tileset != NULL && tile < (tileset->Tile_Count()) && tileset->Tiles[tile] != NULL) {
+	if (tileset && tileset->Fetch_Record_Pointer_Unsafe(tile)) {
 		return(true);
 	}
 	return(false);
@@ -381,21 +380,16 @@ IsometricTileType IsometricTileTypeClass::From_Name(char const * name)
 // FUNCTION: GAMEMD 0x00544D30
 Cell const * IsometricTileTypeClass::Occupy_List(bool placement) const
 {
-	static Cell _occupy[13*8+5+11];
-	Cell	* ptr;
-
-	IsoTileSet const * tileset = (IsoTileSet const *)Get_Image_Data();
-	unsigned int const * map = (unsigned int const *)tileset->Tiles;
-
-	ptr = &_occupy[0];
-	for (int index = 0; index < Width * Height; index++) {
-		if (*map++ != NULL) {
-			*ptr++ = Cell(index % Width, index / Width);
+	static Cell cells[255 * 255 + 1];
+	const auto set = static_cast<const IsoTileSet *>(Get_Image_Data());
+	Cell *next = cells;
+	if (set) {
+		for (int i = 0; i < set->Tile_Count(); ++i) {
+			if (set->Tiles[i]) *next++ = Cell(i % set->Map_Width(), i / set->Map_Width());
 		}
 	}
-	*ptr = REFRESH_EOL;
-
-	return((Cell const *)&_occupy[0]);
+	*next = REFRESH_EOL;
+	return cells;
 }
 
 // SYNTHETIC: GAMEMD 0x00544DF0 SYMBOL
@@ -404,21 +398,13 @@ Cell const * IsometricTileTypeClass::Occupy_List(bool placement) const
 // FUNCTION: GAMEMD 0x00544E00
 IsometricTileTypeClass * IsometricTileTypeClass::Next_Tile_From_Set(int index)
 {
-	int num = NumTileTypesInSet;
-	int i = index;
-	if (i > num - 1) {
-		i = i % num;
-	}
-
-	if (i == 0) {
-		return(this);
-	}
-
-	IsometricTileTypeClass * next = this;
-	for (; i != 0; --i) {
+	if (NumTileTypesInSet <= 1 || index <= 0) return this;
+	IsometricTileTypeClass *next = this;
+	for (int i = index % NumTileTypesInSet; i > 0; --i) {
 		next = next->NextTileTypeInSet;
+		if (!next) return this;
 	}
-	return(next);
+	return next;
 }
 
 // FUNCTION: GAMEMD 0x00544E30
@@ -466,7 +452,13 @@ LightConvertClass * IsometricTileTypeClass::Find_Or_Make_Drawer(int r, int g, in
 		levels = 27;
 	}
 	drawer = new LightConvertClass(IsoTilePalette, GamePalette, *VisibleSurface, r, g, b, TileDrawers.Count() != 0, NULL, levels);
-	TileDrawers.Add(drawer);
+	if (drawer->UseIonLighting && TileDrawers.Count() && !TileDrawers[0]->UseIonLighting) {
+		drawer->Apply_Tint(-1, -1, -1, false);
+	}
+	if (!TileDrawers.Add(drawer)) {
+		delete drawer;
+		return nullptr;
+	}
 
 	return(drawer);
 }
@@ -474,7 +466,18 @@ LightConvertClass * IsometricTileTypeClass::Find_Or_Make_Drawer(int r, int g, in
 // FUNCTION: GAMEMD 0x00544FF0
 bool IsometricTileTypeClass::Free_Unused_Drawers(int time_budget_ms, bool force)
 {
-	return(false);
+	// Pending cells have not yet incremented the reference count. The first
+	// entry is shared by the neutral terrain and must always remain available.
+	if (LightSourceClass::Has_Pending_Updates()) return false;
+	for (int i = TileDrawers.Count() - 1; i > 0; --i) {
+		auto *drawer = TileDrawers[i];
+		if (!drawer || drawer->ReferenceCount <= 0) {
+			TileDrawers[i] = TileDrawers[TileDrawers.Count() - 1];
+			TileDrawers.Delete_Index(TileDrawers.Count() - 1);
+			delete drawer;
+		}
+	}
+	return false;
 }
 
 // FUNCTION: GAMEMD 0x00545000
@@ -515,13 +518,21 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 
 	memset(ShadowCasterTiles, 0, sizeof(ShadowCasterTiles));
 
-	CCFileClass cshadow("C_SHADOW.SHP");
-	if (CellShadowShapes) {
-		delete [] ((char *)CellShadowShapes);
-		CellShadowShapes = NULL;
-	}
-	CellShadowShapes = (ShapeSet *)new char[cshadow.Size()];
-	cshadow.Read(CellShadowShapes, cshadow.Size());
+	auto load_shadow = [](const char *filename, auto &shapes) {
+		delete[] reinterpret_cast<char *>(shapes);
+		shapes = nullptr;
+		CCFileClass file(filename);
+		if (!file.Is_Available()) return;
+		const int size = file.Size();
+		if (size < int(sizeof(ShapeSet))) return;
+		auto data = new char[size];
+		if (file.Read(data, size) != size) {
+			delete[] data;
+			return;
+		}
+		shapes = reinterpret_cast<ShapeSet *>(data);
+	};
+	load_shadow("C_SHADOW.SHP", CellShadowShapes);
 
 	if (TileInsertTypes.Count() != 0) {
 		for (i = TileInsertTypes.Count() - 1; i >= 0; --i) {
@@ -531,33 +542,10 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	}
 
 	for (i = 0; i < ARRAY_SIZE(SlopeZShapes); i++) {
-		if (SlopeZShapes[i]) {
-			delete [] ((char *)SlopeZShapes[i]);
-			SlopeZShapes[i] = NULL;
-		}
+		char filename[32];
+		sprintf_s(filename, "SLOP%02dZ.%s", i + 1, Theaters[theater].Suffix);
+		load_shadow(filename, SlopeZShapes[i]);
 	}
-
-	char slopzname[32];
-	sprintf(slopzname, "SLOP01Z.%s", Theaters[theater].Suffix);
-	CCFileClass slopz(slopzname);
-
-	SlopeZShapes[0] = (ShapeSet *)new char[slopz.Size()];
-	slopz.Read(SlopeZShapes[0], slopz.Size());
-
-	slopzname[5] = '2';
-	slopz.Set_Name(slopzname);
-	SlopeZShapes[1] = (ShapeSet *)new char[slopz.Size()];
-	slopz.Read(SlopeZShapes[1], slopz.Size());
-
-	slopzname[5] = '3';
-	slopz.Set_Name(slopzname);
-	SlopeZShapes[2] = (ShapeSet *)new char[slopz.Size()];
-	slopz.Read(SlopeZShapes[2], slopz.Size());
-
-	slopzname[5] = '4';
-	slopz.Set_Name(slopzname);
-	SlopeZShapes[3] = (ShapeSet *)new char[slopz.Size()];
-	slopz.Read(SlopeZShapes[3], slopz.Size());
 
 	while (IsometricTileTypes.Count() != 0) {
 		delete IsometricTileTypes[0];
@@ -620,6 +608,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	IsometricTileType _PavedRoads = (IsometricTileType)ini.Get_Int("General", "PavedRoads", ISOTILE_INVALID);
 	IsometricTileType _PavedRoadEnds = (IsometricTileType)ini.Get_Int("General", "PavedRoadEnds", ISOTILE_INVALID);
 	IsometricTileType _Medians = (IsometricTileType)ini.Get_Int("General", "Medians", ISOTILE_INVALID);
+	if (theater == THEATER_SNOW && _Medians == ISOTILE_INVALID) _Medians = static_cast<IsometricTileType>(71);
 	IsometricTileType _RoughGround = (IsometricTileType)ini.Get_Int("General", "RoughGround", ISOTILE_INVALID);
 	IsometricTileType _DirtRoadJunction = (IsometricTileType)ini.Get_Int("General", "DirtRoadJunction", ISOTILE_INVALID);
 	IsometricTileType _DirtRoadCurve = (IsometricTileType)ini.Get_Int("General", "DirtRoadCurve", ISOTILE_INVALID);
@@ -690,7 +679,9 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	BridgeMiddle1 = (IsometricTileType)ini.Get_Int("General", "BridgeMiddle1", ISOTILE_INVALID);
 	BridgeMiddle2 = (IsometricTileType)ini.Get_Int("General", "BridgeMiddle2", ISOTILE_INVALID);
 
-	TileSetLookupCount = 0;
+	// Tile set numbers are INI indices, not bytes. Keep the lookup local
+	// to this theater so a large set list cannot clobber bridge IDs.
+	std::vector<int> tileSetBases;
 	callback_timer = 4;
 
 	while (true) {
@@ -698,8 +689,6 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 			Call_Back();
 			callback_timer = 4;
 		}
-
-		TileSetIDLookup[TileSetLookupCount++] = (IsometricTileType)heapid;
 
 		if (setid == _RampStart) RampStart = (IsometricTileType)heapid;
 		if (setid == _RampSmooth) RampSmooth = (IsometricTileType)heapid;
@@ -752,9 +741,10 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		sprintf(section, "TileSet%04d", setid);
 		ini.Reset();
 		int tiles_in_set = ini.Get_Int(section, "TilesInSet", -1);
-		if (tiles_in_set == -1) {
+		if (tiles_in_set < 0 || tiles_in_set > ISOTILE_NONE - heapid) {
 			break;
 		}
+		tileSetBases.push_back(heapid);
 
 		int last_tiles_in_set = ini.Get_Int(section, "LastTilesInSet", -1);
 		if (last_tiles_in_set == -1 || last_tiles_in_set == tiles_in_set) {
@@ -782,7 +772,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		IsometricTileType _ToTemperateTheater = (IsometricTileType)ini.Get_Int(section, "ToTemperateTheater", ISOTILE_INVALID);
 
 		bool is_shadow_caster = ini.Get_Bool(section, "ShadowCaster", false);
-		if (is_shadow_caster) {
+		if (is_shadow_caster && shadow_casters < ARRAY_SIZE(ShadowCasterTiles)) {
 			ShadowCasterTiles[shadow_casters++] = (IsometricTileType)heapid;
 		}
 		int shadow_tiles = 0;
@@ -798,7 +788,6 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 			IsometricTileTypeClass * head_tile = NULL;
 			IsometricTileTypeClass * tail_tile = NULL;
 
-			IsoTileSet * mixfile_set = NULL;
 			bool found_image = false;
 
 			do {
@@ -840,10 +829,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					if (is_shadow_caster && shadow_tiles) {
 						tile->IsShadowCaster = is_shadow_caster;
 					}
-					if (from_ccfile) {
-						tile->IsFileLoaded = true;
-					}
-					tile->TileSetBaseID = TileSetIDLookup[TileSetLookupCount - 1];
+					tile->TileSetBaseID = tileSetBases.back();
 					tile->PreviewTiles.Clear();
 					if (has_section) {
 
@@ -872,77 +858,22 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 				}
 
 				char file_path[512];
-				_makepath(file_path, NULL, NULL, tile_name, Theaters[theater].Suffix);
-
-				found_image = false;
-				mixfile_set = NULL;
-
-				if (from_ccfile) {
+				auto available = [&](const char *extension) {
+					_makepath(file_path, nullptr, nullptr, tile_name, extension);
+					if (strlen(file_path) >= sizeof(tile->Filename)) {
+						DebugString("Tile filename too long %s\n", file_path);
+						return false;
+					}
 					CCFileClass file(file_path);
-					found_image = file.Is_Available();
-					if (found_image && tile_count == 0) {
-						strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
-					}
-				} else {
-					mixfile_set = (IsoTileSet *)FileSystem::LoadFile(file_path, false);
-					if (mixfile_set) {
-						found_image = true;
-					}
-				}
+					return file.Is_Available() != 0;
+				};
+				found_image = available(Theaters[theater].Suffix);
 				if (!found_image && _NonMarbleMadness) {
-					if (theater != THEATER_NONE) {
-						_makepath(file_path, NULL, NULL, tile_name, Theaters[theater].MMExtension);
-					} else {
-						_makepath(file_path, NULL, NULL, tile_name, ".MMT");
-					}
-					if (from_ccfile) {
-						CCFileClass file(file_path);
-						found_image = file.Is_Available();
-						if (found_image && tile_count == 0) {
-							strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
-						}
-					} else {
-						mixfile_set = (IsoTileSet *)FileSystem::LoadFile(file_path, false);
-						if (mixfile_set) {
-							found_image = true;
-						}
-					}
-					if (!found_image) {
-						_makepath(file_path, NULL, NULL, tile_name, ".TEM");
-						if (from_ccfile) {
-							CCFileClass file(file_path);
-							found_image = file.Is_Available();
-							if (found_image && tile_count == 0) {
-								strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
-							}
-						} else {
-							mixfile_set = (IsoTileSet *)FileSystem::LoadFile(file_path, false);
-							if (mixfile_set) {
-								found_image = true;
-							}
-						}
-						if (!found_image) {
-							_makepath(file_path, NULL, NULL, tile_name, ".URB");
-							if (from_ccfile) {
-								CCFileClass file(file_path);
-								found_image = file.Is_Available();
-								if (found_image && tile_count == 0) {
-									strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
-								}
-							} else {
-								mixfile_set = (IsoTileSet *)FileSystem::LoadFile(file_path, false);
-								if (mixfile_set) {
-									found_image = true;
-								}
-							}
-						}
-					}
+					found_image = available(Theaters[theater].MMExtension) || available(".TEM") || available(".URB");
 				}
 
 				if (tile_count != 0) {
-					if (!mixfile_set && !found_image) {
-						break;
-					}
+					if (!found_image) break;
 					tile = new IsometricTileTypeClass((IsometricTileType)(heapid - 1), uninitialized_value, 0, tile_name, true);
 
 					tile->GivenName = given_name;
@@ -953,42 +884,22 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					tile->IsAllowBurrowing = _AllowBurrowing;
 					tile->IsAllowTiberium = _AllowTiberium;
 					tile->IsRequiredForRMG = _RequiredForRMG;
-					if (from_ccfile) {
-						tile->IsFileLoaded = true;
-						strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
-					}
 					if (is_shadow_caster && shadow_tiles) {
 						tile->IsShadowCaster = is_shadow_caster;
 					}
-					tile->TileSetBaseID = TileSetIDLookup[TileSetLookupCount - 1];
+					tile->TileSetBaseID = tileSetBases.back();
 					tail_tile->NextTileTypeInSet = tile;
 					tile->PreviewTiles.Clear();
 					tail_tile = tile;
 				}
 
-				if (tile_count == 0 || mixfile_set) {
-					tile->ImageData = mixfile_set;
+				tile->IsFileLoaded = found_image;
+				if (found_image) {
+					strcpy_s(tile->Filename, file_path);
+					if (!from_ccfile) tile->Load_Tile_Data();
 				}
-
-				if (mixfile_set != NULL) {
-					IsoTileSet const * tileset = mixfile_set;
-					tile->Width = (unsigned char)tileset->MapWidth;
-					tile->Height = (unsigned char)tileset->MapHeight;
-					for (j = 0; j < mixfile_set->Tile_Count(); j++) {
-						IsoTileRecord ** record = &mixfile_set->Tiles[j];
-						if (*record != 0 && (unsigned int)*record < (unsigned int)mixfile_set) {
-							*record = (IsoTileRecord *)((unsigned int)mixfile_set + (unsigned int)*record);
-						}
-					}
-					tile->Build_Preview_Tiles();
-				} else {
-					if (tile_count == 0) {
-						tile->Width = 0;
-						tile->Height = 0;
-					}
-				}
-				tile_count++;
-			} while (mixfile_set != NULL || found_image);
+				++tile_count;
+			} while (found_image && tile_count <= 26);
 
 			if (tile_count > 1) {
 				IsometricTileTypeClass * tile = head_tile;
@@ -1004,12 +915,13 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	for (j = 0; j < IsometricTileTypes.Count(); ++j) {
 		IsometricTileTypeClass * isotype = IsometricTileTypes[j];
 		int offset = isotype->HeapID - isotype->TileSetBaseID;
-		if (isotype->MarbleMadness != ISOTILE_NONE) {
-			isotype->MarbleMadness = (IsometricTileType)(TileSetIDLookup[isotype->MarbleMadness] + offset);
-		}
-		if (isotype->NonMarbleMadness != ISOTILE_NONE) {
-			isotype->NonMarbleMadness = (IsometricTileType)(TileSetIDLookup[isotype->NonMarbleMadness] + offset);
-		}
+		auto resolve = [offset, &tileSetBases](IsometricTileType id) {
+			if (unsigned(id) >= tileSetBases.size()) return ISOTILE_NONE;
+			const int entry = tileSetBases[id] + offset;
+			return entry >= 0 && entry < IsometricTileTypes.Count() ? static_cast<IsometricTileType>(entry) : ISOTILE_NONE;
+		};
+		isotype->MarbleMadness = resolve(isotype->MarbleMadness);
+		isotype->NonMarbleMadness = resolve(isotype->NonMarbleMadness);
 	}
 
 	if (theater == THEATER_LUNAR) {
@@ -1037,7 +949,7 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 			int index = 0;
 			int num;
 
-			if (type != ISOTILE_NONE && type < (IsometricTileType)IsometricTileTypes.Count()) {
+			if (type >= ISOTILE_FIRST && type < (IsometricTileType)IsometricTileTypes.Count()) {
 				ptr = IsometricTileTypes[type];
 
 				if (ptr->NumTileTypesInSet > 1) {
@@ -1075,15 +987,12 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 		while (ptr != NULL) {
 			if (ptr->IsFileLoaded && strlen(ptr->Filename)) {
 				if (!skipiteration && ptr->UseCount == 0 && (!isrand || !ptr->IsRequiredForRMG)) {
-					if (ptr->ImageData != NULL) {
-						delete [] (unsigned char *)ptr->ImageData;
-						ptr->ImageData = NULL;
-						ptr->ImageAllocated = false;
-					}
+					if (ptr->ImageAllocated) ptr->Release_Image();
 				} else {
 					if (ptr->ImageData == NULL) {
-						bytes += ptr->Load_Tile_Data();
-						tile_count++;
+						const int loaded = ptr->Load_Tile_Data();
+						bytes += loaded;
+						if (loaded > 0) ++tile_count;
 					}
 				}
 			}
@@ -1097,38 +1006,34 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 // FUNCTION: GAMEMD 0x00547020
 int IsometricTileTypeClass::Load_Tile_Data(void)
 {
+	static_assert(sizeof(IsoTileRecord) == IsoTile::RecordBytes);
+	static_assert(sizeof(IsoTileSet) == IsoTile::HeaderBytes + 4);
 	CCFileClass file(Filename);
-	int size = file.Size();
-	if (ImageData != NULL) {
-		delete [] (unsigned char *)ImageData;
-	}
-	unsigned char * data = new unsigned char[size];
-	ImageData = data;
-	file.Read(data, size);
-
-	ImageAllocated = true;
-	IsoTileSet * tileset = (IsoTileSet *)ImageData;
-
-	Width = (unsigned char)tileset->MapWidth;
-	Height = (unsigned char)tileset->MapHeight;
-
-	/// Fixup pointers to point to actual memory
-	for (int i = 0; i < (Width * Height); i++) {
-
-		if (tileset->Tiles[i] != NULL) {
-			unsigned char * ptr = (unsigned char *)ImageData;
-			// Only fix up pointers that have not been converted already. The file
-			// has just been read fresh, so none of them ever have been.
-			if ((void *)tileset->Tiles[i] < ptr) {
-				tileset->Tiles[i] = (IsoTileRecord *)(ptr + (unsigned int)tileset->Tiles[i]);
-			}
-		}
-
+	const int size = Filename[0] && file.Is_Available() ? file.Size() : 0;
+	auto *bytes = size > 0 ? new char[size] : nullptr;
+	auto *data = reinterpret_cast<unsigned char *>(bytes);
+	if (!data || file.Read(data, size) != size || !IsoTile::Valid_Data(data, size)) {
+		DebugString("Unreadable isometric tile %s (%d bytes)\n", Filename, size);
+		delete[] bytes;
+		IsFileLoaded = false;
+		return 0;
 	}
 
+	// Resolve offsets in our private copy only. A MIX cache can be shared
+	// between multiple tile definitions and still contains file offsets.
+	auto tileset = reinterpret_cast<IsoTileSet *>(data);
+	for (int i = 0; i < tileset->Tile_Count(); ++i) {
+		const int offset = IsoTile::Read_Int(data + IsoTile::HeaderBytes + i * 4);
+		tileset->Tiles[i] = offset ? reinterpret_cast<IsoTileRecord *>(data + offset) : nullptr;
+	}
+
+	Release_Image();
+	ImageData = bytes;
+	ImageAllocated = IsFileLoaded = true;
+	Width = tileset->Map_Width();
+	Height = tileset->Map_Height();
 	Build_Preview_Tiles();
-
-	return(size);
+	return size;
 }
 
 // FUNCTION: GAMEMD 0x00547110
@@ -1145,6 +1050,8 @@ void IsometricTileTypeClass::Clear_Use_Counts(void)
 // FUNCTION: GAMEMD 0x00547150
 bool IsometricTileTypeClass::Get_Tile_Pixel_Dimensions(int tile, int & width, int & height)
 {
+	width = ISO_TILE_PIXEL_W;
+	height = ISO_TILE_PIXEL_H;
 	IsoTileSet const * tileset = (IsoTileSet const *)Get_Image_Data();
 	if (tileset != NULL) {
 		IsoTileRecord const * record = tileset->Fetch_Record_Pointer(tile);
@@ -1243,7 +1150,7 @@ void IsometricTileTypeClass::Draw_Shadow_Caster(int index, Surface * surf, Point
 		}
 	}
 
-	if (can_draw) {
+	if (can_draw && surf && CellShadowShapes && TileDrawers[0]) {
 		point.X += x;
 		point.Y += y;
 		point.X += TacticalRect.X;
@@ -1324,878 +1231,140 @@ Cell const * IsometricTileTypeClass::Shadow_Caster_List(void) const
 // _$E211
 
 
-struct IsoBlitState {
-	unsigned char const *SrcPixel;
-	unsigned char const *SrcDepth;
-	unsigned short *PixelTranslate;
-	unsigned short *DepthPtr;
-	unsigned short *AlphaPtr;
-	unsigned short *DestPtr;
-	unsigned short *LightRemap;
-	unsigned short *RowSrcOffset;
-	unsigned char *RowStartCol;
-	unsigned char *RowRunLength;
-	unsigned char const *ImageBase;
-	unsigned char const *DepthBase;
-	unsigned short *RowDest;
-	unsigned short *RowDepth;
-	unsigned short *RowAlpha;
-	signed int SpanWidth;
-	signed int SpanHeight;
-	signed int ClipLeft;
-	signed int ClipTop;
-	unsigned int BaseDepth;
-	unsigned int DepthWidth;
-	unsigned int AlphaWidth;
-	unsigned int SurfacePitch;
-	unsigned int ImageRowStep;
-	unsigned int FillDepth;
-	unsigned int FogColor;
-	unsigned short HalfbrightMask;
-};
-
-enum { ISO_DRAW_WIDTH = 60, ISO_DRAW_HEIGHT = 29 };
-
-unsigned short _iso_row_offsets[ISO_DRAW_WIDTH*ISO_DRAW_HEIGHT];
-unsigned char _iso_start_cols[ISO_DRAW_WIDTH*ISO_DRAW_HEIGHT];
-unsigned char _iso_run_lengths[ISO_DRAW_WIDTH][ISO_DRAW_WIDTH*ISO_DRAW_HEIGHT];
-char IsoTileUseAsmDrawFunc = 0;
-char IsoSpanTablesBuilt = 0;
-extern "C" void __cdecl Iso_Blit_Asm2(IsoBlitState *state);
-
 // FUNCTION: GAMEMD 0x00547CF0
-void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color) const
+void IsometricTileTypeClass::Draw_Tile(LightConvertClass *drawer, int subtile, Surface &surface, int x, int y,
+	Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only,
+	bool fog, signed int fog_color) const
 {
-	static IsoBlitState IsoDrawData;
-	static int const _iso_row_bases[ISO_TILE_PIXEL_H] = {
-		0, 4, 12, 24, 40, 60, 84, 112, 144, 180, 220, 264, 312, 364, 420, 480, 536, 588, 636, 680, 720, 756, 788, 816, 840, 860, 876, 888, 896, 900
-	};
-
-	#define __ "\x20"
-	#define XX "\xDB"
-	static const unsigned char _tilemask[] = {
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __
-		__ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __
-		__ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __
-		XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX
-		__ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __
-		__ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __
-		__ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-	};
-	#undef __
-	#undef XX
-
-	if (drawer != NULL) {
-		IsoDrawData.HalfbrightMask = DSurface::Get_Halfbright_Mask();
-		if (cell_variation != 0) {
-			IsometricTileTypeClass * next = ((IsometricTileTypeClass *)this)->Next_Tile_From_Set(cell_variation);
-			if (next != this) {
-				next->Draw_Tile(drawer, subtile, surface, x, y, cliprect, height, brightness, use_z, 0, fill, depth_only, fog, fog_color);
-				return;
-			}
+	if (!drawer || surface.Bytes_Per_Pixel() != sizeof(Pixel32)) return;
+	if (cell_variation != 0) {
+		auto next = const_cast<IsometricTileTypeClass *>(this)->Next_Tile_From_Set(cell_variation);
+		if (next && next != this) {
+			next->Draw_Tile(drawer, subtile, surface, x, y, cliprect, height, brightness, use_z,
+				0, fill, depth_only, fog, fog_color);
+			return;
 		}
-
-		Point2D work = Point2D(x, y);
-		int lock_x = work.X;
-		int lock_y = work.Y;
-		bool clipped_out = false;
-		AlphaLightingRemapClass * aremap = AlphaLightingRemapInit.Init(drawer->IntensityLevels);
-		IsoDrawData.LightRemap = aremap->Get_Table(brightness);
-		IsoDrawData.PixelTranslate = (unsigned short *)drawer->IntensityTranslator;
-
-		if (!IsoSpanTablesBuilt) {
-			for (int row = 0; row < ISO_DRAW_HEIGHT; ++row) {
-				int cell_offset = row * ISO_DRAW_WIDTH;
-				int span_count;
-				int first_col;
-				for (first_col = 0; first_col < ISO_DRAW_WIDTH; ++first_col) {
-					if (_tilemask[cell_offset + first_col] != 32) {
-						for (span_count = 1; first_col + span_count < ISO_DRAW_WIDTH; ++span_count) {
-							if (_tilemask[cell_offset + first_col + span_count] == 32) {
-								break;
-							}
-						}
-						break;
-					}
-				}
-				if (first_col >= ISO_DRAW_WIDTH) {
-					first_col = 0;
-					span_count = 0;
-				}
-				int base = _iso_row_bases[row];
-				for (int i = 0; i < ISO_DRAW_WIDTH; ++i) {
-					int startcol = first_col - i;
-					_iso_start_cols[cell_offset + i] = max(0, startcol);
-					_iso_row_offsets[cell_offset + i] = (unsigned short)(base + MAX(0, i - first_col));
-				}
-				unsigned char * runp = &_iso_run_lengths[ISO_DRAW_WIDTH-1][cell_offset];
-				for (int width = ISO_DRAW_WIDTH; width > 0; --width) {
-					for (i = 0; i < ISO_DRAW_WIDTH; ++i) {
-						int run = span_count - max(0, i - first_col) - max(0, span_count + first_col - width);
-						runp[i] = max(0, run);
-					}
-					runp -= (ISO_DRAW_WIDTH*ISO_DRAW_HEIGHT);
-				}
-			}
-			IsoSpanTablesBuilt = 1;
-		}
-
-		if (surface.Bytes_Per_Pixel() == 2) {
-			const IsoTileSet * set = (const IsoTileSet *)this->Get_Image_Data();
-			if (set != NULL) {
-				if (use_z) {
-					IsoDrawData.BaseDepth = (unsigned short)(LOWORD(DepthBuffer->Bounds.Y) + LOWORD(DepthBuffer->ScrollOffset) - y - LOWORD(set->Height));
-					IsoDrawData.BaseDepth += height * set->Height / -2;
-				}
-
-				const IsoTileRecord * record = set->Fetch_Record_Pointer(subtile);
-				if (record == NULL) {
-					return;
-				}
-
-				int spanw = ISO_DRAW_WIDTH;
-				int spanh = ISO_DRAW_HEIGHT;
-				IsoDrawData.SpanWidth = spanw;
-				IsoDrawData.SpanHeight = spanh;
-				IsoDrawData.ClipLeft = 0;
-				IsoDrawData.ClipTop = 0;
-				IsoDrawData.RowSrcOffset = _iso_row_offsets;
-				IsoDrawData.RowStartCol = (unsigned char *)_iso_start_cols;
-				IsoDrawData.RowRunLength = (unsigned char *)_iso_run_lengths;
-
-				if (x < cliprect.X) {
-					IsoDrawData.SpanWidth = x - cliprect.X + IsoDrawData.SpanWidth;
-					IsoDrawData.ClipLeft = cliprect.X - x;
-					lock_x = cliprect.X;
-					if (IsoDrawData.SpanWidth <= 0) {
-						clipped_out = true;
-					}
-				}
-				if (y < cliprect.Y) {
-					spanh = y - cliprect.Y + IsoDrawData.SpanHeight;
-					IsoDrawData.SpanHeight = spanh;
-					IsoDrawData.ClipTop = cliprect.Y - y;
-					lock_y = cliprect.Y;
-
-					if (spanh <= 0) {
-						clipped_out = true;
-					}
-				}
-
-				int right_clip = ISO_DRAW_WIDTH-1;
-				if (lock_x + IsoDrawData.SpanWidth > (cliprect.Width + cliprect.X)) {
-					int overhang = IsoDrawData.SpanWidth - cliprect.Width - cliprect.X + lock_x;
-					spanw = IsoDrawData.SpanWidth - overhang;
-					right_clip -= overhang;
-					IsoDrawData.SpanWidth = spanw;
-					if (spanw <= 0) {
-						clipped_out = true;
-					}
-				}
-				int clip_bottom = cliprect.Y + cliprect.Height;
-				if (IsoDrawData.SpanHeight + lock_y > clip_bottom) {
-					spanh = cliprect.Height - lock_y + cliprect.Y;
-					IsoDrawData.SpanHeight = spanh;
-					if (spanh <= 0) {
-						clipped_out = true;
-					}
-				}
-
-				bool skip_extra = false;
-				if (!clipped_out) {
-					if (IsoDrawData.ClipLeft > ISO_DRAW_WIDTH-1) {
-						IsoDrawData.ClipLeft = ISO_DRAW_WIDTH-1;
-					}
-					if (IsoDrawData.ClipTop > ISO_DRAW_HEIGHT-1) {
-						IsoDrawData.ClipTop = ISO_DRAW_HEIGHT-1;
-					}
-
-					int table_off = IsoDrawData.ClipLeft + ISO_DRAW_WIDTH * IsoDrawData.ClipTop;
-					IsoDrawData.RowSrcOffset = &_iso_row_offsets[table_off];
-					IsoDrawData.RowStartCol = (unsigned char *)&_iso_start_cols[table_off];
-					IsoDrawData.RowRunLength = (unsigned char *)&_iso_run_lengths[MAX(0, right_clip)][table_off];
-					IsoDrawData.SurfacePitch = surface.Stride();
-					IsoDrawData.DestPtr = (unsigned short *)surface.Lock(Point2D(lock_x, lock_y));
-					if (IsoDrawData.DestPtr == NULL) {
-						skip_extra = true;
-					} else {
-
-						if (!record->IsHasZData) {
-							use_z = 0;
-						} else if (use_z) {
-							IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(lock_x, lock_y - TacticalRect.Y));
-							IsoDrawData.DepthWidth = DepthBuffer->BufferWidth;
-						}
-						IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(lock_x, lock_y - TacticalRect.Y));
-
-						IsoDrawData.AlphaWidth = AlphaBuffer->Get_Buffer_Width();
-						IsoDrawData.SrcPixel = (unsigned char const *)(record + 1);
-						unsigned char const * image_start = IsoDrawData.SrcPixel;
-						if (fill || fog) {
-							IsoDrawData.FillDepth = 0;
-						} else {
-							IsoDrawData.FillDepth = 0xFFFF;
-						}
-						IsoDrawData.FogColor = IsoDrawData.HalfbrightMask & (fog_color >> 1);
-						if (use_z && record->IsHasZData) {
-							IsoDrawData.SrcDepth = (unsigned char const *)record + record->ZDataOffset;
-						}
-						IsoDrawData.ImageBase = (unsigned char const *)(record + 1);
-						IsoDrawData.DepthBase = IsoDrawData.SrcDepth;
-
-						if (use_z) {
-
-							if ((unsigned int)IsoDrawData.DepthPtr + (IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * DepthBuffer->BufferWidth) * sizeof(*IsoDrawData.DepthPtr) >= DepthBuffer->Get_Buffer_End()) {
-								if (fill) {
-
-									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-										int start = *IsoDrawData.RowStartCol;
-										IsoDrawData.RowDest = IsoDrawData.DestPtr;
-										IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-										IsoDrawData.DestPtr = IsoDrawData.DestPtr + start;
-										IsoDrawData.DepthPtr = IsoDrawData.DepthPtr + start;
-										IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-										int run = *IsoDrawData.RowRunLength;
-										if (run > 0) {
-											do {
-												*IsoDrawData.DepthPtr = IsoDrawData.FillDepth;
-												*IsoDrawData.DestPtr = (unsigned short)IsoDrawData.FogColor;
-												++IsoDrawData.DestPtr;
-												++IsoDrawData.DepthPtr;
-												IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-												--run;
-											} while (run != 0);
-										}
-										IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-										IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-
-										IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-										IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-									}
-								} else if (depth_only) {
-
-									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-										int start = *IsoDrawData.RowStartCol;
-										IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-										IsoDrawData.DepthPtr += start;
-										IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-										int run = *IsoDrawData.RowRunLength;
-										if (run > 0) {
-											do {
-												*IsoDrawData.DepthPtr = IsoDrawData.FillDepth;
-												++IsoDrawData.DepthPtr;
-												IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-												--run;
-											} while (run != 0);
-										}
-										IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-										IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-										IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-									}
-								} else if (fog) {
-									if (!Rule->IsBlendedFog) {
-
-										for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-											int rowoff = *IsoDrawData.RowSrcOffset;
-											IsoDrawData.SrcPixel = IsoDrawData.ImageBase + rowoff;
-											int start = *IsoDrawData.RowStartCol;
-											IsoDrawData.RowDest = IsoDrawData.DestPtr;
-											IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-											IsoDrawData.DestPtr = IsoDrawData.DestPtr + start;
-											IsoDrawData.DepthPtr = IsoDrawData.DepthPtr + start;
-											IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-											int run = *IsoDrawData.RowRunLength;
-											int checker = (IsoDrawData.SrcPixel - image_start + row + IsoDrawData.ClipTop) & 1;
-											while (run > 0) {
-													if (checker) {
-														*IsoDrawData.DestPtr = (unsigned short)IsoDrawData.FogColor;
-													}
-													*IsoDrawData.DepthPtr = 0;
-													checker = checker == 0;
-													++IsoDrawData.SrcPixel;
-													++IsoDrawData.DestPtr;
-													++IsoDrawData.DepthPtr;
-													IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-													--run;
-												}
-											IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-											IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-
-											IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-											IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-										}
-									} else {
-
-										for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-											IsoDrawData.SrcPixel = IsoDrawData.ImageBase + *IsoDrawData.RowSrcOffset;
-											int start = *IsoDrawData.RowStartCol;
-											IsoDrawData.RowDest = IsoDrawData.DestPtr;
-											IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-											IsoDrawData.DestPtr = IsoDrawData.DestPtr + start;
-											IsoDrawData.DepthPtr = IsoDrawData.DepthPtr + start;
-											IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-											int run = *IsoDrawData.RowRunLength;
-											if (run > 0) {
-												do {
-													if (*IsoDrawData.DepthPtr > (int)IsoDrawData.FillDepth) {
-														*IsoDrawData.DestPtr = (unsigned short)IsoDrawData.FogColor + (IsoDrawData.HalfbrightMask & (*IsoDrawData.DestPtr >> 1));
-													}
-													*IsoDrawData.DepthPtr = 0;
-													++IsoDrawData.SrcPixel;
-													++IsoDrawData.DestPtr;
-													++IsoDrawData.DepthPtr;
-													IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-													--run;
-												} while (run != 0);
-											}
-											IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-											IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-
-											IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-											IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-										}
-									}
-								} else {
-
-									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-										int rowoff = *IsoDrawData.RowSrcOffset;
-										IsoDrawData.SrcPixel = IsoDrawData.ImageBase + rowoff;
-										IsoDrawData.SrcDepth = IsoDrawData.DepthBase + rowoff;
-										int startcol = *IsoDrawData.RowStartCol;
-										IsoDrawData.RowDest = IsoDrawData.DestPtr;
-										IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-										IsoDrawData.DestPtr = IsoDrawData.DestPtr + startcol;
-										IsoDrawData.DepthPtr = IsoDrawData.DepthPtr + startcol;
-										IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-										IsoDrawData.RowAlpha = IsoDrawData.AlphaPtr;
-										IsoDrawData.AlphaPtr = IsoDrawData.AlphaPtr + startcol;
-										IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)IsoDrawData.AlphaPtr);
-										int run = *IsoDrawData.RowRunLength;
-										while (run > 0) {
-																								if (*IsoDrawData.DepthPtr >= (unsigned short)(IsoDrawData.BaseDepth + *IsoDrawData.SrcDepth)) {
-													*IsoDrawData.DepthPtr = IsoDrawData.BaseDepth + *IsoDrawData.SrcDepth;
-													*IsoDrawData.DestPtr = IsoDrawData.PixelTranslate[*IsoDrawData.SrcPixel | IsoDrawData.LightRemap[*IsoDrawData.AlphaPtr]];
-												}
-												++IsoDrawData.SrcDepth;
-												++IsoDrawData.SrcPixel;
-												++IsoDrawData.DestPtr;
-												++IsoDrawData.DepthPtr;
-												IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-												++IsoDrawData.AlphaPtr;
-												IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)IsoDrawData.AlphaPtr);
-												--run;
-											}
-										IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-										IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-
-										IsoDrawData.AlphaPtr = &IsoDrawData.RowAlpha[IsoDrawData.AlphaWidth];
-
-										IsoDrawData.RowSrcOffset += ISO_DRAW_WIDTH;
-										IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-										IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-									}
-								}
-							} else if (!IsoTileUseAsmDrawFunc || depth_only || fill || fog) {
-								if (fill) {
-
-									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-										int start = *IsoDrawData.RowStartCol;
-										IsoDrawData.RowDest = IsoDrawData.DestPtr;
-										IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-										IsoDrawData.DepthPtr = IsoDrawData.DepthPtr + start;
-										IsoDrawData.DestPtr = IsoDrawData.DestPtr + start;
-										int run = *IsoDrawData.RowRunLength;
-										if (run > 0) {
-											do {
-												*IsoDrawData.DepthPtr = IsoDrawData.FillDepth;
-												*IsoDrawData.DestPtr = (unsigned short)IsoDrawData.FogColor;
-												++IsoDrawData.DestPtr;
-												++IsoDrawData.DepthPtr;
-												--run;
-											} while (run != 0);
-										}
-										IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-										IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-
-										IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-										IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-									}
-								} else if (depth_only) {
-									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-										int start = *IsoDrawData.RowStartCol;
-										IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-										IsoDrawData.DepthPtr += start;
-										int run = *IsoDrawData.RowRunLength;
-										if (run > 0) {
-											do {
-												*IsoDrawData.DepthPtr = IsoDrawData.FillDepth;
-												++IsoDrawData.DepthPtr;
-												--run;
-											} while (run != 0);
-										}
-										IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-										IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-										IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-									}
-								} else if (fog && !Rule->IsBlendedFog) {
-
-										for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-											int rowoff = *IsoDrawData.RowSrcOffset;
-											IsoDrawData.SrcPixel = IsoDrawData.ImageBase + rowoff;
-											int start = *IsoDrawData.RowStartCol;
-											IsoDrawData.RowDest = IsoDrawData.DestPtr;
-											IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-											IsoDrawData.DestPtr = IsoDrawData.DestPtr + start;
-											IsoDrawData.DepthPtr = &IsoDrawData.DepthPtr[start];
-											int run = *IsoDrawData.RowRunLength;
-											int checker = IsoDrawData.SrcPixel - image_start;
-											checker += row;
-											checker += IsoDrawData.ClipTop;
-											checker &= 1;
-											if (run > 0) {
-												do {
-													if (checker) {
-														*IsoDrawData.DestPtr = (unsigned short)IsoDrawData.FogColor;
-													}
-													*IsoDrawData.DepthPtr = 0;
-													checker = checker == 0;
-													++IsoDrawData.SrcPixel;
-													++IsoDrawData.DestPtr;
-													++IsoDrawData.DepthPtr;
-													--run;
-												} while (run != 0);
-											}
-											IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-											IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-
-											IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-											IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-										}
-									} else if (fog) {
-
-										for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-											IsoDrawData.SrcPixel = IsoDrawData.ImageBase + *IsoDrawData.RowSrcOffset;
-											int start = *IsoDrawData.RowStartCol;
-											IsoDrawData.RowDest = IsoDrawData.DestPtr;
-											IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-											IsoDrawData.DestPtr = IsoDrawData.DestPtr + start;
-											IsoDrawData.DepthPtr = &IsoDrawData.DepthPtr[start];
-											int run = *IsoDrawData.RowRunLength;
-											if (run > 0) {
-												do {
-													if (*IsoDrawData.DepthPtr > (int)IsoDrawData.FillDepth) {
-														*IsoDrawData.DestPtr = (unsigned short)IsoDrawData.FogColor + (IsoDrawData.HalfbrightMask & (*IsoDrawData.DestPtr >> 1));
-													}
-													*IsoDrawData.DepthPtr = 0;
-													++IsoDrawData.SrcPixel;
-													++IsoDrawData.DestPtr;
-													++IsoDrawData.DepthPtr;
-													--run;
-												} while (run != 0);
-											}
-											IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-											IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-
-											IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-											IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-										}
-									} else {
-
-									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-										int rowoff = *IsoDrawData.RowSrcOffset;
-										IsoDrawData.SrcPixel = IsoDrawData.ImageBase + rowoff;
-										IsoDrawData.SrcDepth = IsoDrawData.DepthBase + rowoff;
-										int start = *IsoDrawData.RowStartCol;
-										IsoDrawData.RowDest = IsoDrawData.DestPtr;
-										IsoDrawData.RowDepth = IsoDrawData.DepthPtr;
-										IsoDrawData.RowAlpha = IsoDrawData.AlphaPtr;
-										IsoDrawData.DestPtr = IsoDrawData.DestPtr + start;
-										IsoDrawData.DepthPtr = IsoDrawData.DepthPtr + start;
-										IsoDrawData.AlphaPtr = IsoDrawData.AlphaPtr + start;
-										int run = *IsoDrawData.RowRunLength;
-										while (run > 0) {
-																								if (*IsoDrawData.DepthPtr >= (unsigned short)(IsoDrawData.BaseDepth + *IsoDrawData.SrcDepth)) {
-													*IsoDrawData.DepthPtr = IsoDrawData.BaseDepth + *IsoDrawData.SrcDepth;
-													*IsoDrawData.DestPtr = IsoDrawData.PixelTranslate[*IsoDrawData.SrcPixel | IsoDrawData.LightRemap[*IsoDrawData.AlphaPtr]];
-												}
-												++IsoDrawData.SrcDepth;
-												++IsoDrawData.SrcPixel;
-												++IsoDrawData.DestPtr;
-												++IsoDrawData.DepthPtr;
-												++IsoDrawData.AlphaPtr;
-												--run;
-											}
-										IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-										IsoDrawData.DepthPtr = &IsoDrawData.RowDepth[IsoDrawData.DepthWidth];
-
-										IsoDrawData.AlphaPtr = &IsoDrawData.RowAlpha[IsoDrawData.AlphaWidth];
-
-										IsoDrawData.RowSrcOffset += ISO_DRAW_WIDTH;
-										IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-										IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-									}
-								}
-							}
-						} else {
-							if ((unsigned int)IsoDrawData.AlphaPtr + (IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * AlphaBuffer->Get_Buffer_Width()) * sizeof(*IsoDrawData.AlphaPtr) >= AlphaBuffer->Get_Buffer_End()) {
-
-								for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-									IsoDrawData.SrcPixel = IsoDrawData.ImageBase + *IsoDrawData.RowSrcOffset;
-									int startcol = *IsoDrawData.RowStartCol;
-									IsoDrawData.RowDest = IsoDrawData.DestPtr;
-									IsoDrawData.RowAlpha = IsoDrawData.AlphaPtr;
-									IsoDrawData.DestPtr = IsoDrawData.DestPtr + startcol;
-									IsoDrawData.AlphaPtr = IsoDrawData.AlphaPtr + startcol;
-									IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)IsoDrawData.AlphaPtr);
-									int run = *IsoDrawData.RowRunLength;
-									if (run > 0) {
-										do {
-											*IsoDrawData.DestPtr = IsoDrawData.PixelTranslate[*IsoDrawData.SrcPixel | IsoDrawData.LightRemap[*IsoDrawData.AlphaPtr]];
-											++IsoDrawData.DestPtr;
-											++IsoDrawData.SrcPixel;
-											++IsoDrawData.AlphaPtr;
-											IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)IsoDrawData.AlphaPtr);
-											--run;
-										} while (run != 0);
-									}
-									IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-									IsoDrawData.AlphaPtr = &IsoDrawData.RowAlpha[IsoDrawData.AlphaWidth];
-
-									IsoDrawData.RowSrcOffset += ISO_DRAW_WIDTH;
-									IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-									IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-								}
-							} else {
-
-								for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-									IsoDrawData.SrcPixel = IsoDrawData.ImageBase + *IsoDrawData.RowSrcOffset;
-									int startcol = *IsoDrawData.RowStartCol;
-									IsoDrawData.RowDest = IsoDrawData.DestPtr;
-									IsoDrawData.RowAlpha = IsoDrawData.AlphaPtr;
-									IsoDrawData.DestPtr = IsoDrawData.DestPtr + startcol;
-									IsoDrawData.AlphaPtr = IsoDrawData.AlphaPtr + startcol;
-									int run = *IsoDrawData.RowRunLength;
-									if (run > 0) {
-										do {
-											*IsoDrawData.DestPtr = IsoDrawData.PixelTranslate[*IsoDrawData.SrcPixel | IsoDrawData.LightRemap[*IsoDrawData.AlphaPtr]];
-											++IsoDrawData.DestPtr;
-											++IsoDrawData.SrcPixel;
-											++IsoDrawData.AlphaPtr;
-											--run;
-										} while (run != 0);
-									}
-									IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.RowDest + IsoDrawData.SurfacePitch);
-									IsoDrawData.RowSrcOffset += ISO_DRAW_WIDTH;
-									IsoDrawData.AlphaPtr = &IsoDrawData.RowAlpha[IsoDrawData.AlphaWidth];
-
-									IsoDrawData.RowStartCol += ISO_DRAW_WIDTH;
-									IsoDrawData.RowRunLength += ISO_DRAW_WIDTH;
-								}
-							}
-						}
-						surface.Unlock();
-					}
-				}
-
-				if (!skip_extra) {
-					if (record->IsHasExtraData && !fill && !depth_only && !fog) {
-						lock_x = record->ExtraX - record->X + x;
-						lock_y = record->ExtraY - record->Y + y;
-						IsoDrawData.SpanWidth = record->ExtraWidth;
-						IsoDrawData.SpanHeight = record->ExtraHeight;
-						IsoDrawData.ClipLeft = 0;
-						IsoDrawData.ClipTop = 0;
-						bool extra_ok = true;
-
-						if (lock_x < cliprect.X) {
-							IsoDrawData.SpanWidth = lock_x - cliprect.X + IsoDrawData.SpanWidth;
-							IsoDrawData.ClipLeft = cliprect.X - lock_x;
-							lock_x = cliprect.X;
-							if (IsoDrawData.SpanWidth <= 0) {
-								extra_ok = false;
-							}
-						}
-						if (extra_ok && lock_y < cliprect.Y) {
-							IsoDrawData.SpanHeight = lock_y - cliprect.Y + IsoDrawData.SpanHeight;
-							IsoDrawData.ClipTop = cliprect.Y - lock_y;
-							lock_y = cliprect.Y;
-							if (IsoDrawData.SpanHeight <= 0) {
-								extra_ok = false;
-							}
-						}
-						if (extra_ok && (int)IsoDrawData.SpanWidth + lock_x > (cliprect.Width + cliprect.X)) {
-							IsoDrawData.SpanWidth = cliprect.Width - lock_x + cliprect.X;
-							if (IsoDrawData.SpanWidth <= 0) {
-								extra_ok = false;
-							}
-						}
-						if (extra_ok && IsoDrawData.SpanHeight + lock_y > clip_bottom) {
-							IsoDrawData.SpanHeight = cliprect.Height - lock_y + cliprect.Y;
-							if (IsoDrawData.SpanHeight <= 0) {
-								extra_ok = false;
-							}
-						}
-						if (extra_ok) {
-							IsoDrawData.ImageRowStep = record->ExtraWidth - IsoDrawData.SpanWidth;
-							IsoDrawData.SurfacePitch = surface.Stride() - IsoDrawData.SpanWidth * surface.Bytes_Per_Pixel();
-							if (use_z) {
-								IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(lock_x, lock_y - TacticalRect.Y));
-								IsoDrawData.DepthWidth = DepthBuffer->BufferWidth - IsoDrawData.SpanWidth;
-							}
-							IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(lock_x, lock_y - TacticalRect.Y));
-							IsoDrawData.AlphaWidth = AlphaBuffer->Get_Buffer_Width() - IsoDrawData.SpanWidth;
-
-							IsoDrawData.DestPtr = (unsigned short *)surface.Lock(Point2D(lock_x, lock_y));
-							if (IsoDrawData.DestPtr != NULL) {
-								IsoDrawData.SrcPixel = (unsigned char const *)record + record->ExtraOffset + IsoDrawData.ClipLeft;
-								IsoDrawData.SrcPixel = IsoDrawData.ClipTop * record->ExtraWidth + IsoDrawData.SrcPixel;
-								if (use_z) {
-									IsoDrawData.SrcDepth = (unsigned char const *)record + record->ExtraZOffset + IsoDrawData.ClipLeft;
-									IsoDrawData.SrcDepth = IsoDrawData.ClipTop * record->ExtraWidth + IsoDrawData.SrcDepth;
-									if ((unsigned int)IsoDrawData.DepthPtr + (IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * DepthBuffer->BufferWidth) * sizeof(*IsoDrawData.DepthPtr) >= DepthBuffer->Get_Buffer_End()) {
-
-										for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-											for (int col = 0; col < (int)IsoDrawData.SpanWidth; ++col) {
-												if (*IsoDrawData.SrcPixel) {
-													if (*IsoDrawData.DepthPtr >= (unsigned short)(IsoDrawData.BaseDepth + *IsoDrawData.SrcDepth)) {
-														*IsoDrawData.DestPtr = IsoDrawData.PixelTranslate[*IsoDrawData.SrcPixel | IsoDrawData.LightRemap[*IsoDrawData.AlphaPtr]];
-														*IsoDrawData.DepthPtr = IsoDrawData.BaseDepth + *IsoDrawData.SrcDepth;
-													}
-												}
-												++IsoDrawData.DestPtr;
-												++IsoDrawData.SrcPixel;
-												++IsoDrawData.SrcDepth;
-												++IsoDrawData.DepthPtr;
-												IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-												++IsoDrawData.AlphaPtr;
-												IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)IsoDrawData.AlphaPtr);
-											}
-											IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.DestPtr + IsoDrawData.SurfacePitch);
-											IsoDrawData.SrcPixel += IsoDrawData.ImageRowStep;
-											IsoDrawData.SrcDepth += IsoDrawData.ImageRowStep;
-											IsoDrawData.DepthPtr = &IsoDrawData.DepthPtr[IsoDrawData.DepthWidth];
-											IsoDrawData.DepthPtr = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)IsoDrawData.DepthPtr);
-											IsoDrawData.AlphaPtr = &IsoDrawData.AlphaPtr[IsoDrawData.AlphaWidth];
-											IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)IsoDrawData.AlphaPtr);
-										}
-									} else if (IsoTileUseAsmDrawFunc) {
-										Iso_Blit_Asm2(&IsoDrawData);
-									} else {
-
-										for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-											for (int col = 0; col < (int)IsoDrawData.SpanWidth; ++col) {
-												if (*IsoDrawData.SrcPixel) {
-													if (*IsoDrawData.DepthPtr >= (unsigned short)(IsoDrawData.BaseDepth + *IsoDrawData.SrcDepth)) {
-														*IsoDrawData.DestPtr = IsoDrawData.PixelTranslate[*IsoDrawData.SrcPixel | IsoDrawData.LightRemap[*IsoDrawData.AlphaPtr]];
-														*IsoDrawData.DepthPtr = IsoDrawData.BaseDepth + *IsoDrawData.SrcDepth;
-													}
-												}
-												++IsoDrawData.DestPtr;
-												++IsoDrawData.SrcPixel;
-												++IsoDrawData.SrcDepth;
-												++IsoDrawData.DepthPtr;
-												++IsoDrawData.AlphaPtr;
-											}
-											IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.DestPtr + IsoDrawData.SurfacePitch);
-											IsoDrawData.SrcPixel += IsoDrawData.ImageRowStep;
-											IsoDrawData.SrcDepth += IsoDrawData.ImageRowStep;
-											IsoDrawData.DepthPtr = &IsoDrawData.DepthPtr[IsoDrawData.DepthWidth];
-											IsoDrawData.AlphaPtr = &IsoDrawData.AlphaPtr[IsoDrawData.AlphaWidth];
-										}
-									}
-								} else if ((unsigned int)IsoDrawData.AlphaPtr + (IsoDrawData.SpanWidth + 2 + IsoDrawData.SpanHeight * AlphaBuffer->Get_Buffer_Width()) * sizeof(*IsoDrawData.AlphaPtr) >= AlphaBuffer->Get_Buffer_End()) {
-
-									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-										for (int col = 0; col < (int)IsoDrawData.SpanWidth; ++col) {
-											if (*IsoDrawData.SrcPixel) {
-												*IsoDrawData.DestPtr = IsoDrawData.PixelTranslate[*IsoDrawData.SrcPixel | IsoDrawData.LightRemap[*IsoDrawData.AlphaPtr]];
-											}
-											++IsoDrawData.DestPtr;
-											++IsoDrawData.AlphaPtr;
-											IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)IsoDrawData.AlphaPtr);
-											++IsoDrawData.SrcPixel;
-										}
-										IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.DestPtr + IsoDrawData.SurfacePitch);
-										IsoDrawData.AlphaPtr = &IsoDrawData.AlphaPtr[IsoDrawData.AlphaWidth];
-										IsoDrawData.AlphaPtr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)IsoDrawData.AlphaPtr);
-										IsoDrawData.SrcPixel += IsoDrawData.ImageRowStep;
-									}
-								} else {
-
-									for (int row = 0; row < IsoDrawData.SpanHeight; ++row) {
-										for (int col = 0; col < (int)IsoDrawData.SpanWidth; ++col) {
-											if (*IsoDrawData.SrcPixel) {
-												*IsoDrawData.DestPtr = IsoDrawData.PixelTranslate[*IsoDrawData.SrcPixel | IsoDrawData.LightRemap[*IsoDrawData.AlphaPtr]];
-											}
-											++IsoDrawData.DestPtr;
-											++IsoDrawData.SrcPixel;
-											++IsoDrawData.AlphaPtr;
-										}
-										IsoDrawData.DestPtr = (unsigned short *)((char *)IsoDrawData.DestPtr + IsoDrawData.SurfacePitch);
-										IsoDrawData.AlphaPtr = &IsoDrawData.AlphaPtr[IsoDrawData.AlphaWidth];
-										IsoDrawData.SrcPixel += IsoDrawData.ImageRowStep;
-									}
-								}
-								surface.Unlock();
-							}
-						}
-					}
-				}
-			}
-		}
-		AlphaLightingRemapInit.Deinit(aremap);
 	}
-}
 
+	auto set = static_cast<IsoTileSet const *>(Get_Image_Data());
+	if (!set || set->Tile_Count() <= 0 || subtile < 0) return;
+	auto record = set->Fetch_Record_Pointer(subtile);
+	if (!record) return;
+
+	if (!AlphaBuffer) return;
+	use_z = use_z && record->IsHasZData && DepthBuffer;
+	const unsigned base_depth = use_z
+		? DepthBuffer->Bounds.Y + DepthBuffer->Get_Scroll() - y - set->Height - height * set->Height / 2
+		: 0;
+	auto action = IsoTile::Action::Draw;
+	if (use_z) {
+		if (fill) action = IsoTile::Action::Fill;
+		else if (depth_only) action = IsoTile::Action::DepthOnly;
+		else if (fog) action = Rule->IsBlendedFog ? IsoTile::Action::BlendedFog : IsoTile::Action::Fog;
+	}
+
+	cliprect = Intersect(surface.Get_Rect(), cliprect);
+	if (!cliprect.Is_Valid()) return;
+	auto remap = AlphaLightingRemapInit.Init(drawer->IntensityLevels);
+	auto light = remap->Get_Table(brightness);
+
+	// The diamond uses packed rows. Raised cliffs and buildings can also have
+	// a separate, rectangular layer in which palette index zero is transparent.
+	auto draw_layer = [&](const Rect &bounds, bool extra) {
+		Rect area = Intersect(cliprect, bounds);
+		if (!area.Is_Valid()) return true;
+		auto dst = static_cast<unsigned char *>(surface.Lock(area.Top_Left()));
+		if (!dst) return false;
+
+		auto raw = reinterpret_cast<unsigned char const *>(record);
+		auto image = raw + (extra ? record->ExtraOffset : sizeof(*record));
+		auto z = use_z ? raw + (extra ? record->ExtraZOffset : record->ZDataOffset) : nullptr;
+		const Point2D origin(area.X, area.Y - TacticalRect.Y);
+		auto alpha_row = AlphaBuffer->Get_Buffer_Offset(origin);
+		auto depth_row = use_z ? DepthBuffer->Get_Buffer_Offset(origin) : 0;
+		const int left = area.X - bounds.X;
+		const int pitch = surface.Stride();
+
+		for (int i = 0; i < area.Height; ++i) {
+			const int row = area.Y - bounds.Y + i;
+			const auto span = extra ? IsoTile::Span{0, area.Width, row * bounds.Width + left}
+				: IsoTile::Clip_Row(row, left, left + area.Width);
+			int drawn = 0;
+			while (drawn < span.Count) {
+				// The Z and lighting buffers are circular and can wrap independently
+				// partway through a single row after scrolling.
+				const unsigned offset = (span.Start + drawn) * sizeof(unsigned short);
+				const unsigned a = AlphaBuffer->Wrap_Overflow(alpha_row + offset);
+				const unsigned d = use_z ? DepthBuffer->Wrap_Overflow(depth_row + offset) : 0;
+				int run = span.Count - drawn;
+				const int alpha_left = (AlphaBuffer->Get_Buffer_End() - a) / sizeof(unsigned short);
+				if (run > alpha_left) run = alpha_left;
+				if (use_z) {
+					const int depth_left = (DepthBuffer->Get_Buffer_End() - d) / sizeof(unsigned short);
+					if (run > depth_left) run = depth_left;
+				}
+				if (run <= 0) break;
+				auto dest = reinterpret_cast<Pixel32 *>(dst + i * pitch) + span.Start + drawn;
+				auto depth = reinterpret_cast<unsigned short *>(d);
+				const int src = span.Offset + drawn;
+				if (action == IsoTile::Action::Draw) {
+					IsoTile::Draw_Span(dest, depth, reinterpret_cast<unsigned short const *>(a),
+						image + src, z ? z + src : nullptr, run, base_depth, drawer->IntensityTranslator, light, extra);
+				} else {
+					IsoTile::Mask_Span(dest, depth, run, src + row, action, fog_color);
+				}
+				drawn += run;
+			}
+			alpha_row = AlphaBuffer->Wrap_Overflow(alpha_row + AlphaBuffer->Get_Buffer_Width() * sizeof(unsigned short));
+			if (use_z) {
+				depth_row = DepthBuffer->Wrap_Overflow(depth_row + DepthBuffer->Get_Buffer_Width() * sizeof(unsigned short));
+			}
+		}
+		surface.Unlock();
+		return true;
+	};
+
+	if (draw_layer(Rect(x, y, IsoTile::Width, IsoTile::Height), false)
+		&& record->IsHasExtraData && !fill && !depth_only && !fog) {
+		draw_layer(Rect(record->ExtraX - record->X + x, record->ExtraY - record->Y + y,
+			record->ExtraWidth, record->ExtraHeight), true);
+	}
+	AlphaLightingRemapInit.Deinit(remap);
+}
 
 // FUNCTION: GAMEMD 0x00549830
 bool IsometricTileTypeClass::Get_Tile_Image(int tilenum, unsigned char **buffer, int width, int height)
 {
-	#define __ "\x20"
-	#define XX "\xDB"
+	if (!buffer || !*buffer || width <= 0 || height <= 0 || width > INT_MAX / height) return false;
+	const auto tileset = static_cast<const IsoTileSet *>(Get_Image_Data());
+	const auto record = tileset ? tileset->Fetch_Record_Pointer(tilenum) : nullptr;
+	if (!record) return false;
 
-	static unsigned char _tilemask[] = {
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __
-		__ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __
-		__ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __
-		XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX
-		__ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __
-		__ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __
-		__ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ XX XX XX XX __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-		__ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __ __
-	};
-
-	#undef __
-	#undef XX
-
-	int tilew = 0;
-	int tileh = 0;
+	const int dx = record->IsHasExtraData ? record->ExtraX - record->X : 0;
+	const int dy = record->IsHasExtraData ? record->ExtraY - record->Y : 0;
+	const int x = dx < 0 ? -dx : 0;
+	const int y = dy < 0 ? -dy : 0;
+	if (width < x + IsoTile::Width || height < y + IsoTile::Height ||
+		(record->IsHasExtraData && (width < x + dx + record->ExtraWidth || height < y + dy + record->ExtraHeight))) {
+		return false;
+	}
 	memset(*buffer, 0, width * height);
-	IsoTileSet *isotile = (IsoTileSet *)Get_Image_Data();
-
-	if (isotile != NULL) {
-		tilenum = tilenum % isotile->Tile_Count();
-		const IsoTileRecord *record = ((const IsoTileRecord *)isotile->Fetch_Record_Pointer_Unsafe(tilenum));
-
-		if (record != NULL) {
-			Get_Tile_Pixel_Dimensions(tilenum, tilew, tileh);
-
-			if (tilew <= width && tileh <= height) {
-
-				unsigned char *buf = *buffer;
-				unsigned char *end = &(*buffer)[width * height];
-
-				if (record->IsHasExtraData) {
-					buf += width * (record->Y - record->ExtraY);
-					if (buf >= end) {
-						return(false);
-					}
-				}
-
-				unsigned char *mask = _tilemask;
-				unsigned char *image = (unsigned char *)(record + 1);
-
-				for (int py = 0; py < isotile->Pixel_Height(); py++) {
-					for (int px = 0; px < isotile->Pixel_Width(); px++) {
-
-						if (*mask++ != '\x20') {
-							*buf = *image;
-							image++;
-						}
-
-						buf++;
-						if (buf >= end) {
-							return(false);
-						}
-					}
-
-					buf += width - isotile->Pixel_Width();
-					if (buf >= end) {
-						return(false);
-					}
-				}
-
-				if (record->IsHasExtraData) {
-
-					buf = &(*buffer)[record->ExtraX - record->X];
-					if (buf >= end) {
-						return(false);
-					}
-
-					unsigned char *extraimage = (unsigned char *)record + record->ExtraOffset;
-
-					for (int ey = 0; ey < record->ExtraHeight; ey++) {
-						for (int ex = 0; ex < record->ExtraWidth; ex++) {
-							if (*extraimage != 0) {
-								*buf = *extraimage;
-							}
-							buf++;
-							extraimage++;
-							if (buf >= end) {
-								return(false);
-							}
-
-						}
-
-						buf += width - record->ExtraWidth;
-						if (buf >= end) {
-							return(false);
-						}
-
-					}
-				}
-				return(true);
+	const auto base = reinterpret_cast<const unsigned char *>(record);
+	for (int row = 0; row < IsoTile::Height; ++row) {
+		const auto span = IsoTile::Clip_Row(row, 0, IsoTile::Width);
+		memcpy(*buffer + (y + row) * width + x + span.Start, base + sizeof(*record) + span.Offset, span.Count);
+	}
+	if (record->IsHasExtraData) {
+		const auto source = base + record->ExtraOffset;
+		for (int row = 0; row < record->ExtraHeight; ++row) {
+			auto dest = *buffer + (y + dy + row) * width + x + dx;
+			for (int col = 0; col < record->ExtraWidth; ++col) {
+				const auto value = source[row * record->ExtraWidth + col];
+				if (value) dest[col] = value;
 			}
 		}
-		return(false);
 	}
-
-	return(true);
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x00549A00
@@ -2211,7 +1380,7 @@ void World_To_Screen(int x, int y, int & xx, int & yy)
 int IsometricTileTypeClass::Get_Y_Offset(int tile)
 {
 	IsoTileSet const * tileset = (IsoTileSet const *)Get_Image_Data();
-	if (tileset != NULL && tile < tileset->Tile_Count()) {
+	if (tileset != NULL && tile >= 0 && tile < tileset->Tile_Count()) {
 		IsoTileRecord const * record = tileset->Tiles[tile];
 		if (record != NULL) {
 			if ((record->IsHasExtraData) != 0) {
@@ -2283,21 +1452,11 @@ void IsometricTileTypeClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x00549C80
 HRESULT STDMETHODCALLTYPE IsometricTileTypeClass::Load(IStream * stream)
 {
-	int i;
-	int j;
-	for (i = 0; i < TileDrawers.Count(); i++) {
-		delete TileDrawers[i];
-		TileDrawers[i] = NULL;
-	}
-
+	// The theater owns these shared converters. An individual tile must
+	// never invalidate drawers still referenced by cells or other tiles.
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) IsometricTileTypeClass(NoInitClass());
-
 		Swizzle_Pointer(&NextTileTypeInSet);
-		for (j = 0; j < TileDrawers.Count(); j++) {
-			TileDrawers[j] = NULL;
-		}
 		Build_Preview_Tiles();
 		return(S_OK);
 	}
@@ -2307,11 +1466,7 @@ HRESULT STDMETHODCALLTYPE IsometricTileTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x00549D70
 HRESULT STDMETHODCALLTYPE IsometricTileTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x00549D90
@@ -2335,22 +1490,20 @@ void IsometricTileTypeClass::Detach(AbstractClass const * target, bool all)
 }
 
 // FUNCTION: GAMEMD 0x00549E20
-unsigned short IsometricTileTypeClass::Preview_Tile_Color(int tile, int level, bool use_high_color)
+Pixel32 IsometricTileTypeClass::Preview_Tile_Color(int tile, int level, bool use_high_color)
 {
-	return(PreviewTiles[tile][(use_high_color ? 1 : 0) + level * 2]);
+	return Preview_Tile(tile, level)[use_high_color ? 1 : 0];
 }
 
 // FUNCTION: GAMEMD 0x00549E50
-unsigned short * IsometricTileTypeClass::Preview_Tile(int tile, int level)
+Pixel32 const *IsometricTileTypeClass::Preview_Tile(int tile, int level)
 {
-	unsigned short * preview;
-	if (ImageData != NULL) {
-		preview = PreviewTiles[tile];
-	} else {
-		Load_Tile_Image();
-		preview = PreviewTiles[tile];
-	}
-	return &preview[level * 2];
+	static constexpr Pixel32 missing[2] = {};
+	if (!ImageData) Load_Tile_Image();
+	if (tile < 0 || tile >= PreviewTiles.Count() || !PreviewTiles[tile]) return missing;
+	// Two sample colors per level are cached for heights 0 through 12.
+	level = level < 0 ? 0 : level > 12 ? 12 : level;
+	return PreviewTiles[tile] + level * 2;
 }
 
 // FUNCTION: GAMEMD 0x00549E90
@@ -2371,7 +1524,7 @@ void IsometricTileTypeClass::Build_Preview_Tiles(void)
 
 	for (i = 0; i < tileset->Tile_Count(); i++) {
 		if (tileset->Tiles[i] != NULL) {
-			unsigned short * buffer = new unsigned short[24 + 2];
+			Pixel32 * buffer = new Pixel32[13 * 2];
 			IsoTileRecord const * record = tileset->Tiles[i];
 
 			PreviewTiles.Add(buffer);
@@ -2387,14 +1540,14 @@ void IsometricTileTypeClass::Build_Preview_Tiles(void)
 			RGBClass ahigh((NoInitClass()));
 			ahigh.Set(high, _brightness_factor);
 
-			unsigned short * ptr = buffer;
+			Pixel32 * ptr = buffer;
 
 			for (j = 0; j <= 12; j++) {
 				RGBClass tmp = RGBClass(NoInitClass()).Lerp(low, alow, float((double)j / 12.0f));
-				ptr[0] = DSurface::Build_Hicolor_Pixel(tmp.Get_Red(), tmp.Get_Green(), tmp.Get_Blue());
+				ptr[0] = Pack_RGB32(tmp.Get_Red(), tmp.Get_Green(), tmp.Get_Blue());
 
 				tmp = RGBClass(NoInitClass()).Lerp(high, ahigh, float((double)j / 12.0f));
-				ptr[1] = DSurface::Build_Hicolor_Pixel(tmp.Get_Red(), tmp.Get_Green(), tmp.Get_Blue());
+				ptr[1] = Pack_RGB32(tmp.Get_Red(), tmp.Get_Green(), tmp.Get_Blue());
 
 				ptr += 2;
 			}

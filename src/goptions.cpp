@@ -113,6 +113,7 @@ static BOOL Game_Options_On_COMMAND(HWND window, WPARAM wparam)
 
 	int code = HIWORD(wparam);
 	int * retval = (int *)GetWindowLong(window, DWL_USER);
+	if (!retval || code != BN_CLICKED) return FALSE;
 
 	static CDTimerClass<SystemTimerClass> SpeedAdjustTimer;
 	static CDTimerClass<SystemTimerClass> LatencyTimer;
@@ -120,109 +121,87 @@ static BOOL Game_Options_On_COMMAND(HWND window, WPARAM wparam)
 	switch (LOWORD(wparam)) {
 
 		case IDC_DELETE_GAME:
-			if (!code) {
-				ShowWindow(window, SW_HIDE);
-				LoadOptionsClass().Delete();
-				Game_Options_On_INITDIALOG(window);
-				ShowWindow(window, SW_SHOW);
-				UpdateWindow(window);
-			}
+			ShowWindow(window, SW_HIDE);
+			LoadOptionsClass().Delete();
+			Game_Options_On_INITDIALOG(window);
+			OwnerDraw::Display_Dialog(window);
 			break;
 
 		case IDC_SAVE_GAME:
-			if (!code) {
-				if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
-					ShowWindow(window, SW_HIDE);
-					wchar_t description[512];
-					if (Session.Type == GAME_NORMAL) {
-						swprintf(description, L"%s", Scen->UINameLoaded);
-					} else {
-						swprintf(description, L"%s", Scen->Description);
-					}
-					LoadOptionsClass().Save(description);
-					Game_Options_On_INITDIALOG(window);
-					ShowWindow(window, SW_SHOW);
-					UpdateWindow(window);
-				} else {
-					OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SAVEGAME));
-					*retval = IDC_SAVE_GAME;
-				}
+			if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+				ShowWindow(window, SW_HIDE);
+				LoadOptionsClass().Save(Session.Type == GAME_NORMAL ? Scen->UINameLoaded : Scen->Description);
+				Game_Options_On_INITDIALOG(window);
+				OwnerDraw::Display_Dialog(window);
+			} else {
+				OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SAVEGAME));
+				*retval = IDC_SAVE_GAME;
 			}
 			break;
 
 		case IDC_LOAD_GAME:
-			if (!code) {
-				ShowWindow(window, SW_HIDE);
-				if (LoadOptionsClass().Load()) {
-					*retval = IDC_LOAD_GAME;
-				} else {
-					ShowWindow(window, SW_SHOW);
-					UpdateWindow(window);
-				}
+			ShowWindow(window, SW_HIDE);
+			if (LoadOptionsClass().Load()) {
+				*retval = IDC_LOAD_GAME;
+			} else {
+				OwnerDraw::Display_Dialog(window);
 			}
 			break;
 
 		case IDC_BRIEFING:
-			if (!code) {
-				*retval = IDC_BRIEFING;
-			}
+			*retval = IDC_BRIEFING;
 			break;
 
+		case IDCANCEL:
 		case IDC_RESUME_MISSION:
 		case IDC_GOPTIONS_RESUME:
-			if (!code) {
-				if (Session.Type == GAME_INTERNET && !Session.MultiplayerObserver) {
-					handle = GetDlgItem(window, IDC_CTRLWOL_CONNECTION);
-					if (handle) {
-						int fudge = 3 - SendMessage(handle, TBM_GETPOS, 0, 0);
-						if (fudge != Session.LatencyFudge) {
-							if (!LatencyTimer) {
-								CDTimerClass<SystemTimerClass> fresh(15 * TIMER_SECOND);
-								LatencyTimer = fresh;
-								OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::LATENCYFUDGE, fudge));
-								DebugString("LATENCYFUDGE event created - %d\n", fudge);
-							} else {
-								DebugString("Ignoring latency change to avoid cheating\n");
-							}
-						}
-					}
-					handle = GetDlgItem(window, IDC_GAME_SPEED_SLIDER);
-					if (handle) {
-						int speed = (OptionsClass::MAX_SPEED_SETTING - 1) - SendMessage(handle, TBM_GETPOS, 0, 0);
-						if (Options.GameSpeed != speed) {
-							if (!SpeedAdjustTimer) {
-								CDTimerClass<SystemTimerClass> fresh(15 * TIMER_SECOND);
-								SpeedAdjustTimer = fresh;
-								OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::GAMESPEED, speed));
-							} else {
-								DebugString("Ignoring speed change to avoid cheating\n");
-							}
+			if (Session.Type == GAME_INTERNET && !Session.MultiplayerObserver) {
+				handle = GetDlgItem(window, IDC_CTRLWOL_CONNECTION);
+				if (handle) {
+					int fudge = 3 - SendMessage(handle, TBM_GETPOS, 0, 0);
+					if (fudge != Session.LatencyFudge) {
+						if (!LatencyTimer) {
+							CDTimerClass<SystemTimerClass> fresh(15 * TIMER_SECOND);
+							LatencyTimer = fresh;
+							OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::LATENCYFUDGE, fudge));
+							DebugString("LATENCYFUDGE event created - %d\n", fudge);
+						} else {
+							DebugString("Ignoring latency change to avoid cheating\n");
 						}
 					}
 				}
-				*retval = IDOK;
+				handle = GetDlgItem(window, IDC_GAME_SPEED_SLIDER);
+				if (handle) {
+					int speed = (OptionsClass::MAX_SPEED_SETTING - 1) - SendMessage(handle, TBM_GETPOS, 0, 0);
+					if (Options.GameSpeed != speed) {
+						if (!SpeedAdjustTimer) {
+							CDTimerClass<SystemTimerClass> fresh(15 * TIMER_SECOND);
+							SpeedAdjustTimer = fresh;
+							OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::GAMESPEED, speed));
+						} else {
+							DebugString("Ignoring speed change to avoid cheating\n");
+						}
+					}
+				}
 			}
+			*retval = IDOK;
 			break;
 
 		case IDC_ABORT_MISSION:
-			if (!code) {
-				if (Session.Type == GAME_INTERNET) {
-					SpecialDialog = SDLG_SURRENDER;
-					if (!WestwoodOnline_Tournament) {
-						SpecialDialog = SDLG_ABORT;
-					}
-				} else {
+			if (Session.Type == GAME_INTERNET) {
+				SpecialDialog = SDLG_SURRENDER;
+				if (!WestwoodOnline_Tournament) {
 					SpecialDialog = SDLG_ABORT;
 				}
-				*retval = IDCANCEL;
+			} else {
+				SpecialDialog = SDLG_ABORT;
 			}
+			*retval = IDCANCEL;
 			break;
 
 		case IDC_GAME_CONTROLS:
-			if (!code) {
-				SpecialDialog = SDLG_SETTINGS;
-				*retval = IDOK;
-			}
+			SpecialDialog = SDLG_SETTINGS;
+			*retval = IDOK;
 			break;
 
 		default:
@@ -257,9 +236,11 @@ BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 				char const * textid;
 
 				if ((HWND)lparam == GetDlgItem(window, IDC_GAME_SPEED_SLIDER)) {
+					if (pos >= OptionsClass::MAX_SPEED_SETTING) break;
 					textid = Game_Speed_Labels[pos];
 					handle = GetDlgItem(window, IDC_GAME_SPEED_LABEL);
 				} else if ((HWND)lparam == GetDlgItem(window, IDC_CTRLWOL_CONNECTION)) {
+					if (pos >= ARRAY_SIZE(Connection_Labels)) break;
 					textid = Connection_Labels[pos];
 					handle = GetDlgItem(window, IDC_SCROLL_SPEED_LABEL);
 				} else {
@@ -355,8 +336,9 @@ BOOL CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM
 	switch (message) {
 	case WM_COMMAND: {
 		int * retval = (int *)GetWindowLong(window, DWL_USER);
-		if (HIWORD(wparam) == BN_CLICKED) {
+		if (retval && HIWORD(wparam) == BN_CLICKED) {
 			switch (LOWORD(wparam)) {
+				case IDCANCEL:
 				case IDOK:
 				case IDC_GOPTIONS_RESUME:
 					*retval = ABORT_RESUME;

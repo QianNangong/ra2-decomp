@@ -749,7 +749,7 @@ bool ModemGuest::Receive(void)
 						LastMsgTime = TickCount;
 						return(true);
 					} else {
-						if (!Get_File_From_Host(Session.ScenarioFileName, GAME_MODEM, false)) {
+						if (!Get_File_From_Host(Session.ScenarioFileName, sizeof(Session.ScenarioFileName), GAME_MODEM, false, DownloadKind::Scenario)) {
 							return(true);
 						} else {
 							LastMsgTime = TickCount;
@@ -821,6 +821,10 @@ bool ModemGuest::Receive(void)
 // FUNCTION: GAMEMD 0x005B67F0
 bool ModemGuest::SetGameOptions(SerialPacketType * packet)
 {
+	if (!packet) return false;
+	packet->ScenarioInfo.Scenario[ARRAY_SIZE(packet->ScenarioInfo.Scenario) - 1] = 0;
+	packet->ScenarioInfo.ShortFileName[sizeof(packet->ScenarioInfo.ShortFileName) - 1] = 0;
+	packet->ScenarioInfo.FileDigest[sizeof(packet->ScenarioInfo.FileDigest) - 1] = 0;
 	if (Session.Options.Bases == (bool)packet->ScenarioInfo.IsBases &&
 		Session.Options.MCVRedeploy == (bool)packet->ScenarioInfo.IsMCVRedeploy &&
 		Session.Options.HarvTruce == (bool)packet->ScenarioInfo.IsHarvTruce &&
@@ -1070,7 +1074,6 @@ bool ModemGuest::StartGame(bool load_game)
 	return(true);
 }
 
-bool __fastcall Get_File_From_Host(char * name, int type, bool show_progress);
 
 // FUNCTION: GAMEMD 0x005B7360
 void ModemGuest::ReceivePreview(void)
@@ -1093,36 +1096,14 @@ void ModemGuest::ReceivePreview(void)
 
 	DebugString("Calling Get_File_From_Host to receive the file download\n");
 	char preview_name[256];
-	bool got_file = Get_File_From_Host(preview_name, GAME_MODEM, false);
+	bool got_file = Get_File_From_Host(preview_name, sizeof(preview_name), GAME_MODEM, false, DownloadKind::Preview);
 	if (!got_file) {
 		DebugString("got_file is false. Download failed\n");
 		return;
 	}
 
-	DebugString("Loading the compressed preview image\n");
-	RawFileClass file(preview_name);
-	int size = file.Size();
-	char * buffer = new char[size];
-	file.Read(buffer, size);
-	int preview_size = ((int *)buffer)[0];
-
-	DebugString("Decompressing the preview image\n");
-
-	BufferStraw bstraw(&((int *)buffer)[1], size);
-	LZOStraw lzostraw(LZOStraw::DECOMPRESS);
-	lzostraw.Get_From(&bstraw);
-	char * preview = new char[2 * preview_size];
-	lzostraw.Get(preview, preview_size);
-
-	DebugString("Creating the new preview surface\n");
-	if (MultiplayerMapPreview) {
-		delete MultiplayerMapPreview;
+	if (!MultiplayerMapPreview) MultiplayerMapPreview = new MapPreviewClass;
+	if (MultiplayerMapPreview->Read_Network_Preview(preview_name)) {
+		InvalidateRect(_Dialog, nullptr, FALSE);
 	}
-	MultiplayerMapPreview = new MapPreviewClass;
-	MultiplayerMapPreview->Create_Preview_Surface(preview);
-	InvalidateRect(_Dialog, NULL, FALSE);
-
-	DebugString("Cleaning up the temporary decompression buffers\n");
-	delete [] preview;
-	delete [] buffer;
 }

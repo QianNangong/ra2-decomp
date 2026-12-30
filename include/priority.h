@@ -8,7 +8,8 @@
 #include "dbgprint.h"
 
 #include <climits>
-#include <objidl.h>
+#include <vector>
+#include "savearchive.h"
 
 #define PARENT(index) (index >> 1)
 #define LEFT_CHILD(index) ((index << 1))
@@ -38,8 +39,8 @@ class PriorityQueueClass
 
 		int Count(void) const { return(ActiveCount); }
 
-		bool Load(IStream * stream, T * nodes);
-		bool Save(IStream * stream, T * nodes);
+		bool Load(IStream *stream, T *nodes, int nodeCount);
+		bool Save(IStream *stream, T *nodes, int nodeCount);
 
 	private:
 
@@ -225,47 +226,46 @@ inline void PriorityQueueClass<T>::Heapify(int index)
 }
 
 template<typename T>
-bool PriorityQueueClass<T>::Load(IStream * stream, T * nodes)
+bool PriorityQueueClass<T>::Load(IStream *stream, T *nodes, int nodeCount)
 {
-	if (FAILED(stream->Read(&ActiveCount, sizeof(ActiveCount), NULL))) {
-		return(false);
-	}
+	Clear();
+	MaxNodePointer = 0;
+	MinNodePointer = UINT_MAX;
+	int count = 0;
+	if (nodeCount < 0 || nodeCount > Size || (nodeCount && !nodes) ||
+		FAILED(save::ReadCount(stream, count, nodeCount)) || (count && count >= Size)) return false;
 
-	if (FAILED(stream->Read(&Size, sizeof(Size), NULL))) {
-		return(false);
-	}
-
-	for (int slot = 0; slot < Size; slot++) {
-		int index;
-		if (FAILED(stream->Read(&index, sizeof(index), NULL))) {
-			return(false);
-		}
-
+	// Slot zero is a sentinel. Only restore live entries, keeping the same
+	// ordering of equal-priority nodes to avoid changing the simulation.
+	std::vector<bool> queued(nodeCount, false);
+	for (int slot = 1; slot <= count; ++slot) {
+		int index = 0;
+		if (FAILED(save::ReadCount(stream, index, nodeCount - 1)) || queued[index]) return false;
+		queued[index] = true;
 		Heap[slot] = &nodes[index];
+		const unsigned address = reinterpret_cast<unsigned>(Heap[slot]);
+		if (address > MaxNodePointer) MaxNodePointer = address;
+		if (address < MinNodePointer) MinNodePointer = address;
 	}
-
-	return(true);
+	ActiveCount = count;
+	return true;
 }
 
 template<typename T>
-bool PriorityQueueClass<T>::Save(IStream * stream, T * nodes)
+bool PriorityQueueClass<T>::Save(IStream *stream, T *nodes, int nodeCount)
 {
-	if (FAILED(stream->Write(&ActiveCount, sizeof(ActiveCount), NULL))) {
-		return(false);
+	if (nodeCount < 0 || nodeCount > Size || (nodeCount && !nodes) || (ActiveCount && ActiveCount >= Size) ||
+		FAILED(save::WriteCount(stream, ActiveCount, nodeCount))) return false;
+	const uintptr_t base = reinterpret_cast<uintptr_t>(nodes);
+	std::vector<bool> queued(nodeCount, false);
+	for (int slot = 1; slot <= ActiveCount; ++slot) {
+		const uintptr_t address = reinterpret_cast<uintptr_t>(Heap[slot]);
+		if (address < base || (address - base) % sizeof(T)) return false;
+		const uintptr_t index = (address - base) / sizeof(T);
+		if (index >= unsigned(nodeCount) || queued[index] || FAILED(save::WriteCount(stream, int(index), nodeCount - 1))) return false;
+		queued[index] = true;
 	}
-
-	if (FAILED(stream->Write(&Size, sizeof(Size), NULL))) {
-		return(false);
-	}
-
-	for (int slot = 0; slot < Size; slot++) {
-		int index = (int)(Heap[slot] - nodes);
-		if (FAILED(stream->Write(&index, sizeof(index), NULL))) {
-			return(false);
-		}
-	}
-
-	return(true);
+	return true;
 }
 
 #undef PARENT

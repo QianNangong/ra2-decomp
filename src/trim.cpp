@@ -16,11 +16,11 @@ char * strtrim(char * buffer)
 		}
 
 		if (source != buffer) {
-			strcpy(buffer, source);
+			memmove(buffer, source, strlen(source) + 1);
 		}
 
 		for (int index = strlen(buffer)-1; index >= 0; index--) {
-			if ((*source != 0) && ((unsigned char)buffer[index] <= 32)) {
+			if ((unsigned char)buffer[index] <= 32) {
 				buffer[index] = '\0';
 			} else {
 				break;
@@ -40,11 +40,11 @@ wchar_t * wcstrim(wchar_t * buffer)
 		}
 
 		if (source != buffer) {
-			wcscpy(buffer, source);
+			memmove(buffer, source, (wcslen(source) + 1) * sizeof(wchar_t));
 		}
 
 		for (int index = wcslen(buffer)-1; index >= 0; index--) {
-			if ((*source != L'\0') && ((unsigned short)buffer[index] <= L' ')) {
+			if ((unsigned short)buffer[index] <= L' ') {
 				buffer[index] = L'\0';
 			} else {
 				break;

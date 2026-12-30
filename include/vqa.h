@@ -5,11 +5,10 @@
 #pragma once
 
 #include "ccfile.h"
+#include "pixel32.h"
 
 #include <vqaplay.h>
 
-typedef void * (*VQA_SURF_LOCK_CALLBACK) (void);
-typedef bool (*VQA_SURF_UNLOCK_CALLBACK) (void);
 typedef void (*VQA_SURF_DRAW_CALLBACK) (void);
 
 #define SIZE_OF_PALETTE				256
@@ -49,6 +48,7 @@ struct VQACacheHeader {
 };
 
 class MovieSubtitles;
+class Surface;
 
 class VQAClass
 {
@@ -60,28 +60,22 @@ class VQAClass
 		char Filename[MAX_PATH];
 		VQAConfig Config;
 		VQAHandle * Handle;
-		char Palette[SIZE_OF_PALETTE * 3];
+		Pixel32 Palette[SIZE_OF_PALETTE] = {};
 		int CurrentFrame;
 		int TotalFrames;
 		int DesiredColorMode;
-		int PrimaryColorMode;
 		bool IsOpen;
 		int Width;
 		int Height;
-		int DrawBufferWidth;
-		int DrawBufferHeight;
-		bool HasPaletteChanged;
 		int Flags;
 		VQACacheHeader Cache;
-		VQA_SURF_LOCK_CALLBACK SurfaceLockCallback;
-		VQA_SURF_UNLOCK_CALLBACK SurfaceUnlockCallback;
 		VQA_SURF_DRAW_CALLBACK SurfaceDrawCallback;
 		int Event3Frame;
 		bool IsPaused;
 		bool IsAdvanceReady;
 
 	public:
-		VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surface_lock, VQA_SURF_UNLOCK_CALLBACK surface_unlock, VQA_SURF_DRAW_CALLBACK surface_draw, int frame_rate = -1, int draw_rate = -1);
+		VQAClass(char const * filename, int flags, VQA_SURF_DRAW_CALLBACK surface_draw, int frame_rate = -1, int draw_rate = -1);
 		~VQAClass (void);
 
 		bool Open_And_Load_Buffers(void);
@@ -95,11 +89,8 @@ class VQAClass
 		void Resume_VQA(void);
 		void Close_And_Free_VQA(void);
 		void Reset_VQA(void);
-		bool Set_Draw_Buffer(void * buffer, int buffer_width, int buffer_height, int x_offset = 0, int y_offset = 0);
 		long Cache_VQA(unsigned long bytes_to_cache);
 
-		int Get_Desired_Color_Mode(void);
-		void Set_Primary_Color_Mode(int mode);
 
 		int Get_VQA_Width(void) const;
 		int Get_VQA_Height(void) const;
@@ -109,20 +100,16 @@ class VQAClass
 
 		bool Seek_To_Stored_Frame(void);
 
-		void Handle_Palette_Event(void *buffer);
+		void Handle_Palette_Event(void const *buffer, int bytes);
 		void Handle_Codebook_Event(void *buf, unsigned int num);
-		void *Handle_Lock_Event(void);
-		bool Handle_Unlock_Event(void);
 
-		void Set_DirectDraw_Palette(void);
+		bool Copy_Frame(Surface &target, int x, int y) const;
 
 		bool Is_Paused(void) const { return(IsPaused); }
 
 		long CCFileHandler(long action, void * buffer, long nbytes);
 		long MixFileHandler(long action, void * buffer, long nbytes);
 		long CacheHandler(long action, void * buffer, long nbytes);
-
-	private:
 
 };
 

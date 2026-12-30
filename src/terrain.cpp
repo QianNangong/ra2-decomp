@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "movement.h"
 #include "geometry.h"
 #include "terrain.h"
 #include "_convert.h"
@@ -192,45 +193,23 @@ bool TerrainClass::Mark(MarkType mark)
 }
 
 
+unsigned TerrainClass::Occupation_Mask() const
+{
+	const int bits = Scen->Theater == THEATER_SNOW ? Class->SnowOccupationBits : Class->TemperateOccupationBits;
+	return Movement::Terrain_Spots(bits);
+}
+
 // FUNCTION: GAMEMD 0x0071C070
 void TerrainClass::Clear_Occupy_Bit(Coord const & coord)
 {
-	int bits = Scen->Theater != THEATER_SNOW ? Class->TemperateOccupationBits : Class->SnowOccupationBits;
-
-	CellClass &cell = Map[coord.As_Cell()];
-
-	if (bits & 1) {
-		cell.Flag.Composite &= ~(1 << 2);
-	}
-
-	if (bits & 2) {
-		cell.Flag.Composite &= ~(1 << 3);
-	}
-
-	if (bits & 4) {
-		cell.Flag.Composite &= ~(1 << 4);
-	}
+	Map[coord.As_Cell()].Flag.Composite &= ~Occupation_Mask();
 }
 
 
 // FUNCTION: GAMEMD 0x0071C110
 void TerrainClass::Set_Occupy_Bit(Coord const & coord)
 {
-	int bits = Scen->Theater != THEATER_SNOW ? Class->TemperateOccupationBits : Class->SnowOccupationBits;
-
-	CellClass &cell = Map[coord.As_Cell()];
-
-	if (bits & 1) {
-		cell.Flag.Composite |= (1 << 2);
-	}
-
-	if (bits & 2) {
-		cell.Flag.Composite |= (1 << 3);
-	}
-
-	if (bits & 4) {
-		cell.Flag.Composite |= (1 << 4);
-	}
+	Map[coord.As_Cell()].Flag.Composite |= Occupation_Mask();
 }
 
 
@@ -540,8 +519,6 @@ HRESULT STDMETHODCALLTYPE TerrainClass::Load(IStream * stream)
 	TargetTracker.Remove_Index(Fetch_ID());
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TerrainClass(NoInitClass());
-
 		TargetTracker.Add_Index(Fetch_ID(), this);
 		Swizzle_Pointer(&Class);
 	}

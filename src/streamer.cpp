@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "d2d_display.h"
 #include "ftimer.h"
 #include "wsproto.h"
 #include "_xmouse.h"
@@ -371,8 +372,7 @@ int __fastcall Peek_Windows_Message(MSG * msg, HWND window, unsigned int filter_
 	} rec;
 	POINT pt;
 
-	if (AudioFileMode == AUDIO_FILE_RECORD && MouseCursor) {
-		GetCursorPos(&pt);
+	if (AudioFileMode == AUDIO_FILE_RECORD && MouseCursor && GameInFocus && GetCursorPos(&pt)) {
 		AudioFileCursorX = pt.x;
 		AudioFileCursorY = pt.y;
 		MouseCursor->Convert_Coordinate(AudioFileCursorX, AudioFileCursorY);
@@ -439,6 +439,7 @@ int __fastcall Peek_Windows_Message(MSG * msg, HWND window, unsigned int filter_
 			if (restart) continue;
 		} else {
 			result = PeekMessageA(msg, window, filter_min, filter_max, remove);
+			if (result) Display::TranslateMouse(*msg);
 		}
 
 		if (AudioFileMode == AUDIO_FILE_RECORD && result) {

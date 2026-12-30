@@ -10,6 +10,7 @@
 
 class TabClass: public SidebarClass, private INoticeSink
 {
+	friend struct SaveFields;
 		typedef SidebarClass BASECLASS;
 
 	public:

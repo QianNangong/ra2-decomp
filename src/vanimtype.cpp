@@ -239,8 +239,6 @@ HRESULT STDMETHODCALLTYPE VoxelAnimTypeClass::Load(IStream *stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) VoxelAnimTypeClass(NoInitClass());
-
 		Swizzle_Pointer(&Warhead);
 		Swizzle_Pointer(&BounceAnim);
 		Swizzle_Pointer(&ExpireAnim);
@@ -258,11 +256,7 @@ HRESULT STDMETHODCALLTYPE VoxelAnimTypeClass::Load(IStream *stream)
 // FUNCTION: GAMEMD 0x0074B8D0
 HRESULT STDMETHODCALLTYPE VoxelAnimTypeClass::Save(IStream *stream, int cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x0074B8F0

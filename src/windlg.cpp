@@ -92,10 +92,9 @@ HWND WS_Create_Dialog(HINSTANCE instance, int id, HWND parent, DLGPROC proc, BOO
 
 	Add_Modeless_Dialog(window);
 
-	EnumChildWindows(window, Resize_Dialog, TRUE);
-
-	Resize_Dialog(window, 0);
-
+	// Show_Dialog converts the resource units once after subclassing, as
+	// it does for Begin_Dialog. Applying that conversion twice also moves
+	// the hit targets on systems using a different dialog font or DPI.
 	slot->handle = window;
 	slot->id = id;
 
@@ -146,12 +145,12 @@ bool WS_Destroy_Dialog(HWND window, int id)
 	if (g_DialogCount != 0) {
 		HWND hwnd = g_Dialogs[g_DialogCount - 1].handle;
 		int id = g_Dialogs[g_DialogCount - 1].id;
-		SetForegroundWindow(hwnd);
-		InvalidateRect(hwnd, NULL, FALSE);
-		UpdateWindow(hwnd);
 		g_TopWindow = hwnd;
 		g_TopWindowID = id;
-		SetFocus(hwnd);
+		if (IsWindowVisible(hwnd)) {
+			OwnerDraw::Display_Dialog(hwnd);
+			SetFocus(hwnd);
+		}
 		SendMessage(g_TopWindow, OD_REFOCUS, 0, 0);
 	} else {
 		g_TopWindow = 0;
@@ -218,7 +217,7 @@ int WS_Wait_Dialog(HWND window, bool (*callback)(void), bool, bool place_on_top,
 	}
 
 	if (show) {
-		ShowWindow(window, SW_SHOWNORMAL);
+		OwnerDraw::Display_Dialog(window);
 	}
 
 	while (true) {

@@ -612,7 +612,7 @@ long VQA_LoadFrame_Internal(VQAHandleP *vqap, long flags)
 			}
 			}
 
-		if (skip == true) {
+		if (skip) {
 			if (config->StreamHandler((VQAHandle *)vqap, VQACMD_SEEK, (void *)SEEK_CUR, PADSIZE(iffsize))) {
 				return(VQAERR_SEEK);
 			}
@@ -1661,7 +1661,7 @@ long Load_VQF(VQAHandleP *vqap, unsigned long frame_iffsize, char flags)
 				return(VQAERR_READ);
 		}
 
-		if (skip == true) {
+		if (skip) {
 			if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_SEEK, (void *)1, PADSIZE(iffsize))) {
 				return(VQAERR_SEEK);
 			}

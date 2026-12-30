@@ -35,6 +35,7 @@ class RLEBlitTransXlat : public RLEBlitter {
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 			}
@@ -43,6 +44,7 @@ class RLEBlitTransXlat : public RLEBlitter {
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 				} else {
@@ -51,7 +53,7 @@ class RLEBlitTransXlat : public RLEBlitter {
 				}
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -74,6 +76,7 @@ class RLEBlitTransXlatAlpha : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 
@@ -86,6 +89,7 @@ class RLEBlitTransXlatAlpha : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					ap += value;
@@ -98,7 +102,7 @@ class RLEBlitTransXlatAlpha : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -124,6 +128,8 @@ class RLEBlitTransXlatAlphaZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -139,6 +145,7 @@ class RLEBlitTransXlatAlphaZRead : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -158,7 +165,7 @@ class RLEBlitTransXlatAlphaZRead : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override
 		{
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
@@ -170,6 +177,8 @@ class RLEBlitTransXlatAlphaZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -185,6 +194,7 @@ class RLEBlitTransXlatAlphaZRead : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -229,6 +239,8 @@ class RLEBlitTransXlatAlphaZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -244,6 +256,7 @@ class RLEBlitTransXlatAlphaZReadWrite : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -266,7 +279,7 @@ class RLEBlitTransXlatAlphaZReadWrite : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override
 		{
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
@@ -278,6 +291,8 @@ class RLEBlitTransXlatAlphaZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -293,6 +308,7 @@ class RLEBlitTransXlatAlphaZReadWrite : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -336,6 +352,8 @@ class RLEBlitTransXlatZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -348,6 +366,7 @@ class RLEBlitTransXlatZRead : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -365,7 +384,7 @@ class RLEBlitTransXlatZRead : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -387,6 +406,8 @@ class RLEBlitTransXlatZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 				zp += transcount;
@@ -397,6 +418,7 @@ class RLEBlitTransXlatZReadWrite : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -419,7 +441,7 @@ class RLEBlitTransXlatZReadWrite : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -437,6 +459,7 @@ class RLEBlitTransRemapXlat : public RLEBlitter {
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 			}
@@ -445,6 +468,7 @@ class RLEBlitTransRemapXlat : public RLEBlitter {
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 				} else {
@@ -453,7 +477,7 @@ class RLEBlitTransRemapXlat : public RLEBlitter {
 				}
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * RemapTable;
@@ -476,6 +500,8 @@ class RLEBlitTransRemapXlatZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -487,6 +513,7 @@ class RLEBlitTransRemapXlatZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -503,7 +530,7 @@ class RLEBlitTransRemapXlatZRead : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * RemapTable;
@@ -526,6 +553,8 @@ class RLEBlitTransRemapXlatZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -537,6 +566,7 @@ class RLEBlitTransRemapXlatZReadWrite : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -557,7 +587,7 @@ class RLEBlitTransRemapXlatZReadWrite : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * RemapTable;
@@ -578,6 +608,7 @@ class RLEBlitTransZRemapXlat : public RLEBlitter {
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 			}
@@ -586,6 +617,7 @@ class RLEBlitTransZRemapXlat : public RLEBlitter {
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 				} else {
@@ -594,7 +626,7 @@ class RLEBlitTransZRemapXlat : public RLEBlitter {
 				}
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * const * RemapTable;
@@ -619,6 +651,7 @@ class RLEBlitTransZRemapXlatAlpha : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 				ap += transcount;
@@ -629,6 +662,7 @@ class RLEBlitTransZRemapXlatAlpha : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					ap += value;
@@ -640,7 +674,7 @@ class RLEBlitTransZRemapXlatAlpha : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * const * RemapTable;
@@ -667,6 +701,8 @@ class RLEBlitTransZRemapXlatAlphaZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -681,6 +717,7 @@ class RLEBlitTransZRemapXlatAlphaZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -700,7 +737,7 @@ class RLEBlitTransZRemapXlatAlphaZRead : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * const * RemapTable;
@@ -730,6 +767,8 @@ class RLEBlitTransZRemapXlatAlphaZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -745,6 +784,7 @@ class RLEBlitTransZRemapXlatAlphaZReadWrite : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -767,7 +807,7 @@ class RLEBlitTransZRemapXlatAlphaZReadWrite : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * const * RemapTable;
@@ -792,6 +832,8 @@ class RLEBlitTransZRemapXlatZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 				zp += transcount;
@@ -802,6 +844,7 @@ class RLEBlitTransZRemapXlatZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -819,7 +862,7 @@ class RLEBlitTransZRemapXlatZRead : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * const * RemapTable;
@@ -842,6 +885,8 @@ class RLEBlitTransZRemapXlatZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -853,6 +898,7 @@ class RLEBlitTransZRemapXlatZReadWrite : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -877,7 +923,7 @@ class RLEBlitTransZRemapXlatZReadWrite : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		unsigned char const * const * RemapTable;
@@ -896,6 +942,7 @@ class RLEBlitTransRemapDest : public RLEBlitter {
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 			}
@@ -904,6 +951,7 @@ class RLEBlitTransRemapDest : public RLEBlitter {
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 				} else {
@@ -913,7 +961,7 @@ class RLEBlitTransRemapDest : public RLEBlitter {
 				}
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * RemapTable;
@@ -934,6 +982,8 @@ class RLEBlitTransRemapDestZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -946,6 +996,7 @@ class RLEBlitTransRemapDestZRead : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -963,7 +1014,7 @@ class RLEBlitTransRemapDestZRead : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * RemapTable;
@@ -985,6 +1036,8 @@ class RLEBlitTransRemapDestZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 				zp += transcount;
@@ -995,6 +1048,7 @@ class RLEBlitTransRemapDestZReadWrite : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -1018,7 +1072,7 @@ class RLEBlitTransRemapDestZReadWrite : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * RemapTable;
@@ -1036,6 +1090,7 @@ class RLEBlitTransDarken : public RLEBlitter {
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 			}
@@ -1044,6 +1099,7 @@ class RLEBlitTransDarken : public RLEBlitter {
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 				} else {
@@ -1053,7 +1109,7 @@ class RLEBlitTransDarken : public RLEBlitter {
 				}
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T Mask;
@@ -1075,6 +1131,8 @@ class RLEBlitTransDarkenZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1086,6 +1144,7 @@ class RLEBlitTransDarkenZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -1103,7 +1162,7 @@ class RLEBlitTransDarkenZRead : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T Mask;
@@ -1125,6 +1184,8 @@ class RLEBlitTransDarkenZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1136,6 +1197,7 @@ class RLEBlitTransDarkenZReadWrite : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
@@ -1156,7 +1218,7 @@ class RLEBlitTransDarkenZReadWrite : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T Mask;
@@ -1174,6 +1236,7 @@ class RLEBlitTransLucent50 : public RLEBlitter {
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 			}
@@ -1182,16 +1245,17 @@ class RLEBlitTransLucent50 : public RLEBlitter {
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 				} else {
-					*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value] >> 1) & Mask));
+					*dptr = Translucent_RGB32<50>(TranslateTable[value], *dptr);
 					length -= 1;
 					dptr++;
 				}
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1215,6 +1279,7 @@ class RLEBlitTransLucent50Alpha : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1226,11 +1291,12 @@ class RLEBlitTransLucent50Alpha : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					ap += value;
 				} else {
-					*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value | aLUT[*ap]] >> 1) & Mask));
+					*dptr = Translucent_RGB32<50>(TranslateTable[value | aLUT[*ap]], *dptr);
 					length -= 1;
 					dptr++;
 					ap++;
@@ -1238,7 +1304,7 @@ class RLEBlitTransLucent50Alpha : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1265,6 +1331,8 @@ class RLEBlitTransLucent50AlphaZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1280,6 +1348,7 @@ class RLEBlitTransLucent50AlphaZRead : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -1287,7 +1356,7 @@ class RLEBlitTransLucent50AlphaZRead : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value | aLUT[*ap]] >> 1) & Mask));
+						*dptr = Translucent_RGB32<50>(TranslateTable[value | aLUT[*ap]], *dptr);
 						length--;
 						dptr++;
 					} else {
@@ -1300,7 +1369,7 @@ class RLEBlitTransLucent50AlphaZRead : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1327,6 +1396,8 @@ class RLEBlitTransLucent50AlphaZReadWarp : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1341,6 +1412,7 @@ class RLEBlitTransLucent50AlphaZReadWarp : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -1348,7 +1420,7 @@ class RLEBlitTransLucent50AlphaZReadWarp : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						*dptr = (T)((((dptr[warp_offset]) >> 1) & Mask) + ((TranslateTable[value | aLUT[*ap]] >> 1) & Mask));
+						*dptr = Translucent_RGB32<50>(TranslateTable[value | aLUT[*ap]], dptr[warp_offset]);
 						length--;
 						dptr++;
 					} else {
@@ -1361,7 +1433,7 @@ class RLEBlitTransLucent50AlphaZReadWarp : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1388,6 +1460,8 @@ class RLEBlitTransLucent50AlphaZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1403,6 +1477,7 @@ class RLEBlitTransLucent50AlphaZReadWrite : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -1410,9 +1485,7 @@ class RLEBlitTransLucent50AlphaZReadWrite : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
-						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 1) & Mask));
-						T qdest = (T)(((*dptr) >> 1) & Mask);
-						*dptr = (T)(qdest + qsource);
+						*dptr = Translucent_RGB32<50>(TranslateTable[value | aLUT[*ap]], *dptr);
 						*zp++  = z_min - *zs++;
 						length--;
 						dptr++;
@@ -1428,7 +1501,7 @@ class RLEBlitTransLucent50AlphaZReadWrite : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1451,6 +1524,8 @@ class RLEBlitTransLucent50ZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1462,13 +1537,14 @@ class RLEBlitTransLucent50ZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value] >> 1) & Mask));
+						*dptr = Translucent_RGB32<50>(TranslateTable[value], *dptr);
 						length--;
 						dptr++;
 					} else {
@@ -1479,7 +1555,7 @@ class RLEBlitTransLucent50ZRead : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1501,6 +1577,8 @@ class RLEBlitTransLucent50ZReadWarp : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1512,13 +1590,14 @@ class RLEBlitTransLucent50ZReadWarp : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						*dptr = (T)((((dptr[warp_offset]) >> 1) & Mask) + ((TranslateTable[value] >> 1) & Mask));
+						*dptr = Translucent_RGB32<50>(TranslateTable[value], dptr[warp_offset]);
 						length--;
 						dptr++;
 					} else {
@@ -1529,7 +1608,7 @@ class RLEBlitTransLucent50ZReadWarp : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1551,6 +1630,8 @@ class RLEBlitTransLucent50ZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1562,13 +1643,14 @@ class RLEBlitTransLucent50ZReadWrite : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
-						*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value] >> 1) & Mask));
+						*dptr = Translucent_RGB32<50>(TranslateTable[value], *dptr);
 						*zp++  = z_min - *zs++;
 						length--;
 						dptr++;
@@ -1582,7 +1664,7 @@ class RLEBlitTransLucent50ZReadWrite : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1601,6 +1683,7 @@ class RLEBlitTransLucent25 : public RLEBlitter {
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 			}
@@ -1609,17 +1692,17 @@ class RLEBlitTransLucent25 : public RLEBlitter {
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 				} else {
-					T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
-					T qdest = (T)(((*dptr) >> 2) & Mask);
-					*dptr++ = (T)(qdest + qsource + qsource + qsource);
+					*dptr = Translucent_RGB32<25>(TranslateTable[value], *dptr);
+					++dptr;
 					length -= 1;
 				}
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1643,6 +1726,7 @@ class RLEBlitTransLucent25Alpha : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1654,20 +1738,20 @@ class RLEBlitTransLucent25Alpha : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					ap += value;
 				} else {
-					T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
-					T qdest = (T)(((*dptr) >> 2) & Mask);
-					*dptr++ = (T)(qdest + qsource + qsource + qsource);
+					*dptr = Translucent_RGB32<25>(TranslateTable[value | aLUT[*ap]], *dptr);
+					++dptr;
 					length -= 1;
 					ap++;
 				}
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1694,6 +1778,8 @@ class RLEBlitTransLucent25AlphaZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1708,6 +1794,7 @@ class RLEBlitTransLucent25AlphaZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -1715,9 +1802,8 @@ class RLEBlitTransLucent25AlphaZRead : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
-						T qdest = (T)(((*dptr) >> 2) & Mask);
-						*dptr++ = (T)(qdest + qsource + qsource + qsource);
+						*dptr = Translucent_RGB32<25>(TranslateTable[value | aLUT[*ap]], *dptr);
+						++dptr;
 						length--;
 					} else {
 						dptr++;
@@ -1729,7 +1815,7 @@ class RLEBlitTransLucent25AlphaZRead : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1756,6 +1842,8 @@ class RLEBlitTransLucent25AlphaZReadWarp : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1770,6 +1858,7 @@ class RLEBlitTransLucent25AlphaZReadWarp : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					zs += value;
 					zp += value;
@@ -1777,9 +1866,8 @@ class RLEBlitTransLucent25AlphaZReadWarp : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
-						T qdest = (T)(((dptr[warp_offset]) >> 2) & Mask);
-						*dptr++ = (T)(qdest + qsource + qsource + qsource);
+						*dptr = Translucent_RGB32<25>(TranslateTable[value | aLUT[*ap]], dptr[warp_offset]);
+						++dptr;
 						length--;
 					} else {
 						dptr++;
@@ -1791,7 +1879,7 @@ class RLEBlitTransLucent25AlphaZReadWarp : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1818,6 +1906,8 @@ class RLEBlitTransLucent25AlphaZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1833,6 +1923,7 @@ class RLEBlitTransLucent25AlphaZReadWrite : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -1840,9 +1931,7 @@ class RLEBlitTransLucent25AlphaZReadWrite : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
-						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
-						T qdest = (T)(((*dptr) >> 2) & Mask);
-						*dptr = (T)(qdest + qsource + qsource + qsource);
+						*dptr = Translucent_RGB32<25>(TranslateTable[value | aLUT[*ap]], *dptr);
 						dptr++;
 						*zp++  = z_min - *zs++;
 						length--;
@@ -1858,7 +1947,7 @@ class RLEBlitTransLucent25AlphaZReadWrite : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1881,6 +1970,8 @@ class RLEBlitTransLucent25ZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1892,15 +1983,15 @@ class RLEBlitTransLucent25ZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
-						T qdest = (T)(((*dptr) >> 2) & Mask);
-						*dptr++ = (T)(qdest + qsource + qsource + qsource);
+						*dptr = Translucent_RGB32<25>(TranslateTable[value], *dptr);
+						++dptr;
 						length--;
 					} else {
 						dptr++;
@@ -1910,7 +2001,7 @@ class RLEBlitTransLucent25ZRead : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1932,6 +2023,8 @@ class RLEBlitTransLucent25ZReadWarp : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1943,15 +2036,15 @@ class RLEBlitTransLucent25ZReadWarp : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
-						T qdest = (T)(((dptr[warp_offset]) >> 2) & Mask);
-						*dptr++ = (T)(qdest + qsource + qsource + qsource);
+						*dptr = Translucent_RGB32<25>(TranslateTable[value], dptr[warp_offset]);
+						++dptr;
 						length--;
 					} else {
 						dptr++;
@@ -1961,7 +2054,7 @@ class RLEBlitTransLucent25ZReadWarp : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -1983,6 +2076,8 @@ class RLEBlitTransLucent25ZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -1994,14 +2089,13 @@ class RLEBlitTransLucent25ZReadWrite : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
-						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
-						T qdest = (T)(((*dptr) >> 2) & Mask);
-						*dptr = (T)(qdest + qsource + qsource + qsource);
+						*dptr = Translucent_RGB32<25>(TranslateTable[value], *dptr);
 						dptr++;
 						*zp++  = z_min - *zs++;
 						length--;
@@ -2015,7 +2109,7 @@ class RLEBlitTransLucent25ZReadWrite : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -2034,6 +2128,7 @@ class RLEBlitTransLucent75 : public RLEBlitter {
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 			}
@@ -2042,17 +2137,17 @@ class RLEBlitTransLucent75 : public RLEBlitter {
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 				} else {
-					T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
-					T qdest = (T)(((*dptr) >> 2) & Mask);
-					*dptr++ = (T)(qdest + qdest + qdest + qsource);
+					*dptr = Translucent_RGB32<75>(TranslateTable[value], *dptr);
+					++dptr;
 					length -= 1;
 				}
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -2076,6 +2171,7 @@ class RLEBlitTransLucent75Alpha : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
 				dptr += transcount;
 				length -= transcount;
 
@@ -2087,20 +2183,20 @@ class RLEBlitTransLucent75Alpha : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					ap += value;
 				} else {
-					T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
-					T qdest = (T)(((*dptr) >> 2) & Mask);
-					*dptr++ = (T)(qdest + qdest + qdest + qsource);
+					*dptr = Translucent_RGB32<75>(TranslateTable[value | aLUT[*ap]], *dptr);
+					++dptr;
 					length -= 1;
 					ap++;
 				}
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -2127,6 +2223,8 @@ class RLEBlitTransLucent75AlphaZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -2141,6 +2239,7 @@ class RLEBlitTransLucent75AlphaZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -2148,9 +2247,8 @@ class RLEBlitTransLucent75AlphaZRead : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
-						T qdest = (T)(((*dptr) >> 2) & Mask);
-						*dptr++ = (T)(qdest + qdest + qdest + qsource);
+						*dptr = Translucent_RGB32<75>(TranslateTable[value | aLUT[*ap]], *dptr);
+						++dptr;
 						length--;
 					} else {
 						dptr++;
@@ -2162,7 +2260,7 @@ class RLEBlitTransLucent75AlphaZRead : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -2189,6 +2287,8 @@ class RLEBlitTransLucent75AlphaZReadWarp : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -2203,6 +2303,7 @@ class RLEBlitTransLucent75AlphaZReadWarp : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					zs += value;
 					zp += value;
@@ -2210,9 +2311,8 @@ class RLEBlitTransLucent75AlphaZReadWarp : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
-						T qdest = (T)(((dptr[warp_offset]) >> 2) & Mask);
-						*dptr++ = (T)(qdest + qdest + qdest + qsource);
+						*dptr = Translucent_RGB32<75>(TranslateTable[value | aLUT[*ap]], dptr[warp_offset]);
+						++dptr;
 						length--;
 					} else {
 						dptr++;
@@ -2224,7 +2324,7 @@ class RLEBlitTransLucent75AlphaZReadWarp : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -2251,6 +2351,8 @@ class RLEBlitTransLucent75AlphaZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -2266,6 +2368,7 @@ class RLEBlitTransLucent75AlphaZReadWrite : public RLEBlitter
 
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zp += value;
@@ -2273,9 +2376,7 @@ class RLEBlitTransLucent75AlphaZReadWrite : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
-						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
-						T qdest = (T)(((*dptr) >> 2) & Mask);
-						*dptr = (T)(qdest + qdest + qdest + qsource);
+						*dptr = Translucent_RGB32<75>(TranslateTable[value | aLUT[*ap]], *dptr);
 						dptr++;
 						*zp = z_min - *zs;
 						zs++;
@@ -2293,7 +2394,7 @@ class RLEBlitTransLucent75AlphaZReadWrite : public RLEBlitter
 				ap = Blit_Wrap_A_Buffer(ap);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -2316,6 +2417,8 @@ class RLEBlitTransLucent75ZRead : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -2327,15 +2430,15 @@ class RLEBlitTransLucent75ZRead : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
-						T qdest = (T)(((*dptr) >> 2) & Mask);
-						*dptr++ = (T)(qdest + qdest + qdest + qsource);
+						*dptr = Translucent_RGB32<75>(TranslateTable[value], *dptr);
+						++dptr;
 						length--;
 					} else {
 						dptr++;
@@ -2345,7 +2448,7 @@ class RLEBlitTransLucent75ZRead : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -2367,6 +2470,8 @@ class RLEBlitTransLucent75ZReadWarp : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -2378,15 +2483,15 @@ class RLEBlitTransLucent75ZReadWarp : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 					zs += value;
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
-						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
-						T qdest = (T)(((dptr[warp_offset]) >> 2) & Mask);
-						*dptr++ = (T)(qdest + qdest + qdest + qsource);
+						*dptr = Translucent_RGB32<75>(TranslateTable[value], dptr[warp_offset]);
+						++dptr;
 						length--;
 					} else {
 						dptr++;
@@ -2396,7 +2501,7 @@ class RLEBlitTransLucent75ZReadWarp : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;
@@ -2418,6 +2523,8 @@ class RLEBlitTransLucent75ZReadWrite : public RLEBlitter
 
 			if (leadskip > 0) {
 				int transcount = Skip_Leading_Pixels(sptr, leadskip);
+				if (transcount >= length) return;
+				zs += transcount;
 				dptr += transcount;
 				length -= transcount;
 
@@ -2429,6 +2536,7 @@ class RLEBlitTransLucent75ZReadWrite : public RLEBlitter
 				unsigned char value = *sptr++;
 				if (value == '\0') {
 					value = *sptr++;
+					if (!value || value >= length) return;
 					length -= value;
 					dptr += value;
 
@@ -2438,9 +2546,7 @@ class RLEBlitTransLucent75ZReadWrite : public RLEBlitter
 #endif
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
-						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
-						T qdest = (T)(((*dptr) >> 2) & Mask);
-						*dptr = (T)(qdest + qdest + qdest + qsource);
+						*dptr = Translucent_RGB32<75>(TranslateTable[value], *dptr);
 						dptr++;
 						*zp = z_min - *zs;
 						zs++;
@@ -2456,7 +2562,7 @@ class RLEBlitTransLucent75ZReadWrite : public RLEBlitter
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 		}
-		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, unsigned short tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
+		virtual void Blit_Copy_Tinted(void * dest, void const * source, int length, int leadskip, int z_min, void * z_buff, void * a_buff, int alpha_level, int warp_offset, void * zshape, Pixel32 tint) const override {Blit(dest, source, length, leadskip, z_min, z_buff, a_buff, alpha_level, warp_offset, zshape);}
 
 	private:
 		T const * TranslateTable;

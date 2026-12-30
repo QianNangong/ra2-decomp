@@ -3,6 +3,7 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
+#include "pixel32.h"
 
 #include "arraylist.h"
 #include "keyboard.h"
@@ -178,22 +179,17 @@ extern COLORREF ODColorUnused1;
 #define OD_DRAW_CHAR_ALIGN_FLAG_RIGHT 2
 #define OD_DRAW_CHAR_FLAG_VERTICAL_CENTER 4
 
-extern unsigned short ODRComponentMask;
-extern unsigned short ODGComponentMask;
-extern unsigned short ODBComponentMask;
+extern Pixel32 ODRComponentMask;
+extern Pixel32 ODGComponentMask;
+extern Pixel32 ODBComponentMask;
 
-inline unsigned short OD_Blend_Color(unsigned short pixel, unsigned short color, unsigned char alpha)
+inline Pixel32 OD_Blend_Color(Pixel32 pixel, Pixel32 color, unsigned char alpha)
 {
-	static unsigned blend_color_alpha;
-	static unsigned blend_pixel_alpha;
-
-	blend_color_alpha = alpha;
-	blend_pixel_alpha = 255 - alpha;
-
-	unsigned short r = ((((pixel & ODRComponentMask) * blend_pixel_alpha) + ((color & ODRComponentMask) * blend_color_alpha)) >> 8) & ODRComponentMask;
-	unsigned short g = ((((pixel & ODGComponentMask) * blend_pixel_alpha) + ((color & ODGComponentMask) * blend_color_alpha)) >> 8) & ODGComponentMask;
-	unsigned short b = (((pixel & ODBComponentMask) * blend_pixel_alpha) + ((color & ODBComponentMask) * blend_color_alpha)) >> 8;
-	return((unsigned short)(r | g | b));
+	const unsigned inverse = 255u - alpha;
+	auto channel = [&](int shift) {
+		return (((pixel >> shift) & 255u) * inverse + ((color >> shift) & 255u) * alpha + 127u) / 255u;
+	};
+	return Pack_RGB32(channel(16), channel(8), channel(0));
 }
 
 #define OD_SUBCLASSED				(WM_USER + 151)

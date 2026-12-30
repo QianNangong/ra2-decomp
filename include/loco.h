@@ -12,6 +12,7 @@ class FootClass;
 
 class LocomotionClass : public IPersistStream, public ILocomotion
 {
+	friend struct SaveFields;
 	public:
 		struct CLSIDs {
 			static const CLSID Drive;
@@ -94,6 +95,7 @@ class LocomotionClass : public IPersistStream, public ILocomotion
 		HRESULT STDMETHODCALLTYPE Load(IStream * stream) const;
 
 		static bool Is_Cache_Key(int const * key) {return(key != NULL && *key != -1);}
+		void Restore_Power(ILocomotion *locomotion) const;
 
 	protected:
 

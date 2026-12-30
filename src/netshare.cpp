@@ -9,9 +9,11 @@
 #include "firewall.h"
 #include "geometry.h"
 #include "netshare.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/game_driver.h"
+#endif
 #include "bitfont.h"
 #include "_rules.h"
-#include "cd.h"
 #include "conquer.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -482,7 +484,6 @@ int ODMessageBox(const wchar_t * text, int type, bool (*callback)(void), bool la
 		}
 		HWND label = GetDlgItem(dialog, IDC_MSGBOX_TEXT);
 		SendMessage(label, OD_SETTEXTW, 0, (LPARAM)text);
-		ShowWindow(dialog, SW_NORMAL);
 		return(WS_Wait_Dialog(dialog, callback, false, true, true));
 	}
 	return(0);
@@ -535,7 +536,7 @@ void __fastcall Set_Scenario_Item_Text(HWND dialog, int index)
 		MultiMission * map = Session.Scenarios[index];
 		if (map != NULL) {
 			HWND item = GetDlgItem(dialog, IDC_SCENARIONAME);
-			SendMessage(item, OD_SETTEXTW, 0, (LPARAM)map);
+			SendMessage(item, OD_SETTEXTW, 0, (LPARAM)map->Description());
 		}
 	}
 }
@@ -1782,10 +1783,8 @@ int Scenario_Slot_Limit(int index)
 int RandomMapWaypointCount(int index)
 {
 	char wp[32];
-	char buf[132];
-	if (index >= 0 && index < Session.Scenarios.Count()) {
-		strcpy(buf, Session.Scenarios[index]->Get_Filename());
-		CCFileClass file(buf);
+	if (index >= 0 && index < Session.Scenarios.Count() && Session.Scenarios[index]) {
+		CCFileClass file(Session.Scenarios[index]->Get_Filename());
 
 		INIClass ini;
 		if (!ini.Load(file)) {
@@ -1813,6 +1812,7 @@ int RandomMapWaypointCount(int index)
 	return(0);
 }
 
+static bool Load_Scenario_Info(int index, bool required);
 HWND ScenarioPick;
 int LastPreviewedScenario;
 int OriginalScenario;
@@ -1850,6 +1850,9 @@ static inline void Save_Scenario_Name(void)
 // FUNCTION: GAMEMD 0x005E66F0
 bool Scenario_Select_Callback(void)
 {
+#ifdef RA2_GAME_TESTS
+	if (GameTest::Menus && GameTest::Skirmish && !GameTest::Check_Map_Choice(ScenarioPick)) return true;
+#endif
 	int index = SendDlgItemMessage(ScenarioPick, IDC_SELECTMAP_LIST, LB_GETCURSEL, 0, 0);
 	if (index != LB_ERR) {
 		MultiMission * data = (MultiMission *)SendDlgItemMessage(ScenarioPick, IDC_SELECTMAP_LIST, LB_GETITEMDATA, index, 0);
@@ -1861,8 +1864,11 @@ bool Scenario_Select_Callback(void)
 			}
 		}
 		if (found != -1 && found != LastPreviewedScenario) {
-			Set_Scenario_Info_From_Index(found);
-			if (Session.Scenarios[found]->Is_Random_Map()) {
+			if (!Load_Scenario_Info(found, false)) {
+				delete MultiplayerMapPreview;
+				MultiplayerMapPreview = nullptr;
+				InvalidateRect(ScenarioPick, NULL, FALSE);
+			} else if (Session.Scenarios[found]->Is_Random_Map()) {
 				delete MultiplayerMapPreview;
 				MultiplayerMapPreview = new MapPreviewClass;
 				MultiplayerMapPreview->Read_PCX_Preview("RandMap.img");
@@ -1876,7 +1882,7 @@ bool Scenario_Select_Callback(void)
 			}
 			LastPreviewedScenario = found;
 			Session.Options.ScenarioIndex = OriginalScenario;
-			Set_Scenario_Info_From_Index(OriginalScenario);
+			Load_Scenario_Info(OriginalScenario, false);
 		}
 	}
 	Save_Scenario_Name();
@@ -1896,13 +1902,15 @@ bool Scenario_Select_Callback(void)
 // FUNCTION: GAMEMD 0x005E68A0
 int Scenario_Dialog(HWND top)
 {
-	Darken_Surface(NULL, true);
 	Load_Customize_Battle_Art();
 	ScenarioPick = WS_Create_Dialog(ProgramInstance, IDD_CHOOSE_MAP, top, Scenario_DlgProc, FALSE);
+	if (!ScenarioPick) {
+		Free_Customize_Battle_Art();
+		return IDCANCEL;
+	}
 	OwnerDraw::Show_Dialog(ScenarioPick, IDD_CHOOSE_MAP);
-	SendMessage(ScenarioPick, OD_SETTOP, 0, TRUE);
-	ShowWindow(ScenarioPick, SW_NORMAL);
 	int result = WS_Wait_Dialog(ScenarioPick, Scenario_Select_Callback, false, true, true);
+	ScenarioPick = nullptr;
 	Free_Customize_Battle_Art();
 	return(result);
 }
@@ -1941,14 +1949,14 @@ static inline int Select_Scenario_By_Name(HWND window, wchar_t const *name)
 
 static inline void Select_Scenario_Index(HWND window, int index)
 {
-	if (index < Session.Scenarios.Count()) {
+	if (index >= 0 && index < Session.Scenarios.Count()) {
 		Select_List_Item_By_Data(window, Session.Scenarios[index]);
 	}
 }
 
 static inline void Enable_Random_Scenario(HWND window, MultiplayerGameMode *mode)
 {
-	bool allowed = mode->AreRandomMapsAllowed();
+	bool allowed = mode && mode->AreRandomMapsAllowed();
 	HWND button = GetDlgItem(window, IDC_CREATE_RANDOM_MAP);
 	EnableWindow(button, allowed);
 }
@@ -2004,15 +2012,14 @@ int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM l
 				}
 				Select_Scenario_Index(window, scenario);
 				Set_Scenario_Info_From_Index(scenario);
-				if (!MultiplayerMapPreview->Get_Preview_Surface()) Update_Network_Dialog_Preview(window);
+				if (!MultiplayerMapPreview || !MultiplayerMapPreview->Get_Preview_Surface()) Update_Network_Dialog_Preview(window);
 				Session.Options.ScenarioIndex = OriginalScenario;
-				Set_Scenario_Info_From_Index(OriginalScenario);
+				Load_Scenario_Info(OriginalScenario, false);
 				bool accepted = Accept_Map_Selection(window);
-				Darken_Surface(NULL, true);
+				Darken_Surface(NULL, false);
 				if (accepted) break;
 			}
-			RunOpenAnimationIfNeeded(window);
-			ShowWindow(window, SW_SHOW);
+			OwnerDraw::Display_Dialog(window);
 			break;
 		}
 		case IDC_USE_MAP:
@@ -2048,7 +2055,6 @@ int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM l
 		break;
 
 	case OD_MOVEINDONE:
-		Darken_Surface(NULL, true);
 		Start_Text_Reveals(window);
 		break;
 
@@ -2067,7 +2073,7 @@ int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM l
 		MapListBusy = true;
 		MultiplayerGameMode * mode = Get_Current_Game_Mode();
 		HWND list = GetDlgItem(window, IDC_GAME_MODE_LIST);
-		Fill_Game_Mode_List(list, mode->MPModeIndex);
+		Fill_Game_Mode_List(list, mode ? mode->MPModeIndex : 0);
 		if (mode) {
 			Populate_Scenario_List(window, mode);
 		}
@@ -2128,9 +2134,8 @@ bool Accept_Map_Selection(HWND dialog)
 		MultiMission * data = (MultiMission *)SendDlgItemMessage(ScenarioPick, IDC_SELECTMAP_LIST, LB_GETITEMDATA, selected, 0);
 		index = Find_Map_Index(data);
 	}
-	if (index == -1) {
-		return(false);
-	}
+	if (index < 0 || !Session.Scenarios[index]) return false;
+	if (!CCFileClass(Session.Scenarios[index]->Get_Filename()).Require()) return false;
 
 	HWND list = ScenarioPick;
 	MultiplayerGameMode * previous = Session.MPGameMode;
@@ -2139,6 +2144,7 @@ bool Accept_Map_Selection(HWND dialog)
 	if (modeindex != LB_ERR) {
 		mode = (MultiplayerGameMode *)SendDlgItemMessage(list, IDC_GAME_MODE_LIST, LB_GETITEMDATA, modeindex, 0);
 	}
+	if (!mode || mode == reinterpret_cast<MultiplayerGameMode *>(LB_ERR)) return false;
 	Session.MPGameMode = mode;
 	bool first = mode->AreAIPlayersAllowed();
 	bool second = mode->AreObserversAllowed();
@@ -2222,7 +2228,7 @@ bool Accept_Map_Selection(HWND dialog)
 		MultiMission * map = Session.Scenarios[Session.Options.ScenarioIndex];
 		if (map != NULL) {
 			HWND item = GetDlgItem(window, IDC_SCENARIONAME);
-			SendMessage(item, OD_SETTEXTW, 0, (LPARAM)map);
+			SendMessage(item, OD_SETTEXTW, 0, (LPARAM)map->Description());
 		}
 	}
 	mode->SendCampaignOptions();
@@ -2290,7 +2296,7 @@ void Update_Network_Dialog_Preview(HWND win)
 			bool present = false;
 			if (Find_Local_Scenario(Session.ScenarioFileName, Session.ScenarioFileLength, Session.ScenarioDigest,
 							 Session.ScenarioIsOfficial, false)) {
-				char name[128];
+				char name[sizeof(Session.ScenarioFileName)];
 				strcpy(name, Session.ScenarioFileName);
 				strupr(name);
 				DebugString("Checking for file %s in local directory\n", name);
@@ -2339,7 +2345,7 @@ void Update_Network_Dialog_Preview(HWND win)
 		delete MultiplayerMapPreview;
 		MultiplayerMapPreview = NULL;
 	}
-	bool unavailable = !CCFileClass(Session.ScenarioFileName).Is_Available();
+	bool unavailable = !CCFileClass(Session.ScenarioFileName).Is_Available(true);
 	if (!unavailable)
 		MultiplayerMapPreview = new MapPreviewClass;
 	if (MultiplayerMapPreview != NULL) {
@@ -2352,7 +2358,6 @@ void Update_Network_Dialog_Preview(HWND win)
 	}
 }
 
-bool __fastcall Get_File_From_Host(char * name, int type, bool show_progress);
 
 // FUNCTION: GAMEMD 0x005E7920
 void Receive_Random_Map_Preview(void)
@@ -2364,53 +2369,29 @@ void Receive_Random_Map_Preview(void)
 	memset(&packet, 0, sizeof(packet));
 	packet.Command = NET_PREVIEW_ACK;
 	DebugString("Sending preview mode acks\n");
-	while (true) {
-		if (Send_To_Host(&packet, sizeof(packet), 1)) {
-			break;
-		}
-		Call_Back();
-	}
-	while (Ipx.Global_Num_Send() != 0) {
-		Call_Back();
+	CDTimerClass<SystemTimerClass> timeout(TIMER_SECOND * 30);
+	while (timeout && !Send_To_Host(&packet, sizeof(packet), 1)) Call_Back();
+	while (timeout && Ipx.Global_Num_Send()) Call_Back();
+	if (!timeout) {
+		Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
+		return;
 	}
 	DebugString("Preview mode acks sent\n");
 
 	Session.GAddress = Session.HostAddress;
 	DebugString("Calling Get_File_From_Host to receive the file download\n");
 	char preview_name[256];
-	bool got_file = Get_File_From_Host(preview_name, GAME_IPX, false);
+	bool got_file = Get_File_From_Host(preview_name, sizeof(preview_name), GAME_IPX, false, DownloadKind::Preview);
 	if (!got_file) {
 		DebugString("got_file is false. Download failed\n");
 		Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
 		return;
 	}
 
-	DebugString("Loading the compressed preview image\n");
-	RawFileClass file(preview_name);
-	int size = file.Size();
-	char * buffer = new char[size];
-	file.Read(buffer, size);
-	int preview_size = ((int *)buffer)[0];
-
-	DebugString("Decompressing the preview image\n");
-
-	BufferStraw bstraw(&((int *)buffer)[1], size);
-	LZOStraw lzostraw(LZOStraw::DECOMPRESS);
-	lzostraw.Get_From(&bstraw);
-	char * preview = new char[2 * preview_size];
-	lzostraw.Get(preview, preview_size);
-
-	DebugString("Creating the new preview surface\n");
-	if (MultiplayerMapPreview) {
-		delete MultiplayerMapPreview;
+	if (!MultiplayerMapPreview) MultiplayerMapPreview = new MapPreviewClass;
+	if (MultiplayerMapPreview->Read_Network_Preview(preview_name)) {
+		InvalidateRect(WS_Top_Window(), nullptr, FALSE);
 	}
-	MultiplayerMapPreview = new MapPreviewClass;
-	MultiplayerMapPreview->Create_Preview_Surface(preview);
-	InvalidateRect(WS_Top_Window(), NULL, FALSE);
-
-	DebugString("Cleaning up the temporary decompression buffers\n");
-	delete [] preview;
-	delete [] buffer;
 
 	Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
 }
@@ -2418,6 +2399,11 @@ void Receive_Random_Map_Preview(void)
 
 // FUNCTION: GAMEMD 0x005E7BF0
 bool Set_Scenario_Info_From_Index(int index)
+{
+	return Load_Scenario_Info(index, true);
+}
+
+static bool Load_Scenario_Info(int index, bool required)
 {
 	if (index == -1) {
 		Session.ScenarioFileName[0] = '\0';
@@ -2429,19 +2415,11 @@ bool Set_Scenario_Info_From_Index(int index)
 		return(false);
 	}
 
-	bool unavailable = CCFileClass(Session.Scenarios[index]->Get_Filename()).Is_Available() == false;
-
-	if (unavailable) {
-		if (CD::Get_Required_Disk() != DISK_LOCAL) {
-			if (!Session.Scenarios[index]->Is_On_CD((DiskID)CD::Get_Current_Disk(TIMER_SECOND)) && !CD().Force_Available(Session.Scenarios[index]->On_Which_CD())) {
-				return(false);
-			}
-		} else {
-#line 3627 "D:\\ra2mdpost\\netshare.cpp"
-			WWMessageBox().Process(StringTable::LoadString("TXT_UNABLE_READ_SCENARIO", NULL, __FILE__, __LINE__), StringTable::LoadString("TXT_OK", NULL, __FILE__, __LINE__), NULL, NULL);
-			return(false);
-		}
-	}
+	if (index < 0 || index >= Session.Scenarios.Count() || !Session.Scenarios[index]) return false;
+	CCFileClass file(Session.Scenarios[index]->Get_Filename());
+	// Browsing the list is optional. Only a confirmed selection should
+	// prompt for missing media, and cancel must preserve the current map.
+	if (!(required ? file.Require() : file.Is_Available(true))) return false;
 
 	wcscpy(Session.Options.ScenarioDescription, Session.Scenarios[index]->Description());
 	strcpy(Session.ScenarioDigest, Session.Scenarios[index]->Get_Digest());
@@ -2449,8 +2427,7 @@ bool Set_Scenario_Info_From_Index(int index)
 	strcpy(Scen->ScenarioName, Session.ScenarioFileName);
 	Session.ScenarioIsOfficial = Session.Scenarios[index]->Get_Official();
 	Session.ScenarioMaxPlayers = Scenario_Slot_Limit(index);
-	Session.ScenarioFileLength = CCFileClass(Session.ScenarioFileName).Size();
-	Session.ScenarioFileLength = CCFileClass(Session.ScenarioFileName).Size();
+	Session.ScenarioFileLength = file.Size();
 	return(true);
 }
 
@@ -2468,7 +2445,6 @@ void __fastcall Send_Preview_To_Guests(MapPreviewClass * preview)
 	bool responses[MAX_PLAYERS];
 	int length;
 	unsigned short product_id;
-	int size;
 
 	if (preview != NULL && Session.Players.Count() > 1) {
 		if (Scen != NULL) {
@@ -2556,7 +2532,10 @@ void __fastcall Send_Preview_To_Guests(MapPreviewClass * preview)
 		while (Ipx.Global_Num_Send() != 0 && response_timer) {
 			Call_Back();
 		}
-		if (!response_timer) return;
+		if (!response_timer) {
+			Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
+			return;
+		}
 
 		IPXAddressClass sender_address;
 		memset(responses, 0, sizeof(responses));
@@ -2589,41 +2568,10 @@ void __fastcall Send_Preview_To_Guests(MapPreviewClass * preview)
 			}
 		}
 
-		if (num_responses == Session.Players.Count() - 1) {
-			DebugString("Creating low-res preview image\n");
-			size = 0;
-			unsigned * palette =
-				preview->Create_Paletted_Preview(64, size);
-			DebugString("Preview size is %d bytes\n", size);
-
-			unsigned * buffer = new unsigned[size];
-			BufferPipe bpipe(buffer, size * sizeof(unsigned));
-			LZOPipe lzopipe(LZOPipe::COMPRESS);
-			lzopipe.Put_To(&bpipe);
-			int comp_size = lzopipe.Put(palette, size);
-			comp_size += lzopipe.End();
-			delete [] palette;
-
-			DebugString(
-				"Compressed preview image is %d bytes\n",
-				comp_size);
-			RawFileClass file("Preview.bin");
-			if (file.Is_Available()) {
-				file.Delete();
-			}
-			file.Open(RawFileClass::WRITE);
-			file.Write(&size, sizeof(size));
-			file.Write(buffer, comp_size);
-			file.Close();
-			delete [] buffer;
-
-			DebugString(
-				"Calling Send_Remote_File to send the preview\n");
-			Send_Remote_File(
-				"Preview.bin", GAME_IPX, true, false);
-			Ipx.Set_Timing(
-				TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
+		if (num_responses == Session.Players.Count() - 1 && preview->Write_Network_Preview("Preview.bin")) {
+			Send_Remote_File("Preview.bin", GAME_IPX, true, false);
 		}
+		Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
 	}
 }
 
@@ -2708,16 +2656,15 @@ int CreateRandomMap(void)
 		}
 	}
 
+	char *digest = CalcRandomMapDigest();
 	if (!found) {
-		char * digest = CalcRandomMapDigest();
 		MultiMission * map = new MultiMission(RANDOM_MAP_FILE_NAME, RandomMapGen.SeedData.MapDescription, digest, true, NULL, 2, 4);
 		Session.Scenarios.Add(map);
-		delete digest;
 	} else {
 		Session.Scenarios[index]->Set_Description(RandomMapGen.SeedData.MapDescription);
-		MultiMission ** entry = &Session.Scenarios[index];
-		(*entry)->Set_Digest(CalcRandomMapDigest());
+		Session.Scenarios[index]->Set_Digest(digest);
 	}
+	delete[] digest;
 
 	return(index);
 }
@@ -4448,7 +4395,7 @@ void __fastcall Change_Scenario_Slots(HWND dialog, int sel, int scenario)
 			name = Wstring_To_Wide(raw);
 		}
 		char buffer[0x100];
-		sprintf(buffer, "O%d%s", LobbyObserverSlot, Wstring_Narrow(name.get()));
+		snprintf(buffer, sizeof(buffer), "O%d%s", LobbyObserverSlot, Wstring_Narrow(name).get());
 		SendPublicGameopts(buffer);
 	}
 	LobbySlotCount = maxslots;

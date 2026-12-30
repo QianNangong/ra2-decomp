@@ -28,6 +28,7 @@ class UnitClass : public FootClass
 		bool Deployed;
 		bool Deploying;
 		bool Undeploying;
+		int DeployFireReadyFrame;
 		int NonPassengerCount;
 		wchar_t ToolTipText[256];
 
@@ -55,6 +56,10 @@ class UnitClass : public FootClass
 
 		bool Goto_Clear_Spot(void);
 		bool Try_To_Deploy(void);
+		Cell Deployment_Origin(Cell center) const;
+		bool Can_Deploy_At(Cell center) const;
+		bool Deploy_Fire_Ready() const;
+		int Deploy_Fire_Weapon(AbstractClass *target) const;
 		bool Is_Route_Broken(Cell const * from, Cell const * to);
 		void Deploy(void);
 		void Undeploy(void);
@@ -92,9 +97,9 @@ class UnitClass : public FootClass
 
 		virtual bool Render(Rect &, bool forced, bool extras_only) const override;
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
-		virtual void Unit_Draw_Voxel(Point2D xyoff, Rect rect, int intensity, WORD tint);
-		virtual void Unit_Draw_Shape(Point2D xyoff, Rect rect, int intensity, int tint);
-		virtual void Unit_Blit_Voxel(Surface * surface, Point2D xyoff, Rect rect, int alpha, WORD tint);
+		virtual void Unit_Draw_Voxel(Point2D xyoff, Rect rect, int intensity, Pixel32 tint);
+		virtual void Unit_Draw_Shape(Point2D xyoff, Rect rect, int intensity, Pixel32 tint);
+		virtual void Unit_Blit_Voxel(Surface * surface, Point2D xyoff, Rect rect, int alpha, Pixel32 tint);
 
 		virtual ActionType What_Action(Cell const &, bool check_fog = false, bool disallow_force = false) const override;
 		virtual ActionType What_Action(ObjectClass const *, bool disallow_force = false) const override;

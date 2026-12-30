@@ -31,19 +31,12 @@ public:
 	void DrawStartPoints(HWND window);
 	void DrawMap(XSurface & surface);
 
-	unsigned * Create_Paletted_Preview(int, int & size);
-	void Create_Preview_Surface(char * buffer);
+	bool Write_Network_Preview(char const *filename) const;
+	bool Read_Network_Preview(char const *filename);
 	XSurface * Get_Preview_Surface(void) { return(SurfacePtr); }
 
 private:
 	Point2D Cell_To_Preview_Pixel(Cell cell) const;
 
-public:
-	struct Header {
-		int Width;
-		int Height;
-	};
-
-private:
 	XSurface * SurfacePtr;
 };

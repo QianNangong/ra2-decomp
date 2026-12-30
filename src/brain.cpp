@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "savefields.h"
 #include "globals.h"
 #include "brain.h"
 #include "crc.h"
@@ -75,8 +76,6 @@ HRESULT STDMETHODCALLTYPE NeuronClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) NeuronClass(NoInitClass());
-
 		Swizzle_Pointer(&Pointer2);
 		Swizzle_Pointer(&Pointer1);
 		Swizzle_Pointer(&MyBrain);
@@ -89,11 +88,7 @@ HRESULT STDMETHODCALLTYPE NeuronClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0043A5B0
 HRESULT STDMETHODCALLTYPE NeuronClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x0043A5D0
@@ -149,7 +144,7 @@ HRESULT BrainClass::Save(IStream * stream, BOOL cleardirty)
 
 	int count = Neurons.Count();
 
-	HRESULT result = stream->Write(&count, sizeof(count), NULL);
+	HRESULT result = save::WriteCount(stream, count);
 	if (SUCCEEDED(result)) {
 		for (int i = 0; i < count; i++) {
 			result = Neurons[i]->Save(stream, cleardirty);
@@ -172,7 +167,7 @@ HRESULT BrainClass::Load(IStream * stream)
 
 	int count = 0;
 
-	HRESULT result = stream->Read(&count, sizeof(count), NULL);
+	HRESULT result = save::ReadCount(stream, count);
 	if (SUCCEEDED(result)) {
 		for (int i = 0; i < count; i++) {
 			NeuronClass * neuron = new NeuronClass;

@@ -24,6 +24,7 @@ struct RGBStruct
 
 class RGBClass
 {
+	friend struct SaveFields;
 	public:
 		RGBClass(void) : Red(0), Green(0), Blue(0) {}
 		RGBClass(NoInitClass const & x) {}

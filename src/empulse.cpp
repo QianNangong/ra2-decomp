@@ -228,23 +228,13 @@ HRESULT STDMETHODCALLTYPE EMPulseClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x004C5A30
 HRESULT STDMETHODCALLTYPE EMPulseClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) EMPulseClass(NoInitClass());
-
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x004C5A80
 HRESULT STDMETHODCALLTYPE EMPulseClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x004C5AA0

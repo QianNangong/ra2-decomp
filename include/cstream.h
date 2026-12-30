@@ -41,6 +41,7 @@ class CStreamClass : public IStream, public ILinkStream
 
 		enum {
 			BUFFER_SIZE = 64*1024,
+			COMPRESSED_CAPACITY = BUFFER_SIZE + BUFFER_SIZE / 16 + 64 + 3,
 		};
 
 	private:

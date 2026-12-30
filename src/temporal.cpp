@@ -66,11 +66,8 @@ DynamicVectorClass<TemporalClass *> GameTemporalRegistry;
 // SYNTHETIC: GAMEMD 0x0071A410 SYMBOL
 // _$E88
 // FUNCTION: GAMEMD 0x0071A450
-TemporalClass::TemporalClass(void) :
-	BASECLASS(),
-	LifeTimer()
+TemporalClass::TemporalClass(void) : TemporalClass(nullptr)
 {
-	GameTemporalRegistry.Add(this);
 }
 
 // FUNCTION: GAMEMD 0x0071A4E0
@@ -114,7 +111,6 @@ HRESULT STDMETHODCALLTYPE TemporalClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TemporalClass(NoInitClass());
 		Swizzle_Pointer(&Owner);
 		Swizzle_Pointer(&Target);
 		Swizzle_Pointer(&NextTemporal);
@@ -139,9 +135,30 @@ HRESULT STDMETHODCALLTYPE TemporalClass::GetClassID(CLSID * retval)
 	return(S_OK);
 }
 
+// Only the lead beam advances the target. A synchronous detach may
+// already have removed the beam or redirected it to another object.
+bool TemporalClass::Update_Target(TechnoClass &target)
+{
+	auto *beam = target.TemporalTargetingMe;
+	if (beam && GameTemporalRegistry.ID(beam) >= 0 && beam->Target == &target) {
+		beam->AI();
+	} else {
+		target.TemporalTargetingMe = nullptr;
+		target.BeingWarpedOut = false;
+	}
+	return target.IsActive;
+}
+
 // FUNCTION: GAMEMD 0x0071A760
 void TemporalClass::AI(void)
 {
+	// The target does not run its normal TechnoClass::AI while warping.
+	if (!Target) return;
+	if (!Owner) {
+		LetGo();
+		return;
+	}
+	Target->IsMouseHovering = false;
 	if (Target != NULL && Target->TemporalTargetingMe == this && NextTemporal != NULL) {
 		Target->TemporalTargetingMe = NULL;
 		Target->BeingWarpedOut = false;
@@ -150,7 +167,7 @@ void TemporalClass::AI(void)
 	}
 
 	if (Owner != NULL && Owner->InOpenToppedTransport && Target != NULL) {
-		if (Owner->Center_Coord().Distance_To(Target->Center_Coord()) > (Rule->OpenToppedWarpDistance * CELL_LEPTON)) {
+		if (Owner->Distance(Target) > 1LL * Rule->OpenToppedWarpDistance * CELL_LEPTON) {
 			LetGo();
 			return;
 		}
@@ -198,8 +215,9 @@ void TemporalClass::AI(void)
 			}
 			Target->Death_Announcement(Owner);
 			Target->Record_The_Kill(Owner);
+			HouseClass *house = building->House;
 			Target->Delete_Me();
-			building->House->Production_Status_Changed();
+			if (house) house->Production_Status_Changed();
 		} else {
 			if (Target->BunkerLinkedItem != NULL) {
 				As_Building(Target->BunkerLinkedItem)->ClearBunker();
@@ -226,8 +244,10 @@ int TemporalClass::GetWarpPerStep(int helpercount)
 	if (PrevTemporal != NULL && helpercount <= 50) {
 		helpers = PrevTemporal->GetWarpPerStep(helpercount + 1);
 	}
-	WarpPerStep = Owner->Get_Class_Weapon_Data(Owner->What_Weapon_Should_I_Use(NULL))->Weapon->Attack;
-	return(WarpPerStep + helpers);
+	if (!Owner) return helpers;
+	const auto *data = Owner->Get_Class_Weapon_Data(Owner->What_Weapon_Should_I_Use(nullptr));
+	if (data && data->Weapon) WarpPerStep = data->Weapon->Attack;
+	return WarpPerStep + helpers;
 }
 
 #include "cell.h"
@@ -246,8 +266,10 @@ void TemporalClass::Detach_Techno(AbstractClass * ptr)
 			LetGo();
 			Target = NULL;
 		}
-	} else if (ptr == Target) {
-		Clear_Links();
+	} else if (Target && ptr == Target) {
+		// Stun also detaches live objects. Leaving only the back-link
+		// behind would freeze the victim and serialize a dangling beam ID.
+		Detach();
 	}
 }
 
@@ -356,6 +378,8 @@ void TemporalClass::Clear_Links(void)
 // FUNCTION: GAMEMD 0x0071ADE0
 void TemporalClass::Detach(void)
 {
+	// Releasing a slave can clear this link during a recursive detach.
+	if (!Target) return;
 	Target->BeingWarpedOut = false;
 	Target->TemporalTargetingMe = NULL;
 	Target = NULL;
@@ -383,9 +407,7 @@ void TemporalClass::Detach(void)
 // FUNCTION: GAMEMD 0x0071AE50
 bool TemporalClass::CanWarpTarget(TechnoClass * target)
 {
-	if (target == NULL) {
-		return(false);
-	}
+	if (!target || !target->IsActive || target->Strength <= 0 || target->IsSinking) return false;
 	if (!target->Techno_Type_Class()->Warpable) {
 		return(false);
 	}
@@ -406,20 +428,15 @@ bool TemporalClass::CanWarpTarget(TechnoClass * target)
 // FUNCTION: GAMEMD 0x0071AF20
 void TemporalClass::Fire(TechnoClass * target)
 {
-	if (target != NULL) {
-		if (target->SpawnManager != NULL) {
-			target->SpawnManager->KillNodes();
-		}
-		if (target->CaptureManager != NULL) {
-			target->CaptureManager->FreeAll();
-		}
-	}
-
+	if (!Owner) return;
 	if (Owner->TemporalImUsing != NULL && Owner->TemporalImUsing->Target != NULL) {
 		Owner->TemporalImUsing->LetGo();
 	}
 
 	if (CanWarpTarget(target) && Owner->TemporalTargetingMe == NULL) {
+		// A rejected shot must not affect the target's spawned or mind-controlled units.
+		if (target->SpawnManager) target->SpawnManager->KillNodes();
+		if (target->CaptureManager) target->CaptureManager->FreeAll();
 		Target = target;
 		if (Target->TemporalTargetingMe == NULL) {
 			Target->TemporalTargetingMe = this;
@@ -456,6 +473,15 @@ void TemporalClass::Fire(TechnoClass * target)
 		Target->Mark(MARK_CHANGE);
 		if (Target->TemporalImUsing != NULL && Target->TemporalImUsing->Target != NULL) {
 			Target->TemporalImUsing->LetGo();
+		}
+		if (Target->LocomotorTarget) Target->ReleaseLocomotor(true);
+		if (Target->Techno_Type_Class()->OpenTopped) {
+			auto *passenger = Target->Cargo.Attached_Object();
+			for (int i = 0; passenger && i < Target->Cargo.How_Many(); ++i) {
+				auto *beam = passenger->TemporalImUsing;
+				if (beam && beam->Target) beam->LetGo();
+				passenger = static_cast<FootClass *>(passenger->Next);
+			}
 		}
 		if (PlayerPtr != NULL) {
 			Target->Unselect();

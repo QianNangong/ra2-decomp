@@ -20,6 +20,7 @@ class CDFileClass : public BufferIOFileClass
 		virtual char const * Set_Name(char const *filename) override;
 		virtual int Open(char const *filename, int rights=READ) override;
 		virtual int Open(int rights=READ) override;
+		virtual int Delete(void) override { return !FromMedia && BASECLASS::Delete(); }
 
 		void Searching(int on) {IsDisabled = !on;};
 
@@ -36,9 +37,13 @@ class CDFileClass : public BufferIOFileClass
 		static bool Find_Next_File(char *buffer);
 		static void Find_Close(void);
 
+	protected:
+		bool Try_Media(void);
+
 	private:
 
 		bool IsDisabled;
+		bool FromMedia = false;
 
 		struct SearchDriveType {
 			void * Next;

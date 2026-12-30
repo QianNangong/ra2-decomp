@@ -4,7 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include	"vqaplayp.h"
-#include	"unvq.h"
+#include	"vqalib/unvq.h"
 #include	"cmp.h"
 #include	"vqapalette.h"
 #include	<stdio.h>
@@ -148,7 +148,7 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 		case BLOCK_4X2:
 			switch (header->ColorMode) {
 				case 0:
-					vqap->UnVQ1 = ASM_UnVQ_4x2;
+					vqap->UnVQ1 = UnVQ1_C0_4x2;
 
 					if (header->Flags & VQAHDF_TRANS) {
 						if (vqap->Config.DrawFlags & VQACFGF_NOTRANS) {
@@ -157,6 +157,11 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 							vqap->UnVQ2 = UnVQ2_C0_4x2_TRANS;
 						}
 					}
+					break;
+
+				case 1:
+					vqap->UnVQ1 = UnVQ1_C1_4x2;
+					vqap->UnVQ2 = UnVQ2_C1_4x2;
 					break;
 
 				case 4:
@@ -174,12 +179,16 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 					break;
 
 				case 1:
-					vqap->UnVQ1 = ASM_UnVQ1_C1_4x4;
+					vqap->UnVQ1 = UnVQ1_C1_4x4;
 					vqap->UnVQ2 = UnVQ2_C1_4x4;
 					break;
 
 				case 0:
-					vqap->UnVQ1 = ASM_UnVQ_4x4;
+					vqap->UnVQ1 = UnVQ1_C0_4x4;
+					if ((vqap->Config.DrawFlags & VQACFGF_HALFSIZE)
+						&& (!(header->Flags & VQAHDF_TRANS) || !(vqap->Config.DrawFlags & VQACFGF_NOTRANS))) {
+						vqap->UnVQ1 = UnVQ1_C0_4x4_HALF;
+					}
 
 					if (header->Flags & VQAHDF_TRANS) {
 						if (vqap->Config.DrawFlags & VQACFGF_NOTRANS) {
@@ -188,10 +197,6 @@ long VQA_Configure_Drawer(VQAHandleP *vqap)
 							vqap->UnVQ2 = UnVQ2_C0_4x4_TRANS_HALF;
 						} else {
 							vqap->UnVQ2 = UnVQ2_C0_4x4_TRANS;
-						}
-					} else {
-						if (vqap->Config.DrawFlags & VQACFGF_HALFSIZE) {
-							vqap->UnVQ1 = ASM_UnVQ_4x4_HALF;
 						}
 					}
 					break;

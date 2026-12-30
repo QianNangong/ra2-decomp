@@ -10,7 +10,6 @@
 #include "session.h"
 #include <cmath>
 #include "geometry.h"
-#define	ARRAY_SIZE(x)		int(sizeof(x)/sizeof(x[0]))
 
 
 // SYNTHETIC: GAMEMD 0x0054EC40 SYMBOL
@@ -339,13 +338,9 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 {
 	bool processed = false;
 
-	POINT point;
-	point.x = LOWORD(lParam);
-	point.y = HIWORD(lParam);
-	ClientToScreen(window, &point);
-	LONG x = point.x;
-	LONG y = point.y;
-	if (MouseCursor != NULL) MouseCursor->Convert_Coordinate((int &)x, (int &)y);
+	// The message pump already mapped the client point into game pixels.
+	const int x = int(short(LOWORD(lParam)));
+	const int y = int(short(HIWORD(lParam)));
 
 	switch (message) {
 		case WM_SYSKEYDOWN:

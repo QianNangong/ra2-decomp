@@ -8,6 +8,7 @@
 
 class StorageClass
 {
+	friend struct SaveFields;
 	public:
 		StorageClass(void);
 		StorageClass(NoInitClass const & x) {}

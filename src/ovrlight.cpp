@@ -14,7 +14,7 @@
 #include "_tactica.h"
 #include "bsurface.h"
 #include "dsurface.h"
-#include "getcpu.h"
+#include "pixelops.h"
 #include "rules.h"
 #include "scenario.h"
 #include "surface.h"
@@ -56,25 +56,10 @@ DynamicVectorClass<SpotLightClass *> SpotLights;
 // SYNTHETIC: GAMEMD 0x005FF210 SYMBOL
 // _$E113
 
-int *SpotLightMMXBuffer;
-
 BSurface *SpotLightSurfaces[SpotLightClass::SPOTLIGHT_SURFACE_COUNT + SpotLightClass::SPOTLIGHT_EXTRA_SURFACE_COUNT];
-
-int SpotLightColorMode = -1;
 
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
 namespace Detail { unsigned GetMinFrameRate(void); }
-
-extern "C" {
-	void __cdecl MMX_Brighten_Color_555(unsigned char *mul_buffer, unsigned short *color_buffer, int mulbuff_width, int color_buff_width, int dst_width, int dst_height, int *mmx_buffer);
-	void __cdecl MMX_Brighten_Color_556(unsigned char *mul_buffer, unsigned short *color_buffer, int mulbuff_width, int color_buff_width, int dst_width, int dst_height, int *mmx_buffer);
-	void __cdecl MMX_Brighten_Color_565(unsigned char *mul_buffer, unsigned short *color_buffer, int mulbuff_width, int color_buff_width, int dst_width, int dst_height, int *mmx_buffer);
-	void __cdecl MMX_Brighten_Color_655(unsigned char *mul_buffer, unsigned short *color_buffer, int mulbuff_width, int color_buff_width, int dst_width, int dst_height, int *mmx_buffer);
-	void __cdecl Brighten_Color_555(unsigned char *mul_buffer, unsigned short *color_buffer, int mulbuff_width, int color_buff_width, int width, int height);
-	void __cdecl Brighten_Color_556(unsigned char *mul_buffer, unsigned short *color_buffer, int mulbuff_width, int color_buff_width, int width, int height);
-	void __cdecl Brighten_Color_565(unsigned char *mul_buffer, unsigned short *color_buffer, int mulbuff_width, int color_buff_width, int width, int height);
-	void __cdecl Brighten_Color_655(unsigned char *mul_buffer, unsigned short *color_buffer, int mulbuff_width, int color_buff_width, int width, int height);
-}
 
 // FUNCTION: GAMEMD 0x005FF250
 SpotLightClass::SpotLightClass(Coord pos, int size) :
@@ -114,8 +99,8 @@ void SpotLightClass::One_Time(void)
 {
 	int i;
 	int j;
-	static bool _one_time;
-	if (!_one_time) {
+	// These single-byte surfaces contain intensity masks, not colors.
+	if (!SpotLightSurfaces[0]) {
 		for (i = 0; i < SPOTLIGHT_SURFACE_COUNT; i++) {
 			if (SpotLightSurfaces[i] == NULL) SpotLightSurfaces[i] = new BSurface(256,128,1);
 			SpotLightSurfaces[i]->Fill(0);
@@ -144,28 +129,12 @@ void SpotLightClass::One_Time(void)
 			for (j = 0; j < 128; j++)
 				SpotLightSurfaces[i+SPOTLIGHT_SURFACE_COUNT]->Blit_From(Rect(0,j,255,1),surface,Rect(0,2*j,255,1),false,true);
 		}
-		_one_time = true;
-	}
-	SpotLightColorMode = DSurface::Get_Primary_Color_Mode();
-	int cpu_type = PROC_PENTIUM_PRO;
-	bool mmx = false;
-	Get_CPU_Type(cpu_type, mmx);
-	if (mmx && SpotLightMMXBuffer == NULL) {
-		SpotLightMMXBuffer = new int[65536];
-		for (int color = 0; color < 65536; color++) {
-			RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel((unsigned short)color);
-			SpotLightMMXBuffer[color] = (rgb.Get_Red()<<16)|(rgb.Get_Green()<<8)|rgb.Get_Blue();
-		}
 	}
 }
 
 // FUNCTION: GAMEMD 0x005FF800
 void SpotLightClass::Clear_All(void)
 {
-	if (SpotLightMMXBuffer != NULL) {
-		delete [] SpotLightMMXBuffer;
-		SpotLightMMXBuffer = NULL;
-	}
 	for (int i = 0; i < SPOTLIGHT_SURFACE_COUNT + SPOTLIGHT_EXTRA_SURFACE_COUNT; i++) {
 		delete SpotLightSurfaces[i];
 		SpotLightSurfaces[i] = NULL;
@@ -207,7 +176,9 @@ void SpotLightClass::Draw_It(void)
 			if (index < SpotLightClass::SPOTLIGHT_SURFACE_COUNT) {
 				index = index * Size / SpotLightClass::SPOTLIGHT_SURFACE_COUNT;
 			}
+			if (index < 0 || index >= SPOTLIGHT_SURFACE_COUNT + SPOTLIGHT_EXTRA_SURFACE_COUNT) return;
 			Surface * ssurf = SpotLightSurfaces[index];
+			if (!ssurf || dsurf->Bytes_Per_Pixel() != sizeof(Pixel32)) return;
 			int stride = dsurf->Stride();
 			bool overlapped = false;
 			Rect srect(0, 0, 255, 127);
@@ -215,121 +186,12 @@ void SpotLightClass::Draw_It(void)
 			void * dbuffer;
 			void * sbuffer;
 			if (XSurface::Prep_For_Blit(*dsurf, dcliprect, drect, *ssurf, scliprect, srect, overlapped, dbuffer, sbuffer)) {
-
-				unsigned short *dptr_row = (unsigned short *)dbuffer;
-				unsigned char *sptr_row = (unsigned char *)sbuffer;
-				unsigned short *dptr = dptr_row;
-				unsigned char *sptr = sptr_row;
-				unsigned char spixel;
-				RGBClass rgb;
-
-				int colormode = SpotLightColorMode;
-				if (flags == 0 && (unsigned)colormode <= COLORMODE_655) {
-					switch (colormode) {
-
-						case COLORMODE_555:
-							if (SpotLightMMXBuffer) {
-								MMX_Brighten_Color_555(sptr, dptr, 256, stride, srect.Width, srect.Height, SpotLightMMXBuffer);
-							} else {
-								Brighten_Color_555(sptr, dptr, 256, stride, srect.Width, srect.Height);
-							}
-							break;
-
-						case COLORMODE_556:
-							if (SpotLightMMXBuffer) {
-								MMX_Brighten_Color_556(sptr, dptr, 256, stride, srect.Width, srect.Height, SpotLightMMXBuffer);
-							} else {
-								Brighten_Color_556(sptr, dptr, 256, stride, srect.Width, srect.Height);
-							}
-							break;
-
-						case COLORMODE_565:
-							if (SpotLightMMXBuffer) {
-								MMX_Brighten_Color_565(sptr, dptr, 256, stride, srect.Width, srect.Height, SpotLightMMXBuffer);
-							} else {
-								Brighten_Color_565(sptr, dptr, 256, stride, srect.Width, srect.Height);
-							}
-							break;
-
-						case COLORMODE_655:
-							if (SpotLightMMXBuffer) {
-								MMX_Brighten_Color_655(sptr, dptr, 256, stride, srect.Width, srect.Height, SpotLightMMXBuffer);
-							} else {
-								Brighten_Color_655(sptr, dptr, 256, stride, srect.Width, srect.Height);
-							}
-							break;
-
-						default:
-							goto fallback;
-					}
-				} else {
-					fallback:
-					if (DisableFlags & SPOTLIGHT_NO_COLOR) {
-						for (int y = 0; y < srect.Height; y++) {
-							for (int x = 0; x < srect.Width; x++) {
-								spixel = *sptr++;
-								if (spixel != 0) {
-									int scale = 256 - spixel;
-									rgb = DSurface::Deconstruct_Hicolor_Pixel(*dptr);
-									*dptr = DSurface::Build_Hicolor_Pixel((rgb.Get_Red() * scale) >> 8, (rgb.Get_Green() * scale) >> 8, (rgb.Get_Blue() * scale) >> 8);
-								}
-								dptr++;
-							}
-							dptr_row = (unsigned short *)((unsigned char *)dptr_row + stride);
-							dptr = dptr_row;
-							sptr_row += 256;
-							sptr = sptr_row;
-						}
-					} else if (DisableFlags & (SPOTLIGHT_NO_RED|SPOTLIGHT_NO_GREEN|SPOTLIGHT_NO_BLUE)) {
-						for (int x = 0; x < srect.Height; x++) {
-							for (int y = 0; y < srect.Width; y++) {
-								spixel = *sptr++;
-								if (spixel != 0) {
-									rgb = DSurface::Deconstruct_Hicolor_Pixel(*dptr);
-									int scale = spixel + 256;
-									int rr = rgb.Get_Red();
-									int gg = rgb.Get_Green();
-									int bb = rgb.Get_Blue();
-									if (!(DisableFlags & SPOTLIGHT_NO_RED)) {
-										rr = (rr * scale) >> 8;
-										if (rr > 255) rr = 255;
-									}
-									if (!(DisableFlags & SPOTLIGHT_NO_GREEN)) {
-										gg = (gg * scale) >> 8;
-										if (gg > 255) gg = 255;
-									}
-									if (!(DisableFlags & SPOTLIGHT_NO_BLUE)) {
-										bb = (bb * scale) >> 8;
-										if (bb > 255) bb = 255;
-									}
-									*dptr = DSurface::Build_Hicolor_Pixel(rr, gg, bb);
-								}
-								dptr++;
-							}
-							dptr_row = (unsigned short *)((unsigned char *)dptr_row + stride);
-							dptr = dptr_row;
-							sptr_row += 256;
-							sptr = sptr_row;
-						}
-					} else {
-						for (int x = 0; x < srect.Height; x++) {
-							for (int y = 0; y < srect.Width; y++) {
-								spixel = *sptr++;
-								if (spixel != 0) {
-									int scale = spixel + 256;
-									rgb = DSurface::Deconstruct_Hicolor_Pixel(*dptr);
-									int rr = (rgb.Get_Red() * scale) >> 8;
-									int gg = (rgb.Get_Green() * scale) >> 8;
-									int bb = (rgb.Get_Blue() * scale) >> 8;
-									*dptr = DSurface::Build_Hicolor_Pixel(MIN(255, rr), MIN(255, gg), MIN(255, bb));
-								}
-								dptr++;
-							}
-							dptr_row = (unsigned short *)((unsigned char *)dptr_row + stride);
-							dptr = dptr_row;
-							sptr_row += 256;
-							sptr = sptr_row;
-						}
+				const int mask_stride = ssurf->Stride();
+				for (int row = 0; row < srect.Height; ++row) {
+					auto dest = reinterpret_cast<Pixel32 *>(static_cast<unsigned char *>(dbuffer) + row * stride);
+					auto mask = static_cast<unsigned char const *>(sbuffer) + row * mask_stride;
+					for (int col = 0; col < srect.Width; ++col) {
+						if (mask[col]) dest[col] = Apply_Spotlight(dest[col], mask[col], flags);
 					}
 				}
 				dsurf->Unlock();

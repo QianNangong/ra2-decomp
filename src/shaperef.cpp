@@ -5,6 +5,7 @@
 
 #include "always.h"
 #include "msanim.h"
+#include "shp_validation.h"
 #include "ccfile.h"
 #include "data.h"
 #include <string.h>
@@ -19,6 +20,18 @@ static int SHPCacheSize = 0;
 static int SHPCacheIndex = 0;
 int SHPReferenceCount = 1;
 
+// Owned SHP bytes have no C++ reference object. A file cannot use the
+// in-memory reference marker or claim frames beyond the directory.
+SHPStruct * SHPStruct::Load_Allocated(FileClass &file)
+{
+	char *data = static_cast<char *>(Load_Alloc_Data(file));
+	if (!data || !ShapeValidation::File(reinterpret_cast<SHPStruct *>(data), file.Size())) {
+		delete[] data;
+		return nullptr;
+	}
+	return reinterpret_cast<SHPStruct *>(data);
+}
+
 // FUNCTION: GAMEMD 0x0069E090
 void SHPStruct::Load(void)
 {
@@ -26,11 +39,8 @@ void SHPStruct::Load(void)
 		SHPReference * ref = (SHPReference *)this;
 		if (!ref->Loaded) {
 			CCFileClass file(ref->Filename);
-			void * data = Load_Alloc_Data(file);
-			if (data) {
-				ref->Data = (SHPStruct *)data;
-				ref->Loaded = true;
-			}
+			ref->Data = Load_Allocated(file);
+			ref->Loaded = ref->Data != nullptr;
 		}
 	}
 }
@@ -41,7 +51,7 @@ void SHPStruct::Unload(void)
 	if (Flags == -1) {
 		SHPReference * ref = (SHPReference *)this;
 		if (ref->Loaded) {
-			delete ref->Data;
+			delete[] reinterpret_cast<char *>(ref->Data);
 			ref->Data = NULL;
 			ref->Loaded = false;
 		}
@@ -51,10 +61,11 @@ void SHPStruct::Unload(void)
 // FUNCTION: GAMEMD 0x0069E180
 void __fastcall SHPFreeAll(void)
 {
+	SHPUnloadAll();
 	SHPReference * cur = SHPHead;
 	while (cur) {
 		SHPReference * next = cur->Next;
-		delete (SHPStruct *)cur;
+		delete cur;
 		cur = next;
 	}
 	SHPHead = NULL;
@@ -67,7 +78,7 @@ void __fastcall SHPUnloadAll(void)
 		cur->Unload();
 	}
 	if (SHPCache) {
-		delete SHPCache;
+		::operator delete(SHPCache);
 		SHPCache = NULL;
 		SHPCacheSize = 0;
 		SHPCacheIndex = 0;
@@ -81,7 +92,7 @@ void __fastcall SHPUnloadFrom(unsigned int level)
 		if (cur->Reserved <= level) cur->Unload();
 	}
 	if (SHPCache) {
-		delete SHPCache;
+		::operator delete(SHPCache);
 		SHPCache = NULL;
 		SHPCacheSize = 0;
 		SHPCacheIndex = 0;
@@ -100,8 +111,10 @@ SHPReference::SHPReference(char const * filename)
 	Height = 0;
 	Count = 0;
 	CCFileClass file(Filename);
-	if (file.Is_Available()) file.Read(this, sizeof(SHPStruct));
-	strcmpi(Filename, "NULL.SHP");
+	if (!file.Is_Available() || file.Read(this, sizeof(SHPStruct)) != sizeof(SHPStruct) ||
+		!ShapeValidation::Header(this, file.Size())) {
+		Width = Height = Count = 0;
+	}
 	Flags = -1;
 	Next = SHPHead;
 	Prev = NULL;
@@ -134,22 +147,21 @@ SHPStruct * SHPStruct::GetData(void)
 	if (ref->Loaded) return ref->Data;
 	if (SHPCacheIndex == ref->Index) return SHPCache;
 	CCFileClass file(ref->Filename);
-	if (file.Is_Available()) {
-		int length = file.Size();
-		if (!SHPCache) {
-			SHPCacheSize = MAX(0x300000, length);
-			SHPCache = (SHPStruct *)operator new(SHPCacheSize);
-		} else if (SHPCacheSize < length) {
-			delete SHPCache;
-			SHPCache = (SHPStruct *)operator new(length);
-			SHPCacheSize = length;
-		}
-		if (SHPCache) file.Read(SHPCache, length);
-		SHPCacheIndex = ref->Index;
-		return SHPCache;
+	if (!file.Is_Available()) return nullptr;
+	const int length = file.Size();
+	if (length < int(sizeof(SHPStruct))) return nullptr;
+	if (SHPCacheSize < length || !SHPCache) {
+		const int capacity = MAX(0x300000, length);
+		auto *next = static_cast<SHPStruct *>(::operator new(capacity));
+		if (!next) return nullptr;
+		::operator delete(SHPCache);
+		SHPCache = next;
+		SHPCacheSize = capacity;
 	}
 	SHPCacheIndex = 0;
-	return NULL;
+	if (file.Read(SHPCache, length) != length || !ShapeValidation::File(SHPCache, length)) return nullptr;
+	SHPCacheIndex = ref->Index;
+	return SHPCache;
 }
 
 // FUNCTION: GAMEMD 0x0069E740
@@ -159,7 +171,7 @@ unsigned char * SHPStruct::Get_Data(int frame) const
 	SHPFile * file = (SHPFile *)((SHPStruct *)this)->GetData();
 	if (file && (unsigned)frame < (unsigned)file->Count) {
 		SHPFrame * header = &file->Frames[frame];
-		if (header && header->Offset) return((unsigned char *)file + header->Offset);
+		if (header->Offset > 0 && header->Width > 0 && header->Height > 0) return((unsigned char *)file + header->Offset);
 	}
 	return(NULL);
 }

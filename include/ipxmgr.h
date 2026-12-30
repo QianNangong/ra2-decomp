@@ -56,7 +56,18 @@ class IPXManagerClass : public ConnManClass
 		int Send_Global_Message_To_Player (void *buf, int buflen, int ack_req, int id);
 		int Get_Global_Message (void *buf, int *buflen, IPXAddressClass *address,
 			unsigned short *product_id);
-		int Peek_Global_Message (int index, int buf, int buflen, int address, int product_id, int packet_id);
+		template<class Packet>
+		int Get_Global_Message(Packet *buf, int *buflen, IPXAddressClass *address, unsigned short *product_id)
+		{
+			if (!buf || !buflen) return 0;
+			*buflen = sizeof(Packet);
+			if (!Get_Global_Message(static_cast<void *>(buf), buflen, address, product_id)) return 0;
+			if (*buflen < int(sizeof(buf->Command))) return 0;
+			memset(reinterpret_cast<char *>(buf) + *buflen, 0, sizeof(Packet) - *buflen);
+			buf->Name[sizeof(buf->Name) - 1] = 0;
+			return 1;
+		}
+		int Peek_Global_Message (int index, void *buf, int *buflen, IPXAddressClass *address, unsigned short *product_id, unsigned int *packet_id);
 		void Mark_Global_Message_Read (int index);
 		int Send_Lobby_Message (void *buf, int buflen, bool ack_req);
 		int Get_Lobby_Message (void *buf, int *buflen, IPXAddressClass *address,

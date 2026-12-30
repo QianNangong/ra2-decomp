@@ -3,10 +3,9 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
-#define DIRECTDRAW_VERSION 0x0300
 #include "always.h"
 #include "ftimer.h"
-#include <d3d.h>
+#include "win.h"
 #include "rect.h"
 #include "geometry.h"
 
@@ -64,13 +63,7 @@ extern bool Debug_Map;
 
 GadgetClass * GScreenClass::Buttons;
 
-#include "texture3d.h"
 
-namespace Game { extern bool bDirect3DIsUseable; }
-extern LPDIRECT3DDEVICE2 Direct3DDevice;
-extern Texture3D * Direct3DZBuffer;
-extern Texture3D * OverrideTexture;
-extern Texture3DCache * TextureCache;
 extern bool SuppressVisibleSurfaceUpdate;
 
 // SYNTHETIC: GAMEMD 0x004F4200 SYMBOL
@@ -249,31 +242,6 @@ void GScreenClass::Render(void)
 // FUNCTION: GAMEMD 0x004F45B0
 void GScreenClass::Blit_Display(void)
 {
-	if (Game::bDirect3DIsUseable && Direct3DZBuffer != NULL && Direct3DDevice->BeginScene() == 0) {
-		if (Direct3DZBuffer->Update_Surface(NULL) == 0) {
-			if (OverrideTexture == NULL || OverrideTexture->Update_Surface(NULL) == 0) {
-				if (TextureCache != NULL) {
-					if (OverrideTexture != NULL) {
-						Triangle3D a;
-						Triangle3D b;
-						a.Set_Color(0x80, 0x80, 0x80);
-						b.Set_Color(0x80, 0x80, 0x80);
-						a.Set_Vertex(0, 0.0f, 0.0f, 0.01f, 0.0f, 0.0f);
-						a.Set_Vertex(1, 0.0f, 255.0f, 0.01f, 0.0f, 1.0f);
-						a.Set_Vertex(2, 255.0f, 255.0f, 0.01f, 1.0f, 1.0f);
-						b.Set_Vertex(0, 0.0f, 0.0f, 0.01f, 0.0f, 0.0f);
-						b.Set_Vertex(1, 255.0f, 255.0f, 0.01f, 1.0f, 1.0f);
-						b.Set_Vertex(2, 255.0f, 0.0f, 0.01f, 1.0f, 0.0f);
-						TextureCache->Add(a);
-						TextureCache->Add(b);
-					}
-					TextureCache->Flush(CompositeSurface->Get_DD_Surface());
-				}
-			}
-		}
-		Direct3DDevice->EndScene();
-	}
-
 	if (!SuppressVisibleSurfaceUpdate) {
 		Update_Visible_Surface(false, CompositeSurface, NULL);
 		SuppressVisibleSurfaceUpdate = false;
@@ -293,21 +261,8 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		rect = &default_rect;
 	}
 
-	RECT client_rect;
-
-	if (!GetClientRect(MainWindow, &client_rect)) {
-		return;
-	}
-
-	POINT screen_pt;
-
-	screen_pt.x = client_rect.left;
-	screen_pt.y = client_rect.top;
-	if (!ClientToScreen(MainWindow, &screen_pt)) {
-		return;
-	}
-
-	Rect dest_rect(screen_pt.x, screen_pt.y, surface->Get_Width(), surface->Get_Height());
+	if (!VisibleSurface) return;
+	Rect dest_rect(0, 0, surface->Get_Width(), surface->Get_Height());
 
 	if (Map.ScreenX == 0 && Map.ScreenY == 0) {
 	} else {
@@ -372,14 +327,14 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 	}
 
 	if (Map.ScreenX != 0) {
-		Rect fill_rect(screen_pt.x, screen_pt.y, abs(Map.ScreenX), surface->Get_Height() - CommandBarRect->Height);
+		Rect fill_rect(0, 0, abs(Map.ScreenX), surface->Get_Height() - CommandBarRect->Height);
 		fill_rect.X = Map.ScreenX < 0 ? dest_rect.X + dest_rect.Width : dest_rect.X - Map.ScreenX;
 
 		VisibleSurface->Fill_Rect(VisibleSurface->Get_Rect(), fill_rect, 0);
 	}
 
 	if (Map.ScreenY != 0) {
-		Rect fill_rect(screen_pt.x, 0, surface->Get_Width(), abs(Map.ScreenY));
+		Rect fill_rect(0, 0, surface->Get_Width(), abs(Map.ScreenY));
 		fill_rect.Y = Map.ScreenY < 0 ? dest_rect.Y + dest_rect.Height : dest_rect.Y - Map.ScreenY;
 
 		VisibleSurface->Fill_Rect(VisibleSurface->Get_Rect(), fill_rect, 0);

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "dict.h"
+#include "pixel32.h"
 #include "surface.h"
 #include "wstring.h"
 
@@ -13,7 +14,7 @@ struct SurfaceCacheEntry
 
 	Surface * surf;
 
-	char palette[768];
+	char palette[768]{};
 
 	SurfaceCacheEntry(void) {
 		surf = NULL;
@@ -27,15 +28,15 @@ class SurfaceCacheClass : public Dictionary<Wstring, SurfaceCacheEntry>
 		~SurfaceCacheClass(void);
 
 		void Remove(char const *name);
-		bool CacheBMP(char const *name, void *bitmap, int bytes, int bpp=2);
+		bool CacheBMP(char const *name, void *bitmap, int bytes);
 
-		bool CachePCX(char const *name, int bpp=2, int red_channel=false);
+		bool CachePCX(char const *name, bool keep_indices=false, bool red_channel=false);
 		bool CachePalettedPCX(char const *name);
 
 		Surface * GetSurface(char const * name, void * palette = NULL);
 
 		bool Draw(Rect const & rect, Surface & tosurface, Surface & fromsurface, int x = 0, int y = 0);
-		bool DrawTrans(Rect const & rect, Surface & tosurface, Surface & fromsurface, short trans);
+		bool DrawTrans(Rect const & rect, Surface & tosurface, Surface & fromsurface, Pixel32 trans);
 		bool DrawNullsub(Rect const & rect, Surface & tosurface, Surface & fromsurface);
 		bool DrawMasked(Rect const & rect, Surface & tosurface, Surface & fromsurface, Surface & masksurface, void * palette, int center, int x_offset, int y_offset);
 };

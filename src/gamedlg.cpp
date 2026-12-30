@@ -44,6 +44,7 @@ extern CCToolTip * ToolTips;
 extern bool SpeedControlEnabled;
 extern int AudioDeviceAvailable(void);
 extern BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+static void Game_Controls_Dialog_On_COMMAND(HWND window, int id, int code);
 
 // SYNTHETIC: GAMEMD 0x004E1AF0 SYMBOL
 // _$E2
@@ -128,7 +129,8 @@ void GameControlsClass::Set(void)
 	HWND handle;
 
 	handle = GetDlgItem(_Dialog, IDC_GAME_SPEED_SLIDER);
-	if (handle) {
+	// A locked campaign or observer slider has no meaningful position.
+	if (handle && IsWindowVisible(handle) && IsWindowEnabled(handle)) {
 		int gamespeed = (OptionsClass::MAX_SPEED_SETTING - 1) - SendMessage(handle, TBM_GETPOS, 0, 0);
 		if (Options.GameSpeed != gamespeed) {
 			if (GameActive == true && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
@@ -194,7 +196,7 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 	switch (message) {
 		case OD_SUBCLASSED:
 			handle = GetDlgItem(window, IDC_GAME_SPEED_SLIDER);
-			if (Session.Type == GAME_NORMAL && !SpeedControlEnabled) {
+			if (Session.MultiplayerObserver || (Session.Type == GAME_NORMAL && !SpeedControlEnabled)) {
 				ShowWindow(handle, SW_HIDE);
 				Tmp = GetDlgItem(window, IDC_GAME_SPEED_CAPTION);
 				ShowWindow(Tmp, SW_HIDE);
@@ -204,23 +206,6 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 				SendMessage(handle, OD_TRACKNUMBERS, 0, 0);
 				SendMessage(handle, TBM_SETRANGE, TRUE, MAKELONG(0, OptionsClass::MAX_SPEED_SETTING - 1));
 				SendMessage(handle, TBM_SETPOS, TRUE, (OptionsClass::MAX_SPEED_SETTING - 1) - Options.GameSpeed);
-			}
-
-			if (Session.MultiplayerObserver) {
-				Tmp = GetDlgItem(window, IDC_GAME_SPEED_SLIDER);
-				ShowWindow(Tmp, SW_HIDE);
-				Tmp = GetDlgItem(window, IDC_GAME_SPEED_CAPTION);
-				ShowWindow(Tmp, SW_HIDE);
-				Tmp = GetDlgItem(window, IDC_GAME_SPEED_LABEL);
-				ShowWindow(Tmp, SW_HIDE);
-			}
-			if (Session.MultiplayerObserver) {
-				Tmp = GetDlgItem(window, IDC_GAME_SPEED_SLIDER);
-				ShowWindow(Tmp, SW_HIDE);
-				Tmp = GetDlgItem(window, IDC_GAME_SPEED_CAPTION);
-				ShowWindow(Tmp, SW_HIDE);
-				Tmp = GetDlgItem(window, IDC_GAME_SPEED_LABEL);
-				ShowWindow(Tmp, SW_HIDE);
 			}
 
 			handle = GetDlgItem(window, IDC_SCROLL_SPEED_SLIDER);
@@ -267,30 +252,9 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 			}
 			break;
 
-		case WM_COMMAND: {
-			int code = HIWORD(wparam);
-			int * retval = (int *)GetWindowLong(window, DWL_USER);
-			switch (LOWORD(wparam)) {
-				case IDC_OPT_KEYBOARD_BTN:
-					if (code == BN_CLICKED && GameActive == true) {
-						SpecialDialog = SDLG_KEYBOARD;
-						*retval = IDOK;
-					}
-					break;
-
-				case IDC_OPT_SOUND_BTN:
-					if (code == BN_CLICKED && GameActive == true) {
-						SpecialDialog = SDLG_SOUND;
-						*retval = IDOK;
-					}
-					break;
-
-				case IDC_BACK:
-					*retval = IDOK;
-					break;
-			}
+		case WM_COMMAND:
+			Game_Controls_Dialog_On_COMMAND(window, LOWORD(wparam), HIWORD(wparam));
 			break;
-		}
 
 		case WM_HSCROLL:
 			if (LOWORD(wparam) == SB_THUMBTRACK) {
@@ -298,15 +262,19 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 				char const * name;
 
 				if ((HWND)lparam == GetDlgItem(window, IDC_GAME_SPEED_SLIDER)) {
+					if (index >= OptionsClass::MAX_SPEED_SETTING) break;
 					name = Game_Speed_Labels[index];
 					handle = GetDlgItem(window, IDC_GAME_SPEED_LABEL);
 				} else if ((HWND)lparam == GetDlgItem(window, IDC_SCROLL_SPEED_SLIDER)) {
+					if (index >= OptionsClass::MAX_SCROLL_SETTING) break;
 					name = Scroll_Speed_Labels[index];
 					handle = GetDlgItem(window, IDC_SCROLL_SPEED_LABEL);
 				} else if ((HWND)lparam == GetDlgItem(window, IDC_DETAIL_LEVEL_SLIDER)) {
+					if (index >= OptionsClass::MAX_DETAIL_SETTING) break;
 					name = Detail_Level_Labels[index];
 					handle = GetDlgItem(window, IDC_DETAIL_LEVEL_LABEL);
 				} else if (GameActive == false && (HWND)lparam == GetDlgItem(window, IDC_DIFFICULTY_SLIDER)) {
+					if (index >= OptionsClass::MAX_DIFFICULTY_SETTING) break;
 					name = Difficulty_Labels[index];
 					handle = GetDlgItem(window, IDC_DIFFICULTY_LABEL);
 				} else {
@@ -323,24 +291,26 @@ BOOL CALLBACK Game_Controls_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 }
 
 // FUNCTION: GAMEMD 0x004E23C0
-void __fastcall Game_Controls_Dialog_On_COMMAND(HWND window, int id, int unused, int code)
+static void Game_Controls_Dialog_On_COMMAND(HWND window, int id, int code)
 {
 	int * retval = (int *)GetWindowLong(window, DWL_USER);
+	if (!retval || code != BN_CLICKED) return;
 	switch (id) {
 		case IDC_OPT_KEYBOARD_BTN:
-			if (code == BN_CLICKED && GameActive == true) {
+			if (GameActive) {
 				SpecialDialog = SDLG_KEYBOARD;
 				*retval = IDOK;
 			}
 			break;
 
 		case IDC_OPT_SOUND_BTN:
-			if (code == BN_CLICKED && GameActive == true) {
+			if (GameActive) {
 				SpecialDialog = SDLG_SOUND;
 				*retval = IDOK;
 			}
 			break;
 
+		case IDCANCEL:
 		case IDC_BACK:
 			*retval = IDOK;
 			break;

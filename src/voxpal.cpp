@@ -8,7 +8,7 @@
 #include "wwfile.h"
 
 // FUNCTION: GAMEMD 0x00758950
-VoxelPaletteLibrary::VoxelPaletteLibrary(RGBStruct * rgb, void * lut)
+VoxelPaletteLibrary::VoxelPaletteLibrary(RGBStruct * rgb, void * lut) : Header{}
 {
 	if (rgb == NULL) {
 		Colors = new RGBStruct[VPL_NUM_COLORS];
@@ -19,7 +19,7 @@ VoxelPaletteLibrary::VoxelPaletteLibrary(RGBStruct * rgb, void * lut)
 	}
 
 	if (lut == NULL) {
-		LUT = (unsigned char *)new unsigned int[VPL_NUM_COLORS*VPL_NUM_ENTRIES];
+		LUT = new unsigned char[VPL_NUM_COLORS*VPL_NUM_ENTRIES]{};
 		LUTAllocated = TRUE;
 	} else {
 		LUT = (unsigned char *)lut;
@@ -56,46 +56,32 @@ int VoxelPaletteLibrary::Read_Colors(FileClass & file)
 // FUNCTION: GAMEMD 0x00758A30
 int VoxelPaletteLibrary::Read_File(FileClass & file)
 {
-	VPLHeaderStruct hdr;
-	int result = 0;
-
-	if (result == 0) {
-		if (!file.Open(FileClass::READ)) {
-			result = 1;
-		}
-	}
-
-	if (result == 0) {
-		if (file.Read(&hdr, sizeof(hdr)) != sizeof(hdr)) {
-			result = 1;
-		}
-	}
-
-	if (result == 0) {
-		Header.RemapStart = hdr.RemapStart;
-		Header.RemapEnd = hdr.RemapEnd;
-		Header.LUTCount = hdr.LUTCount;
-		Header.Unused = hdr.Unused;
-
-		if (file.Read(Colors, VPL_NUM_COLORS*sizeof(*Colors)) != (VPL_NUM_COLORS*sizeof(*Colors))) {
-			result = 1;
-		}
-	}
-
-	if (result == 0) {
-		if (file.Read(LUT, Header.LUTCount*VPL_NUM_COLORS) != (Header.LUTCount*VPL_NUM_COLORS)) {
-			result = 1;
-		}
-	}
-
+	if (!file.Open(FileClass::READ)) return 1;
+	VPLHeaderStruct hdr{};
+	RGBStruct colors[VPL_NUM_COLORS];
+	unsigned char shades[VPL_NUM_ENTRIES][VPL_NUM_COLORS];
+	const bool ok = file.Read(&hdr, sizeof(hdr)) == sizeof(hdr) &&
+		hdr.LUTCount > 0 && hdr.LUTCount <= VPL_NUM_ENTRIES &&
+		file.Read(colors, sizeof(colors)) == sizeof(colors) &&
+		file.Read(shades, hdr.LUTCount * VPL_NUM_COLORS) == hdr.LUTCount * VPL_NUM_COLORS;
 	file.Close();
+	if (!ok) return 1;
 
-	return(result);
+	// The rasterizer can address all brightness levels. A shorter VPL
+	// saturates at its last defined level instead of reading stale colors.
+	for (int i = hdr.LUTCount; i < VPL_NUM_ENTRIES; ++i) {
+		memcpy(shades[i], shades[hdr.LUTCount - 1], VPL_NUM_COLORS);
+	}
+	Header = hdr;
+	memcpy(Colors, colors, sizeof(colors));
+	memcpy(LUT, shades, sizeof(shades));
+	return 0;
 }
 
 // FUNCTION: GAMEMD 0x00758AD0
 int VoxelPaletteLibrary::Write_File(FileClass & file)
 {
+	if (Header.LUTCount <= 0 || Header.LUTCount > VPL_NUM_ENTRIES) return 1;
 	VPLHeaderStruct hdr;
 	int result = 0;
 
@@ -151,7 +137,7 @@ void VoxelPaletteLibrary::Calculate_Lookup_Table(float *scale, int lut_count)
 
 	float *shades;
 
-	if (scale && lut_count) {
+	if (scale && lut_count == VPL_NUM_ENTRIES) {
 		Header.LUTCount = lut_count;
 		shades = scale;
 

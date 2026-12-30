@@ -21,6 +21,7 @@
 #include "draw.h"
 #include "dsaudio.h"
 #include "dsurface.h"
+#include "d2d_display.h"
 #include "globals.h"
 #include "init.h"
 #include "misc.h"
@@ -37,6 +38,7 @@
 #include "wsproto.h"
 #include "wwmous.h"
 #include "mainopt.h"
+#include "mainloop.h"
 #include "conquer.h"
 #include "bsurface.h"
 #include <commctrl.h>
@@ -98,6 +100,8 @@ ThemeType OldTheme = THEME_NONE;
 void Focus_Loss(void)
 {
 	DebugString("Focus_Loss()\n");
+	Pause_On_Focus_Loss();
+	if (GameActive && TacticalActive && GetCapture() == MainWindow) Map.Abort_Drag_Select();
 	Pause_Ingame_Movie(true);
 	Audio_Focus_Lose();
 	if (MouseCursor) {
@@ -114,45 +118,15 @@ void Focus_Restore(void)
 	DebugString("Focus_Restore()\n");
 	Audio_Focus_Regain();
 	DebugString("Focus_Restore(): _MouseCaptured = %s\n", _MouseCaptured ? "true" : "false");
-	if (MouseCursor && _MouseCaptured == true && !Debug_Map) {
-		MouseCursor->Capture_Mouse();
-	}
-	if (!WindowedMode) {
-		if (AlternateSurface != NULL) {
-			((DSurface *)AlternateSurface)->Restore_Check();
-		}
-		if (HiddenSurface != NULL) {
-			((DSurface *)HiddenSurface)->Restore_Check();
-		}
-		if (CompositeSurface != NULL && ((DSurface *)CompositeSurface)->Restore_Check()) {
-			if (!ScenarioActive || ::Frame > 16) {
-				CompositeSurface->Fill(0);
-			}
-		}
-		if (TileSurface != NULL && ((DSurface *)TileSurface)->Restore_Check()) {
-			if (!ScenarioActive || ::Frame > 16) {
-				TileSurface->Fill(0);
-			}
-		}
-		if (SidebarSurface != NULL && ((DSurface *)SidebarSurface)->Restore_Check()) {
-			Map.IsForceCompleteRedraw = true;
-			if (!ScenarioActive || ::Frame > 16) {
-				SidebarSurface->Fill(0);
-			}
-		}
-		if (VisibleSurface != NULL && ((DSurface *)VisibleSurface)->Restore_Check()) {
-			if (!ScenarioActive || ::Frame > 16) {
-				VisibleSurface->Fill_Rect(VisibleRect, 0);
-			}
-		}
+	const HWND dialog = WS_Top_Window();
+	if (!dialog && SpecialDialog == SDLG_NONE) {
+		if (MouseCursor && _MouseCaptured && !Debug_Map) MouseCursor->Capture_Mouse();
+		Pause_Ingame_Movie(false);
 	}
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
-	InvalidateRect(MainWindow, 0, 0);
-	Pause_Ingame_Movie(false);
-	if (WS_Top_Window()) {
-		SetActiveWindow(WS_Top_Window());
-		SetFocus(WS_Top_Window());
-	}
+	if (dialog) SetFocus(dialog);
+	RedrawWindow(MainWindow, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+	Display::Flush();
 }
 
 namespace Game { bool __fastcall IsMoviePlaying(void); void __fastcall BlitMovie(void); }
@@ -177,6 +151,10 @@ namespace OwnerDraw { int __fastcall ServiceIMEMessage(HWND window, UINT message
 // FUNCTION: GAMEMD 0x007775C0
 LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lParam)
 {
+	if (message == Display::PresentMessage) {
+		Display::OnPresentMessage();
+		return 0;
+	}
 	if (PacketTransport) {
 		if (message == (UINT) PacketTransport->Protocol_Event_Message(INVALID_SOCKET) || message == WM_UDPASYNCEVENT + 1) {
 			if (PacketTransport->Message_Handler(hwnd, message, wParam, lParam)) {
@@ -187,7 +165,9 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		}
 	}
 
-	Map.Message_Handler(hwnd, message, wParam, lParam);
+	if (message == WM_CAPTURECHANGED || (GameInFocus && SpecialDialog == SDLG_NONE)) {
+		Map.Message_Handler(hwnd, message, wParam, lParam);
+	}
 
 	if (MainWindow) {
 		GetMenu(MainWindow);
@@ -202,7 +182,28 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		case WM_SHOWWINDOW:
 			return(0);
 
+		case WM_DISPLAYCHANGE:
+			if (!WindowedMode && MainWindow) {
+				SetWindowPos(MainWindow, nullptr, 0, 0, GetSystemMetrics(SM_CXSCREEN),
+					GetSystemMetrics(SM_CYSCREEN), SWP_NOZORDER | SWP_NOACTIVATE);
+			}
+			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
+
+		case WM_SIZE:
+			MainWindowMinimized = wParam == SIZE_MINIMIZED;
+			if (!MainWindowMinimized) {
+				if (MouseCursor) static_cast<WWMouseClass *>(MouseCursor)->Calc_Confining_Rect();
+				InvalidateRect(hwnd, nullptr, FALSE);
+			}
+			break;
+
 		case WM_PAINT:
+			if (VisibleSurface && WS_Top_Window()) {
+				ValidateRect(hwnd, nullptr);
+				Display::Flush();
+				return 0;
+			}
 			if (SpecialDialog == SDLG_NONE) {
 				if (GameInFocus == true || WindowedMode == true) {
 					if (MouseCursor != NULL && VisibleSurface != NULL && HiddenSurface != NULL && CompositeSurface != NULL) {
@@ -238,6 +239,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 
 		case WM_DESTROY:
+			Display::Shutdown();
 			if (ToolTips != NULL) {
 				delete ToolTips;
 				ToolTips = NULL;
@@ -291,9 +293,12 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 
 		case WM_MOVING:
-			return(On_WM_MOVING(hwnd, wParam, lParam));
+			// Let Windows place the top-level window, including across monitor
+			// boundaries, gaps, and desktops with negative screen coordinates.
+			return FALSE;
 
 		case WM_MOUSEWHEEL:
+			if (!GameInFocus || SpecialDialog != SDLG_NONE) return 0;
 			if (!_MouseWheel) {
 				_MouseWheel = true;
 				if (GET_WHEEL_DELTA_WPARAM(wParam) < 0) {
@@ -404,6 +409,7 @@ namespace OwnerDraw {
 // FUNCTION: GAMEMD 0x00777C30
 void Create_Main_Window(HINSTANCE instance, int command_show, int width, int height)
 {
+	SetProcessDPIAware();
 	InitCommonControls();
 
 	ProgramIcon = LoadIcon(instance, MAKEINTRESOURCE(IDI_SUN));
@@ -424,14 +430,11 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 	RegisterClass(&wndclass);
 
 	if (WindowedMode) {
-		MainWindow = CreateWindowEx(0, WINDOW_NAME, WINDOW_NAME, WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN, 0, 0, 0, 0, NULL, NULL, instance, NULL);
+		MainWindow = CreateWindowEx(0, WINDOW_NAME, WINDOW_NAME, WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX, 0, 0, 0, 0, NULL, NULL, instance, NULL);
 
-		RECT rect;
-		SetRect(&rect, 0, 0, width, height);
-		AdjustWindowRectEx(&rect, GetWindowLong(MainWindow, GWL_STYLE), GetMenu(MainWindow) != 0, GetWindowLong(MainWindow, GWL_EXSTYLE));
-		MoveWindow(MainWindow, 0, 0, rect.right - rect.left, rect.bottom - rect.top, 1);
+		Display::SizeWindow(MainWindow, width, height);
 	} else {
-		MainWindow = CreateWindowEx(WS_EX_TOPMOST, WINDOW_NAME, WINDOW_NAME, WS_POPUP|WS_CLIPCHILDREN, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);
+		MainWindow = CreateWindowEx(0, WINDOW_NAME, WINDOW_NAME, WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);
 	}
 
 	Game::hIMC = ImmGetContext(MainWindow);
@@ -655,7 +658,7 @@ void __fastcall Load_Title_Screen(char const * name, Surface * surface, PaletteC
 		int surface_width = surface->Get_Width();
 		int surface_height = surface->Get_Height();
 		Rect screen(0, 0, surface_width, surface_height);
-		BSurface * black = new BSurface(surface_width, surface_height, 2);
+		BSurface * black = new BSurface(surface_width, surface_height, sizeof(Pixel32));
 		Fill_Surface_Rect(black, &screen, false);
 		surface->Blit_From(*black, false, true);
 		delete black;

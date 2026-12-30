@@ -11,6 +11,7 @@
 #include "convert.h"
 #include "palette.h"
 #include "ccfile.h"
+#include "bsurface.h"
 #include "dsurface.h"
 #include "_rect.h"
 #include <math.h>
@@ -607,15 +608,14 @@ extern Surface * AlternateSurface;
 void __fastcall Load_Art_Palette(char const * name, PaletteClass ** palette, ConvertClass ** convert)
 {
 	CCFileClass file(name);
-	unsigned char const * data = (unsigned char const *)Load_Alloc_Data(file);
-	if (data) {
+	unsigned char data[PaletteClass::COLOR_COUNT * 3];
+	if (file.Is_Available() && file.Read(data, sizeof(data)) == sizeof(data)) {
 		*palette = new PaletteClass;
 		for (int index = 0; index < PaletteClass::COLOR_COUNT; index++) {
 			int offset = index * 3;
 			RGBClass color(data[offset] << 2, data[offset + 1] << 2, data[offset + 2] << 2);
 			(**palette)[index] = color;
 		}
-		delete (void *)data;
 		*convert = new ConvertClass(**palette, **palette, *AlternateSurface, 1, false);
 	}
 }
@@ -2644,6 +2644,9 @@ void Reload_Art_Set(void)
 // FUNCTION: GAMEMD 0x0072E1B0
 void __fastcall Relayout_Interface_Art(int width, int height)
 {
+	// Returning to the shell can precede reloading its shapes. The loader
+	// will lay them out at the new resolution when it recreates them.
+	if (!InterfaceArtLoaded) return;
 	Free_Interface_Rects();
 	Layout_Interface_Art(width, height);
 }
@@ -3231,6 +3234,52 @@ Rect __fastcall Get_Title_Screen_Area(void);
 int Side2Count;
 int CommandBarTileCount;
 
+static SHPStruct * Sidebar_Background(int width)
+{
+	if (width == 640) return UIBackgroundShape640;
+	if (width == 800) return UIBackgroundShape800;
+	return UIBackgroundShape1024;
+}
+
+static void Draw_Sidebar_Background(Surface & target, const Rect & area)
+{
+	const SHPStruct * shape = Sidebar_Background(VideoModeWidth);
+	const int sw = shape->Width, sh = shape->Height;
+	const int dw = CreditsTabRect->X, dh = CommandBarRect->Y;
+	// The three shipped sizes have pixel-perfect frames. Keep these intact.
+	constexpr int rim = 14;
+	constexpr int inset = 24;
+	if ((sw == dw && sh == dh) || sw <= 2 * inset || sh <= 2 * inset || dw <= 2 * inset || dh <= 2 * inset) {
+		Draw_Shape(target, *Get_UI_Background_Converter(), (ShapeSet const *)shape, 0,
+			UIBackgroundRect->Top_Left(), area, SHAPE_WIN_REL);
+		return;
+	}
+
+	BSurface original(sw, sh, sizeof(Pixel32));
+	original.Fill(0);
+	Draw_Shape(original, *Get_UI_Background_Converter(), (ShapeSet const *)shape, 0,
+		Point2D(0, 0), original.Get_Rect(), SHAPE_WIN_REL);
+
+	// Keep a native metal rim and scale the emblem uniformly. Extend only
+	// the narrow bands of background between the emblem and that rim, so
+	// wide monitors do not crop the top and bottom of the emblem.
+	const int iw = sw - 2 * inset, ih = sh - 2 * inset;
+	const int ow = dw - 2 * inset, oh = dh - 2 * inset;
+	const int w = min(ow, MulDiv(iw, oh, ih)), h = min(oh, MulDiv(ih, ow, iw));
+	const int x = (dw - w) / 2, y = (dh - h) / 2;
+	const int sx[] = {0, rim, inset, sw - inset, sw - rim, sw};
+	const int sy[] = {0, rim, inset, sh - inset, sh - rim, sh};
+	const int dx[] = {0, rim, x, x + w, dw - rim, dw};
+	const int dy[] = {0, rim, y, y + h, dh - rim, dh};
+	for (int j = 0; j < 5; ++j) {
+		for (int i = 0; i < 5; ++i) {
+			const Rect src(sx[i], sy[j], sx[i+1] - sx[i], sy[j+1] - sy[j]);
+			const Rect dst(dx[i], dy[j], dx[i+1] - dx[i], dy[j+1] - dy[j]);
+			target.Blit_From(dst, original, src);
+		}
+	}
+}
+
 // FUNCTION: GAMEMD 0x0072F540
 void __fastcall Draw_Sidebar_Art(Surface * surface, Rect const * area, bool command_bar_open)
 {
@@ -3238,16 +3287,8 @@ void __fastcall Draw_Sidebar_Art(Surface * surface, Rect const * area, bool comm
 		Load_Sidebar_Art();
 	}
 	surface->Fill(0);
+	Draw_Sidebar_Background(*surface, *area);
 	Point2D pt(0, 0);
-	pt.X = UIBackgroundRect->X;
-	pt.Y = UIBackgroundRect->Y;
-	if (VideoModeWidth == 0x280) {
-		Draw_Shape(*surface, *Get_UI_Background_Converter(), (ShapeSet const *)UIBackgroundShape640, 0, pt, *area, SHAPE_WIN_REL);
-	} else if (VideoModeWidth == 0x320) {
-		Draw_Shape(*surface, *Get_UI_Background_Converter(), (ShapeSet const *)UIBackgroundShape800, 0, pt, *area, SHAPE_WIN_REL);
-	} else {
-		Draw_Shape(*surface, *Get_UI_Background_Converter(), (ShapeSet const *)UIBackgroundShape1024, 0, pt, *area, SHAPE_WIN_REL);
-	}
 	pt.X = CreditsTabRect->X;
 	pt.Y = CreditsTabRect->Y;
 	Draw_Shape(*surface, *OwnerDraw::GetSideButtonConvert(), (ShapeSet const *)CreditsTabShape, 0, pt, *area, SHAPE_WIN_REL);
@@ -3273,11 +3314,17 @@ void __fastcall Draw_Sidebar_Art(Surface * surface, Rect const * area, bool comm
 	pt.Y = SideAddonRect->Y;
 	Draw_Shape(*surface, *OwnerDraw::GetSideButtonConvert(), (ShapeSet const *)SideAddonShape, 0, pt, *area, SHAPE_WIN_REL);
 	Rect clip = *area;
-	Rect vis = Get_Title_Screen_Area();
-	clip.Width = vis.Width;
+	clip.Width = min(clip.Width, CreditsTabRect->X);
 	pt.X = CommandBarSpacerRect->X;
 	pt.Y = CommandBarSpacerRect->Y;
 	Draw_Shape(*surface, *OwnerDraw::GetSideButtonConvert(), (ShapeSet const *)CommandBarSpacerShape, 0, pt, clip, SHAPE_WIN_REL);
+	// The spacer contains the left end cap. Repeat its straight part only.
+	const int end = CommandBarSpacerRect->Width;
+	for (int x = end; end > 32 && x < clip.Width; x += end - 32) {
+		const int width = min(end - 32, clip.Width - x);
+		const int height = CommandBarSpacerRect->Height;
+		surface->Blit_From(Rect(x, pt.Y, width, height), *surface, Rect(32, pt.Y, width, height));
+	}
 	if (command_bar_open) {
 		pt.X = CommandBarThumbOpenRect->X;
 		pt.Y = CommandBarThumbOpenRect->Y;
@@ -3351,15 +3398,7 @@ int CommandBarThumbTravel;
 void __fastcall Layout_Sidebar_Art(int width, int height)
 {
 	int x0 = width;
-	SHPStruct * shape;
-	if (width == 0x280) {
-		shape = UIBackgroundShape640;
-	} else {
-		shape = UIBackgroundShape800;
-		if (width != 0x320) {
-			shape = UIBackgroundShape1024;
-		}
-	}
+	SHPStruct * shape = Sidebar_Background(width);
 	int w = shape->Width;
 	int h = shape->Height;
 	UIBackgroundRect = new Rect(0, 0, w, h);

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "coord.h"
+#include "pixel32.h"
 #include "rgb.h"
 #include "vector.h"
 
@@ -37,7 +38,7 @@ class RadBeam
 		void Hide(void);
 		unsigned char Is_Visible(void);
 		void Set_Segment_Length(int value);
-		void Draw_Line(Coord const & from, Coord const & to, short color);
+		void Draw_Line(Coord const & from, Coord const & to, Pixel32 color);
 		bool Draw_Pulse(void);
 		void Compute_Delta(void);
 		void Start_Pass(void);
@@ -71,11 +72,13 @@ class RadBeam
 		double CurrentAmplitude;
 		int Segment;
 		int SegmentCount;
-		Coord StepDelta;
 		Coord PointA;
 		Coord PointB;
 		unsigned unknown_B4;
 		double ColorScale;
 		RGBClass Tint;
 		unsigned unknown_C4;
+
+	private:
+		void Compute_Step(double span);
 };

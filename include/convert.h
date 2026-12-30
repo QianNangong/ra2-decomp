@@ -5,6 +5,7 @@
 #pragma once
 
 #include "draw.hh"
+#include "pixel32.h"
 #include "noinit.h"
 
 class Blitter;
@@ -23,28 +24,24 @@ class ConvertClass
 		ConvertClass(NoInitClass const &) {}
 		virtual ~ConvertClass(void);
 
-		int Convert_Pixel(int pixel) const {
-			if (BBP == 1) return(((unsigned char const *)Translator)[pixel]);
-			return(((unsigned short const *)Translator)[pixel]);
-		}
+		bool Is_Index_Buffer(void) const {return Translator == nullptr;}
+		Pixel32 Convert_Pixel(int pixel) const {return Is_Index_Buffer() ? Pixel32(pixel & 255) : Translator[pixel];}
 
 		Blitter const * Blitter_From_Flags(ShapeFlags_Type flags) const;
 		RLEBlitter const * RLEBlitter_From_Flags(ShapeFlags_Type flags) const;
 
-		int Bytes_Per_Pixel(void) const {return(BBP);}
+		int Bytes_Per_Pixel(void) const {return Is_Index_Buffer() ? 1 : sizeof(Pixel32);}
 
-		void const * Get_Translate_Table(void) const {return(Translator);}
+		Pixel32 * Get_Translate_Table(void) {return Translator;}
+		Pixel32 const * Get_Translate_Table(void) const {return(Translator);}
 
 		void Set_Remap(unsigned char const * remap) {RemapTable = remap;}
 
 		void Create_Blitters(void);
 		void Destroy_Blitters(void);
 
-		static void Reinitialize_Hicolor_Tables(int redleft, int redright, int greenleft, int greenright, int blueleft, int blueright);
 
 	protected:
-
-		int BBP;
 
 		Blitter * PlainBlitter;
 		Blitter * TransBlitter;
@@ -152,16 +149,14 @@ class ConvertClass
 
 		int IntensityLevels;
 
-		void * IntensityTranslator;
+		Pixel32 * IntensityTranslator;
 
-		void * Translator;
-
-		unsigned char * ShadowTable;
+		Pixel32 * Translator;
 
 		mutable unsigned char const * RemapTable;
 
-		int HalfbrightMask;
-		int QuarterbrightMask;
+		Pixel32 HalfbrightMask;
+		Pixel32 QuarterbrightMask;
 
 	public:
 

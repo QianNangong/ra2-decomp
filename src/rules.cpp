@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "_palette.h"
 #include "geometry.h"
 #include "rules.h"
@@ -22,6 +23,7 @@
 #include "ccfile.h"
 #include "convert.h"
 #include "dbgprint.h"
+#include "disguise_visibility.h"
 #include "findmake.h"
 #include "globals.h"
 #include "house.h"
@@ -564,6 +566,8 @@ RulesClass::RulesClass(void) :
 	VeinholeTypeClass(NULL),
 	DefaultMirageDisguises(),
 	InfantryBlinkDisguiseTime(0),
+	EnemyInsignia(true),
+	DisguiseBlinkingVisibility(DisguiseVisibility::Owner),
 	DefaultLargeGreySmokeSystem(NULL),
 	DefaultSmallGreySmokeSystem(NULL),
 	DefaultSparkSystem(NULL),
@@ -880,6 +884,14 @@ RulesClass::RulesClass(void) :
 // FUNCTION: GAMEMD 0x00667A30
 RulesClass::~RulesClass(void)
 {
+}
+
+int RulesClass::Repair_Interval() const
+{
+	// Self-healing and the repair wrench both use this as a frame divisor.
+	const double ticks = RepairRate * TICKS_PER_MINUTE;
+	if (!(ticks >= 1)) return 1;
+	return ticks < INT_MAX ? static_cast<int>(ticks) : INT_MAX;
 }
 
 // FUNCTION: GAMEMD 0x006686C0
@@ -1220,6 +1232,7 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		GuardSound = guard_sound;
 		VocType scatter_sound = ini.Get_VocType(AUDIOVISUAL, "ScatterSound", ScatterSound);
 		ScatterSound = scatter_sound;
+		DeploySound = ini.Get_VocType(AUDIOVISUAL, "DeploySound", DeploySound);
 		VocType storm_sound = ini.Get_VocType(AUDIOVISUAL, "StormSound", (VocType)StormSound);
 		StormSound = storm_sound;
 		LightningSounds = ini.Get_VocType_List(ini, AUDIOVISUAL, "LightningSounds", LightningSounds);
@@ -1497,12 +1510,24 @@ bool RulesClass::Color_Schemes(CCINIClass const & ini)
 	return(false);
 }
 
+// The rules file encodes tint channels on a 0..31, 0..63, 0..31 scale.
+// Clip invalid entries before expanding them to full intensity.
+Pixel32 RulesClass::Color_Tint(int index) const
+{
+	if (index < 0 || index >= ARRAY_SIZE(ColorAdd)) return 0;
+	const auto & color = ColorAdd[index];
+	const unsigned red = MIN(31u, unsigned(color.Get_Red()));
+	const unsigned green = MIN(63u, unsigned(color.Get_Green()));
+	const unsigned blue = MIN(31u, unsigned(color.Get_Blue()));
+	return Pack_RGB32((red * 255 + 15) / 31, (green * 255 + 31) / 63, (blue * 255 + 15) / 31);
+}
+
 // FUNCTION: GAMEMD 0x0066D480
 bool RulesClass::Read_ColorAdd(CCINIClass const & ini)
 {
 	static char const * const COLORADD = "ColorAdd";
 	if (ini.Is_Present(COLORADD)) {
-		int count = ini.Entry_Count(COLORADD);
+		int count = MIN(ini.Entry_Count(COLORADD), ARRAY_SIZE(ColorAdd));
 		for (int index = 0; index < count; index++) {
 			RGBClass color;
 			char const * key = ini.Get_Entry(COLORADD, index);
@@ -1519,6 +1544,7 @@ bool RulesClass::General(CCINIClass const & ini)
 {
 	static char const * const GENERAL = "General";
 	if (ini.Is_Present(GENERAL)) {
+		AIAirTargetingFix = ini.Get_Bool(GENERAL, "AIAirTargetingFix", AIAirTargetingFix);
 		DamageFireTypes = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "DamageFireTypes", DamageFireTypes);
 		OreTwinkle = TGet_Class(ini, GENERAL, "OreTwinkle", OreTwinkle);
 		BarrelExplode = TGet_Class(ini, GENERAL, "BarrelExplode", BarrelExplode);
@@ -1807,7 +1833,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		MutateExplosion = ini.Get_Bool(GENERAL, "MutateExplosion", MutateExplosion);
 		PrismType = TGet_Class(ini, GENERAL, "PrismType", PrismType);
 
-		PrismSupportModifier = int(ini.Get_Float(GENERAL, "PrismSupportModifier", PrismSupportModifier) * 100.0);
+		PrismSupportModifier = int(ini.Get_Float(GENERAL, "PrismSupportModifier", PrismSupportModifier / 100.0) * 100.0);
 		PrismSupportMax = ini.Get_Int(GENERAL, "PrismSupportMax", PrismSupportMax);
 		PrismSupportDelay = ini.Get_Int(GENERAL, "PrismSupportDelay", PrismSupportDelay);
 		PrismSupportDuration = ini.Get_Int(GENERAL, "PrismSupportDuration", PrismSupportDuration);
@@ -1896,6 +1922,8 @@ bool RulesClass::General(CCINIClass const & ini)
 
 		DefaultMirageDisguises = TGet_TypeList<TerrainTypeClass>(ini, GENERAL, "DefaultMirageDisguises", DefaultMirageDisguises);
 		InfantryBlinkDisguiseTime = ini.Get_Int(GENERAL, "InfantryBlinkDisguiseTime", InfantryBlinkDisguiseTime);
+		EnemyInsignia = ini.Get_Bool(GENERAL, "EnemyInsignia", EnemyInsignia);
+		DisguiseBlinkingVisibility = DisguiseVisibility::Read(ini, GENERAL, DisguiseBlinkingVisibility);
 		MaximumQueuedObjects = ini.Get_Int(GENERAL, "MaximumQueuedObjects", MaximumQueuedObjects);
 
 		MaxWaypointPathLength = ini.Get_Int(GENERAL, "MaxWaypointPathLength", MaxWaypointPathLength);
@@ -2242,6 +2270,8 @@ bool RulesClass::AI(CCINIClass const & ini)
 		InfantryReserve = ini.Get_Int(AI, "InfantryReserve", InfantryReserve);
 		InfantryBaseMult = ini.Get_Int(AI, "InfantryBaseMult", InfantryBaseMult);
 		PowerSurplus = ini.Get_Int(AI, "PowerSurplus", PowerSurplus);
+		EnablePowerSurplus = ini.Get_Bool(AI, "EnablePowerSurplus", EnablePowerSurplus);
+		PowerSurplusScaleToDrainAmount = ini.Get_Int(AI, "PowerSurplus.ScaleToDrainAmount", PowerSurplusScaleToDrainAmount);
 		BaseSizeAdd = ini.Get_Int(AI, "BaseSizeAdd", BaseSizeAdd);
 		RefineryRatio = ini.Get_Float(AI, "RefineryRatio", RefineryRatio);
 		RefineryLimit = ini.Get_Int(AI, "RefineryLimit", RefineryLimit);
@@ -2455,7 +2485,7 @@ bool RulesClass::Read_AdvancedCommandBar(CCINIClass const & ini, bool multiplaye
 // FUNCTION: GAMEMD 0x00674730
 void RulesClass::Save(IStream * stream)
 {
-	stream->Write(this, sizeof(*this), NULL);
+	save::Write(stream, *this);
 	AIIonCannonConYardValue.Save(stream);
 	AIIonCannonWarFactoryValue.Save(stream);
 	AIIonCannonPowerValue.Save(stream);
@@ -2669,9 +2699,7 @@ void RulesClass::Load(IStream * stream)
 	YuriParaDropNum.Clear();
 	AnimToInfantry.Clear();
 
-	stream->Read(this, sizeof(*this), NULL);
-	new(this) RulesClass(NoInitClass());
-
+	if (FAILED(save::Read(stream, *this))) return;
 	AIIonCannonConYardValue.Load(stream);
 	AIIonCannonWarFactoryValue.Load(stream);
 	AIIonCannonPowerValue.Load(stream);

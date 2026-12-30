@@ -79,6 +79,7 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	IsLockTurret(false),
 	DeployToFire(false),
 	IsSimpleDeployer(false),
+	DeployFireWeaponConfigured(false),
 	IsTilter(true),
 	UseTurretShadow(false),
 	TooBigToFitUnderBridge(false),
@@ -160,7 +161,7 @@ void UnitTypeClass::One_Time(void)
 {
 	if (EightBitSurface == NULL) {
 		EightBitSurface = new BSurface(256, 256, 1);
-		EightBitSurface->Fill(TBLACK);
+		EightBitSurface->Fill(0); // Raw index zero is transparent, independent of the screen palette.
 	}
 	if (EightBitDrawer == NULL) {
 		EightBitDrawer = new ConvertClass(GamePalette, GamePalette, *EightBitSurface, 1, false);
@@ -216,6 +217,7 @@ bool UnitTypeClass::Read_INI(CCINIClass & ini)
 		CrateGoodie = ini.Get_Bool(Name(), "CrateGoodie", CrateGoodie);
 		DeployToFire = ini.Get_Bool(Name(), "DeployToFire", DeployToFire);
 		IsSimpleDeployer = ini.Get_Bool(Name(), "IsSimpleDeployer", IsSimpleDeployer);
+		if (ini.Is_Present(Name(), "DeployFireWeapon")) DeployFireWeaponConfigured = true;
 		Harvester = ini.Get_Bool(Name(), "Harvester", Harvester);
 		Weeder = ini.Get_Bool(Name(), "Weeder", Weeder);
 
@@ -362,7 +364,7 @@ Coord const UnitTypeClass::Coord_Fixup(Coord const & coord) const
 // FUNCTION: GAMEMD 0x00747F20
 int UnitTypeClass::Repair_Step(void) const
 {
-	return(Rule->RepairStep);
+	return TechnoTypeClass::Repair_Step();
 }
 
 // FUNCTION: GAMEMD 0x00747F30
@@ -386,6 +388,7 @@ void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsLockTurret);
 	crc(IsTilter);
 	crc(IsSimpleDeployer);
+	crc(DeployFireWeaponConfigured);
 	crc(UseTurretShadow);
 }
 
@@ -394,8 +397,6 @@ HRESULT STDMETHODCALLTYPE UnitTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) UnitTypeClass(NoInitClass());
-
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
 
@@ -413,11 +414,7 @@ HRESULT STDMETHODCALLTYPE UnitTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x007480B0
 HRESULT STDMETHODCALLTYPE UnitTypeClass::Save(IStream *stream, int cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x007480D0

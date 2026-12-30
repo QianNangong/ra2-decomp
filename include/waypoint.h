@@ -27,6 +27,7 @@ public:
 
 class WaypointPathClass : public AbstractClass
 {
+	friend struct SaveFields;
 		typedef AbstractClass BASECLASS;
 
 	public:

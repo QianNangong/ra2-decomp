@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "multiplayer.h"
 #include "radar.h"
 #include "_convert.h"
@@ -252,12 +253,12 @@ void RadarClass::One_Time(void)
 void RadarClass::DisposeOfArt(void)
 {
 	if (IsBriefingButtonShapeLoaded) {
-		delete (char *)BriefingButtonShape;
+		delete[] static_cast<char *>(BriefingButtonShape);
 		IsBriefingButtonShapeLoaded = false;
 	}
 	BriefingButtonShape = NULL;
 	if (IsOptionsButtonShapeLoaded) {
-		delete (char *)OptionsButtonShape;
+		delete[] static_cast<char *>(OptionsButtonShape);
 		IsOptionsButtonShapeLoaded = false;
 	}
 	OptionsButtonShape = NULL;
@@ -319,15 +320,18 @@ void RadarClass::Init_For_House(void)
 		BriefingButtonRect.Y = RadY + 5;
 		OptionsButtonRect.X = RadX + 86;
 	}
+	// The visible aperture starts at x=13 for the Allied art and x=14 for
+	// the other sides. Keep the hit target and radar pixels on that origin.
+	RadHeight -= side == SIDE_GDI ? 3 : 2;
 	OptionsButtonRect.Y = BriefingButtonRect.Y;
 	RadarButton.X = RadHeight;
 
 	BriefingButtonShape = FileSystem::LoadWholeFileEx(BriefingButtonShapeName, IsBriefingButtonShapeLoaded);
 	OptionsButtonShape = FileSystem::LoadWholeFileEx(OptionsButtonShapeName, IsOptionsButtonShapeLoaded);
-	BriefingButtonRect.Width = ((SHPStruct *)BriefingButtonShape)->Width;
-	BriefingButtonRect.Height = ((SHPStruct *)BriefingButtonShape)->Height;
-	OptionsButtonRect.Width = ((SHPStruct *)OptionsButtonShape)->Width;
-	OptionsButtonRect.Height = ((SHPStruct *)OptionsButtonShape)->Height;
+	BriefingButtonRect.Width = BriefingButtonShape ? static_cast<SHPStruct *>(BriefingButtonShape)->Width : 0;
+	BriefingButtonRect.Height = BriefingButtonShape ? static_cast<SHPStruct *>(BriefingButtonShape)->Height : 0;
+	OptionsButtonRect.Width = OptionsButtonShape ? static_cast<SHPStruct *>(OptionsButtonShape)->Width : 0;
+	OptionsButtonRect.Height = OptionsButtonShape ? static_cast<SHPStruct *>(OptionsButtonShape)->Height : 0;
 	RadarAnim = RadarAnimShape;
 
 	RadPHeight = DSurface::Build_Hicolor_Pixel(TooltipColor.Get_Red(), TooltipColor.Get_Green(), TooltipColor.Get_Blue());
@@ -980,7 +984,7 @@ Rect RadarClass::Compute_Background(Rect const & cell_rect, Rect & update_rect, 
 			surface_height = 108;
 		}
 		ZoomFactor = zoom_scale;
-		BackgroundSurface = new BSurface(surface_width, surface_height, 2);
+		BackgroundSurface = new BSurface(surface_width, surface_height, sizeof(Pixel32));
 		BackgroundSurface->Fill(TBLACK);
 	} else {
 		surface_width = BackgroundSurface->Get_Width();
@@ -990,7 +994,7 @@ Rect RadarClass::Compute_Background(Rect const & cell_rect, Rect & update_rect, 
 	float pixels_per_cell_x = (float)cell_rect.Width / (float)surface_width;
 	float pixels_per_cell_y = (float)cell_rect.Height / (float)surface_height;
 	float inv_area = 1.0 / (pixels_per_cell_x * pixels_per_cell_y);
-	unsigned short *data = (unsigned short *)BackgroundSurface->Lock();
+	Pixel32 *data = (Pixel32 *)BackgroundSurface->Lock();
 	int surf_left = (int)(update_rect.X * zoom_scale);
 	int surf_right = min((int)((update_rect.X + update_rect.Width) * zoom_scale) + 1, surface_width);
 	int surf_top = (int)(update_rect.Y * zoom_scale);
@@ -1004,7 +1008,7 @@ Rect RadarClass::Compute_Background(Rect const & cell_rect, Rect & update_rect, 
 			float src_y_end = src_y + pixels_per_cell_y;
 			int src_y_max = MIN(RadarCellHeight, (int)src_y_end + 1);
 			if (surf_left < surf_right) {
-				unsigned short *pixel_data = data + surf_left + surface_width * surfy;
+				Pixel32 *pixel_data = data + surf_left + surface_width * surfy;
 				for (int surfx = surf_left; surfx < surf_right; ++surfx) {
 					float accum_r = 0.0f;
 					float accum_g = 0.0f;
@@ -1443,15 +1447,7 @@ void RadarClass::Render_Tracked_Objects(void)
 
 				int color = scheme->Bright;
 				ConvertClass * drawer = scheme->Converter;
-				if (drawer->Bytes_Per_Pixel() == 1) {
-					unsigned char * translator = (unsigned char *)drawer->Get_Translate_Table();
-					color = translator[color];
-				} else {
-					unsigned short * translator = (unsigned short *)drawer->Get_Translate_Table();
-					color = translator[color];
-				}
-
-				RadarSurface->Put_Pixel(track->Position, color);
+				RadarSurface->Put_Pixel(track->Position, drawer->Convert_Pixel(color));
 			}
 		}
 	}
@@ -1597,34 +1593,34 @@ HRESULT RadarClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		int count;
-		result = stream->Read(&count, sizeof(count), NULL);
+		result = save::ReadCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		MovieSound.Init();
 
-		new (&PixelStack) FOUNDATION_LIST;
+		PixelStack.Clear();
 
 		for (i = 0; i < count; i++) {
 			Point2D point;
-			result = stream->Read(&point, sizeof(point), NULL);
+			result = save::Read(stream, point);
 			if (FAILED(result)) {
 				return(result);
 			}
 			PixelStack.Add(point);
 		}
 
-		result = stream->Read(&count, sizeof(count), NULL);
+		result = save::ReadCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
-		new (&BackgroundStack) DynamicVectorClass<Cell>;
+		BackgroundStack.Clear();
 
 		for (i = 0; i < count; i++) {
 			Cell cell;
-			result = stream->Read(&cell, sizeof(cell), NULL);
+			result = save::Read(stream, cell);
 			if (FAILED(result)) {
 				return(result);
 			}
@@ -1632,22 +1628,22 @@ HRESULT RadarClass::Load(IStream * stream)
 		}
 
 		for (i = 0; i < BSIZE_COUNT; i++) {
-			new (&Foundation[i]) FOUNDATION_LIST;
+			Foundation[i].Clear();
 		}
 
-		result = stream->Read(&RadarMode, sizeof(RadarMode), NULL);
+		result = save::Read(stream, RadarMode);
 		if (FAILED(result)) {
 			return(result);
 		}
-		result = stream->Read(&RadarState, sizeof(RadarState), NULL);
+		result = save::Read(stream, RadarState);
 		if (FAILED(result)) {
 			return(result);
 		}
-		result = stream->Read(&SuspendedRadarMode, sizeof(SuspendedRadarMode), NULL);
+		result = save::Read(stream, SuspendedRadarMode);
 		if (FAILED(result)) {
 			return(result);
 		}
-		result = stream->Read(&TransmissionState, sizeof(TransmissionState), NULL);
+		result = save::Read(stream, TransmissionState);
 		if (FAILED(result)) {
 			return(result);
 		}
@@ -1666,44 +1662,44 @@ HRESULT RadarClass::Save(IStream * stream)
 	HRESULT result = BASECLASS::Save(stream);
 	if (SUCCEEDED(result)) {
 		int count = PixelStack.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (i = 0; i < count; i++) {
-			result = stream->Write(&PixelStack[i], sizeof(PixelStack[i]), NULL);
+			result = save::Write(stream, PixelStack[i]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
 		count = BackgroundStack.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (i = 0; i < count; i++) {
-			result = stream->Write(&BackgroundStack[i], sizeof(BackgroundStack[i]), NULL);
+			result = save::Write(stream, BackgroundStack[i]);
 			if (FAILED(result)) {
 				return(result);
 			}
 		}
 
-		result = stream->Write(&RadarMode, sizeof(RadarMode), NULL);
+		result = save::Write(stream, RadarMode);
 		if (FAILED(result)) {
 			return(result);
 		}
-		result = stream->Write(&RadarState, sizeof(RadarState), NULL);
+		result = save::Write(stream, RadarState);
 		if (FAILED(result)) {
 			return(result);
 		}
-		result = stream->Write(&SuspendedRadarMode, sizeof(SuspendedRadarMode), NULL);
+		result = save::Write(stream, SuspendedRadarMode);
 		if (FAILED(result)) {
 			return(result);
 		}
-		result = stream->Write(&TransmissionState, sizeof(TransmissionState), NULL);
+		result = save::Write(stream, TransmissionState);
 		return(SUCCEEDED(result) ? S_OK : result);
 	}
 	return(result);
@@ -1831,6 +1827,25 @@ void AudioStreamerFadeOutAllStreams(void);
 int AudioStreamerAllFaded(void);
 void Movie_Audio_Suspend(void);
 
+namespace {
+	// Both surfaces are used by nested per-pixel draws. Acquire them as a
+	// pair for the whole update, including full refreshes outside gameplay.
+	class RadarSurfaceLock {
+		Surface *background;
+		Surface *radar;
+	public:
+		RadarSurfaceLock(Surface *source, Surface *target) :
+			background(source && source->Lock() ? source : nullptr),
+			radar(background && target && target->Lock() ? target : nullptr) {}
+		~RadarSurfaceLock()
+		{
+			if (radar) radar->Unlock();
+			if (background) background->Unlock();
+		}
+		bool Ready() const { return radar != nullptr; }
+	};
+}
+
 // FUNCTION: GAMEMD 0x00656EC0
 void RadarClass::Render_Radar(void)
 {
@@ -1866,6 +1881,8 @@ void RadarClass::Render_Radar(void)
 	}
 
 	if (IsToRedraw || OldRadarViewRect != RadarViewRect || !No_Radar_Events_Submitted() || PixelStack.Count() > 0 || BackgroundStack.Count() > 0 || BeaconManager.RadarBeaconPulsing()) {
+		RadarSurfaceLock locked(BackgroundSurface, RadarSurface);
+		if (!locked.Ready()) return;
 		if (is_tactical) {
 			IsToRedraw = false;
 		}
@@ -2060,6 +2077,8 @@ void RadarClass::Play_Movie(void)
 // FUNCTION: GAMEMD 0x00657CE0
 void RadarClass::Complete_Radar_Refresh(void)
 {
+	RadarSurfaceLock locked(BackgroundSurface, RadarSurface);
+	if (!locked.Ready()) return;
 	if (MainWindow == NULL) {
 		RadarSurface->Blit_From(RadarSurface->Get_Rect(), *BackgroundSurface, BackgroundSurface->Get_Rect());
 		Render_Tracked_Objects();

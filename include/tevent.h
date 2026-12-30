@@ -5,6 +5,7 @@
 #pragma once
 
 #include "abstract.h"
+#include "ini_text.h"
 #include "ftimer.h"
 #include "stringid.h"
 #include "timer.h"
@@ -67,8 +68,8 @@ class TEventClass : public AbstractClass
 		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
 		virtual HRESULT STDMETHODCALLTYPE Save(IStream * stream, BOOL cleardirty) override;
 
-		void Read_INI(void);
-		void Build_INI_Entry(char * buffer) const;
+		bool Read_INI(IniText::Tokens &fields);
+		void Build_INI_Entry(std::string &buffer) const;
 		virtual int Fetch_Object_Size(void) const override {return(sizeof(*this));}
 		virtual void Compute_CRC(CRCEngine & crc) const override;
 

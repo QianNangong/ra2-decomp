@@ -14,9 +14,9 @@ extern RGBClass WhiteColor;
 inline RGBClass Int_To_RGB(int color)
 {
 	return RGBClass(
-		(unsigned char)((unsigned short)color >> DSurface::RedRight) << DSurface::RedLeft,
-		(unsigned char)((unsigned short)color >> DSurface::GreenRight) << DSurface::GreenLeft,
-		(unsigned char)((unsigned short)color >> DSurface::BlueRight) << DSurface::BlueLeft);
+		(unsigned char)((Pixel32)color >> DSurface::RedRight) << DSurface::RedLeft,
+		(unsigned char)((Pixel32)color >> DSurface::GreenRight) << DSurface::GreenLeft,
+		(unsigned char)((Pixel32)color >> DSurface::BlueRight) << DSurface::BlueLeft);
 }
 
 inline int Align_Offset(int w, int width, int flags)
@@ -276,8 +276,8 @@ bool BitText::DrawShadow(BitFont * font, Surface * surface, wchar_t const * text
 		return false;
 	}
 	font->Set_Tab_Origin(x);
-	unsigned short c = font->ShadowColor;
-	unsigned short old = font->SetColor(c);
+	Pixel32 c = font->ShadowColor;
+	Pixel32 old = font->SetColor(c);
 	DrawText(font, surface, text, x + 1, y + 1, w, h, alignment, reveal, fade);
 	font->SetColor(old);
 	return DrawText(font, surface, text, x, y, w, h, alignment, reveal, fade);

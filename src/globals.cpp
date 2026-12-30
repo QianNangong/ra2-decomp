@@ -498,7 +498,7 @@ HouseClass * PlayerPtr;
 // _$E388
 // SYNTHETIC: GAMEMD 0x004E8060 SYMBOL
 // _$E395
-NullModemClass NullModem(16, 16, (MAX_SERIAL_PACKET_SIZE / sizeof(EventClass)) * sizeof(EventClass) + sizeof(CommHeaderType), 0x1234);
+NullModemClass NullModem(16, 16, MAX_SERIAL_PACKET_SIZE + sizeof(CommHeaderType), 0x1234);
 
 // SYNTHETIC: GAMEMD 0x004E8090 SYMBOL
 // _$E393

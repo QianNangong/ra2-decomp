@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "globals.h"
 #include "geometry.h"
 #include "coord.h"
@@ -107,11 +108,11 @@ void EnvironmentClass::Restore(void)
 // FUNCTION: GAMEMD 0x004C6320
 HRESULT EnvironmentClass::Load(IStream * stream)
 {
-	return(stream->Read(this, sizeof(*this), NULL));
+	return(save::Read(stream, *this));
 }
 
 // FUNCTION: GAMEMD 0x004C6340
 HRESULT EnvironmentClass::Save(IStream * stream)
 {
-	return(stream->Write(this, sizeof(*this), NULL));
+	return(save::Write(stream, *this));
 }

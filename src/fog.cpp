@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 #include "globals.h"
 #include "fog.h"
 #include "geometry.h"
@@ -486,15 +487,15 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Save(IStream * stream, BOOL cleardi
 		int index;
 
 		int count = Records.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&Records[index], sizeof(Records[index]), NULL);
+			result = save::Write(stream, Records[index]);
 			if (FAILED(result)) {
-				return(S_OK);
+				return result;
 			}
 		}
 
@@ -508,27 +509,12 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) FoggedObjectClass(NoInitClass());
-
 		Swizzle_Pointer(&House);
 
-		int count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-
-		for (int i = 0; i < count; i++) {
-			DrawRecord record;
-
-			result = stream->Read(&record, sizeof(record), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-
-			Records.Add(record);
-			Swizzle_Pointer(&Records[Records.Count()-1].TypeClass);
-		}
+		result = save::ReadRecords(stream, Records);
+		if (FAILED(result)) return result;
+		if ((RTTI == RTTI_BUILDING || RTTI == RTTI_TERRAIN) && !Records.Count())
+			return save::Error(stream);
 
 		Cell cell = Get_Cell();
 		int id = cell.As_Int() - RTTI + INT_MAX;

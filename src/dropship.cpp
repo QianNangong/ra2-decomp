@@ -76,9 +76,11 @@ void Draw_Unit_Info(Surface * surface, ConvertClass * drawer, TechnoTypeClass * 
 // FUNCTION: GAMEMD 0x004B69B0
 DropshipLoadoutClass::DropshipLoadoutClass(void) :
 	CreationFrame(Frame),
+	Unused1(0),
 	Unused2(INT_MAX),
 	UnusedBool1(false),
 	EntryCount(0),
+	Entries{},
 	TotalCost(0)
 {
 }
@@ -1023,7 +1025,7 @@ void Draw_Unit_Info(Surface * surface, ConvertClass * drawer, TechnoTypeClass * 
 		wchar_t armament[40];
 		wchar_t armor[30];
 
-		swprintf(name, L"Name: %s", (char *)techtype->GivenName);
+		swprintf(name, L"Name: %hs", (char *)techtype->GivenName);
 
 		if (allowed) {
 			swprintf(cost, L"Cost: %d", techtype->Raw_Cost());
@@ -1032,12 +1034,12 @@ void Draw_Unit_Info(Surface * surface, ConvertClass * drawer, TechnoTypeClass * 
 		}
 
 		if (techtype->Get_Weapon(0)->Weapon != NULL) {
-			swprintf(armament, L"Armament: %s", (char *)techtype->Get_Weapon(0)->Weapon->GivenName);
+			swprintf(armament, L"Armament: %hs", (char *)techtype->Get_Weapon(0)->Weapon->GivenName);
 		} else {
 			swprintf(armament, L"Armament: NONE");
 		}
 
-		swprintf(armor, L"Armor: %s", ArmorName[techtype->Armor]);
+		swprintf(armor, L"Armor: %hs", ArmorName[techtype->Armor]);
 
 		ColorScheme * scheme;
 		if (allowed) {

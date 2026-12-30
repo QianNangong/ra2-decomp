@@ -117,20 +117,14 @@ void ScoreClass::Presentation()
 	Theme.Stop();
 	Theme.Play_Song(Theme.From_Name("SCORE"));
 
-	file.Open("SIDEFNT3.PAL");
-	PaletteClass *fontpal = (PaletteClass *)Load_Alloc_Data(file);
-	file.Close();
-	for (i = 0; i < 256; i++) {
-		CCPalette[i] = RGBClass(
-			((unsigned char *)*fontpal)[i * 3] << 2,
-			((unsigned char *)*fontpal)[i * 3 + 1] << 2,
-			((unsigned char *)*fontpal)[i * 3 + 2] << 2);
+	PaletteClass fontpal;
+	if (file.Open("SIDEFNT3.PAL") && file.Read(&fontpal, sizeof(fontpal)) == sizeof(fontpal)) {
+		for (i = 0; i < PaletteClass::COLOR_COUNT; ++i) {
+			CCPalette[i] = RGBClass(fontpal[i].Get_Red() << 2, fontpal[i].Get_Green() << 2, fontpal[i].Get_Blue() << 2);
+		}
 	}
-	Color = DSurface::Build_Hicolor_Pixel(
-		(*fontpal)[68].Get_Red() << 2,
-		(*fontpal)[68].Get_Green() << 2,
-		(*fontpal)[68].Get_Blue() << 2);
-	delete fontpal;
+	file.Close();
+	Color = DSurface::Build_Hicolor_Pixel(CCPalette[68]);
 
 	ConvertClass *drawer = new ConvertClass(
 		CCPalette, CCPalette, *VisibleSurface, 1, false);
@@ -140,9 +134,7 @@ void ScoreClass::Presentation()
 	Load_Title_Screen("SCORE.PCX", SurfacePtr, &CCPalette);
 
 #define LOAD(var, name) \
-	file.Open(name); \
-	ShapeSet const *var = (ShapeSet const *)Load_Alloc_Data(file); \
-	file.Close();
+	ShapeSet const *var = static_cast<ShapeSet const *>(FileSystem::LoadFile(name, true));
 
 	LOAD(best01shape, "BEST01.SHP")
 	LOAD(best02shape, "BEST02.SHP")
@@ -840,16 +832,11 @@ void ScoreClass::Animate_Score_Objs(void)
 // FUNCTION: GAMEMD 0x00690400
 void ScoreClass::Draw(void)
 {
-	RECT r;
-	GetClientRect(MainWindow, &r);
-	ClientToScreen(MainWindow, (LPPOINT)&r);
-
-	Rect rect1(XPos + r.left, YPos + r.top, 640, 400);
 	Rect rect2(XPos, YPos, 640, 400);
 
 	if (MouseCursor != NULL) MouseCursor->Draw_Mouse(HiddenSurface);
 
-	VisibleSurface->Blit_From(rect1, *HiddenSurface, rect2);
+	VisibleSurface->Blit_From(rect2, *HiddenSurface, rect2);
 
 	if (MouseCursor != NULL) MouseCursor->Erase_Mouse(HiddenSurface);
 }
@@ -904,6 +891,7 @@ ScoreFontClass::ScoreFontClass(void) :
 	Width(0),
 	Height(0),
 	ShapePtr(NULL),
+	IsShapeAllocated(false),
 	Drawer(NULL)
 {
 	Load_Sounds();
@@ -915,6 +903,7 @@ ScoreFontClass::ScoreFontClass(int w, int h, void const * data, ConvertClass * d
 	Width(w),
 	Height(h),
 	ShapePtr((ShapeSet const *)data),
+	IsShapeAllocated(false),
 	Drawer(drawer)
 {
 	Load_Sounds();
@@ -925,7 +914,7 @@ ScoreFontClass::ScoreFontClass(int w, int h, void const * data, ConvertClass * d
 ScoreFontClass::~ScoreFontClass(void)
 {
 	if (ShapePtr != NULL && IsShapeAllocated == true) {
-		delete (char *)ShapePtr;
+		delete[] reinterpret_cast<const char *>(ShapePtr);
 		ShapePtr = NULL;
 		IsShapeAllocated = false;
 	}
@@ -933,6 +922,7 @@ ScoreFontClass::~ScoreFontClass(void)
 	score_font_count--;
 	if (score_font_count == 0) {
 		for (int i = 0; i < 3; i++) {
+			if (text_sounds[i].mAllocated) delete[] static_cast<char *>(text_sounds[i].mSound);
 			text_sounds[i].mSound = NULL;
 			text_sounds[i].mAllocated = false;
 		}
@@ -942,31 +932,10 @@ ScoreFontClass::~ScoreFontClass(void)
 // FUNCTION: GAMEMD 0x00690640
 void ScoreFontClass::Load_Sounds(void)
 {
-	if (AudioDeviceAvailable()) {
-		CCFileClass file;
-		text_sounds[0].mSound = (void *)FileSystem::LoadFile("TEXT1.AUD", false);
-		if (text_sounds[0].mSound == NULL) {
-			file.Open("TEXT1.AUD", FileClass::READ);
-			text_sounds[0].mSound = Load_Alloc_Data(file);
-			text_sounds[0].mAllocated = true;
-			file.Close();
-			DebugString("ScoreScreen: Loaded TEXT1.AUD\n");
-		}
-		text_sounds[1].mSound = (void *)FileSystem::LoadFile("TEXT2.AUD", false);
-		if (text_sounds[1].mSound == NULL) {
-			file.Open("TEXT2.AUD", FileClass::READ);
-			text_sounds[1].mSound = Load_Alloc_Data(file);
-			text_sounds[1].mAllocated = true;
-			file.Close();
-			DebugString("ScoreScreen: Loaded TEXT2.AUD\n");
-		}
-		text_sounds[2].mSound = (void *)FileSystem::LoadFile("TEXT3.AUD", false);
-		if (text_sounds[2].mSound == NULL) {
-			file.Open("TEXT3.AUD", FileClass::READ);
-			text_sounds[2].mSound = Load_Alloc_Data(file);
-			text_sounds[2].mAllocated = true;
-			file.Close();
-			DebugString("ScoreScreen: Loaded TEXT3.AUD\n");
+	if (!score_font_count && AudioDeviceAvailable()) {
+		const char *names[] = {"TEXT1.AUD", "TEXT2.AUD", "TEXT3.AUD"};
+		for (int i = 0; i < ARRAY_SIZE(text_sounds); ++i) {
+			text_sounds[i].mSound = FileSystem::LoadWholeFileEx(names[i], text_sounds[i].mAllocated);
 		}
 	}
 }
@@ -992,6 +961,7 @@ static int Score_Glyph_Index(char ch)
 // FUNCTION: GAMEMD 0x006907E0
 int ScoreFontClass::Char_Width(wchar_t ch)
 {
+	if (!ShapePtr) return 0;
 	char out[1];
 	char c = (char)ch;
 
@@ -1009,6 +979,7 @@ int ScoreFontClass::Char_Width(wchar_t ch)
 // FUNCTION: GAMEMD 0x00690850
 void ScoreFontClass::Print_Char(Surface *surf, wchar_t ch, int x, int y, int v, bool play_sound)
 {
+	if (!surf || !Drawer || !ShapePtr) return;
 	char c = (char)ch;
 	CharToOemBuff(&c, &c, sizeof(c));
 
@@ -1027,6 +998,7 @@ void ScoreFontClass::Print_String(
 	int y,
 	int brightness_frame)
 {
+	if (!string || !surf || !Drawer || !ShapePtr) return;
 	while (*string != 0) {
 		if (*string != ' ') {
 			char c = (char)*string;
@@ -1061,7 +1033,7 @@ ScoreFullFontClass::ScoreFullFontClass(ConvertClass * drawer) :
 	ShapePtr = (const ShapeSet *)FileSystem::LoadFile("FULLFNT3.SHP", false);
 	if (ShapePtr == NULL) {
 		CCFileClass file("FULLFNT3.SHP");
-		ShapePtr = (ShapeSet const *)Load_Alloc_Data(file);
+		ShapePtr = (ShapeSet const *)SHPStruct::Load_Allocated(file);
 		IsShapeAllocated = true;
 		file.Close();
 		DebugString("ScoreScreen: Loaded FULLFNT3.SHP\n");
@@ -1079,7 +1051,7 @@ ScoreBigFontClass::ScoreBigFontClass(ConvertClass * drawer) :
 	ShapePtr = (const ShapeSet *)FileSystem::LoadFile("BIGFONT.SHP", false);
 	if (ShapePtr == NULL) {
 		CCFileClass file("BIGFONT.SHP");
-		ShapePtr = (ShapeSet const *)Load_Alloc_Data(file);
+		ShapePtr = (ShapeSet const *)SHPStruct::Load_Allocated(file);
 		IsShapeAllocated = true;
 		file.Close();
 		DebugString("ScoreScreen: Loaded BIGFONT.SHP\n");

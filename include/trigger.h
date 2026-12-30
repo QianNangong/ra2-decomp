@@ -19,6 +19,7 @@ class TechnoClass;
 
 class TriggerClass : public AbstractClass
 {
+	friend struct SaveFields;
 		typedef AbstractClass BASECLASS;
 
 	public:

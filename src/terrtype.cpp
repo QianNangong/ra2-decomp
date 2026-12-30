@@ -10,6 +10,8 @@
 #include "geometry.h"
 #include "ini.h"
 #include "terrtype.h"
+#include "builtype.h"
+#include "msanim.h"
 #include "_map.h"
 #include "_mixfile.h"
 #include "_rules.h"
@@ -59,18 +61,6 @@
 // _$E41
 // SYNTHETIC: GAMEMD 0x0071D580 SYMBOL
 // _$E109
-static Cell const _OccupyLists[BSIZE_COUNT][10] = {
-	{ Cell(0, 0), REFRESH_EOL },
-	{ Cell(0, 0), Cell(1, 0), REFRESH_EOL },
-	{ Cell(0, 0), Cell(0, 1), REFRESH_EOL },
-	{ Cell(0, 0), Cell(1, 0), Cell(0, 1), Cell(1, 1), REFRESH_EOL },
-	{ Cell(0, 0), Cell(1, 0), Cell(0, 1), Cell(1, 1), Cell(0, 2), Cell(1, 2), REFRESH_EOL },
-	{ Cell(0, 0), Cell(1, 0), Cell(2, 0), Cell(0, 1), Cell(1, 1), Cell(2, 1), REFRESH_EOL },
-	{ Cell(0, 0), Cell(1, 0), Cell(2, 0), Cell(0, 1), Cell(1, 1), Cell(2, 1), Cell(0, 2), Cell(1, 2), Cell(2, 2), REFRESH_EOL },
-	{ Cell(0, 0), Cell(1, 0), Cell(2, 0), Cell(3, 0), Cell(0, 1), Cell(1, 1), Cell(2, 1), Cell(3, 1), REFRESH_EOL },
-};
-
-
 // FUNCTION: GAMEMD 0x0071DA80
 TerrainTypeClass::TerrainTypeClass(char const * ininame) :
 	BASECLASS(ininame),
@@ -90,7 +80,7 @@ TerrainTypeClass::TerrainTypeClass(char const * ininame) :
 {
 	Create_ID();
 	IsSentient = true;
-	IsStealthy = true;
+	IsStealthy = false; // RadarInvisible defaults to no for terrain.
 	IsSelectable = false;
 	IsLegalTarget = false;
 	IsInsignificant = true;
@@ -113,10 +103,6 @@ TerrainTypeClass::TerrainTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x0071DC00
 TerrainTypeClass::~TerrainTypeClass(void)
 {
-	if (ImageData != NULL) {
-		delete (ShapeSet *)ImageData;
-		ImageData = NULL;
-	}
 	Detach_This_From_All(this, true);
 	TerrainTypes.Delete(this);
 }
@@ -130,13 +116,10 @@ void TerrainTypeClass::Init(TheaterType theater)
 
 		if (terrain->IsTheater) {
 			_makepath(fullname, NULL, NULL, terrain->Name(), Theaters[theater].Suffix);
-			if (terrain->ImageAllocated && terrain->ImageData != NULL) {
-				delete (ShapeSet *)terrain->ImageData;
-			}
-			terrain->ImageData = NULL;
-			terrain->ImageAllocated = false;
+			terrain->Release_Image();
 			CCFileClass file(fullname);
-			terrain->ImageData = Load_Alloc_Data(file);
+			terrain->ImageData = SHPStruct::Load_Allocated(file);
+			terrain->ImageAllocated = terrain->ImageData != nullptr;
 		}
 	}
 }
@@ -184,7 +167,6 @@ Cell const * TerrainTypeClass::Occupy_List(bool) const
 
 // SYNTHETIC: GAMEMD 0x0071DE90 SYMBOL
 // _$E112
-#include "msanim.h"
 
 #include "filesystem.h"
 
@@ -209,11 +191,12 @@ bool TerrainTypeClass::Read_INI(CCINIClass & ini)
 		IsFlammable = ini.Get_Bool(Name(), "IsFlammable", IsFlammable);
 
 		Foundation = ArtINI.Get_BSizeType(Graphic_Name(), "Foundation", Foundation);
-		Occupy = _OccupyLists[Foundation];
+		Occupy = BuildingTypeClass::Foundation_Occupation(Foundation);
 
 		if (!IsTheater) {
 			char filename[512];
 			_makepath(filename, 0, 0, Graphic_Name(), ".SHP");
+			Release_Image();
 			ImageData = FileSystem::LoadFile(filename, false);
 		}
 
@@ -263,11 +246,9 @@ HRESULT STDMETHODCALLTYPE TerrainTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TerrainTypeClass(NoInitClass());
-
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
-		Occupy = _OccupyLists[Foundation];
+		Occupy = BuildingTypeClass::Foundation_Occupation(Foundation);
 
 		result = S_OK;
 	}
@@ -277,11 +258,7 @@ HRESULT STDMETHODCALLTYPE TerrainTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0071E240
 HRESULT STDMETHODCALLTYPE TerrainTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x0071E260

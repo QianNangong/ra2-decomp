@@ -11,6 +11,7 @@
 #include "ownrdraw.h"
 #include "pcx.h"
 #include <new>
+#include <cstdint>
 
 // SYNTHETIC: GAMEMD 0x006B9350 SYMBOL
 // _$E2
@@ -38,6 +39,8 @@ void SurfaceCacheConvertPalette(unsigned char *pal)
 		p += 3;
 	}
 }
+
+template<> inline char Dictionary<Wstring, SurfaceCacheEntry>::remove(Wstring &key);
 
 static unsigned int SurfaceCache_Wstring_Hash(Wstring & string);
 
@@ -74,78 +77,48 @@ SurfaceCacheClass::~SurfaceCacheClass(void)
 }
 
 // FUNCTION: GAMEMD 0x006B9740
-bool SurfaceCacheClass::CacheBMP(char const * name, void * bitmap, int bytes, int bpp)
+bool SurfaceCacheClass::CacheBMP(char const * name, void * bitmap, int bytes)
 {
-	unsigned char *bitmap_palette_data;
-	unsigned char *bitmap_data;
+	// Lobby banners are indexed Windows bitmaps. Both the palette and the
+	// pixel offset come from the file, and rows are padded to DWORDs.
 	BITMAPFILEHEADER filehead;
-	BITMAPINFO *bitmap_info_header;
-	int bitmap_width;
-	int surface_width;
-	BSurface *surface;
-	unsigned short *surface_data;
 	BITMAPINFOHEADER header;
-	SurfaceCacheEntry new_entry;
+	if (!bitmap || bytes < int(sizeof(filehead) + sizeof(header))) return false;
+	auto data = static_cast<unsigned char const *>(bitmap);
+	memcpy(&filehead, data, sizeof(filehead));
+	memcpy(&header, data + sizeof(filehead), sizeof(header));
+	if (filehead.bfType != 0x4d42 || header.biSize < sizeof(header) ||
+		header.biPlanes != 1 || header.biBitCount != 8 || header.biCompression != BI_RGB ||
+		header.biWidth < 1 || header.biHeight == 0 || header.biHeight == INT_MIN) return false;
+	const unsigned colors = header.biClrUsed ? header.biClrUsed : 256;
+	const auto palette_offset = sizeof(filehead) + uint64_t(header.biSize);
+	if (colors > 256 || palette_offset + colors * sizeof(RGBQUAD) > filehead.bfOffBits) return false;
+	const int width = header.biWidth;
+	const int height = abs(header.biHeight);
+	const unsigned row_bytes = (unsigned(width) + 3u) & ~3u;
+	const auto end = filehead.bfOffBits + uint64_t(row_bytes) * height;
+	if (end > unsigned(bytes) || (filehead.bfSize && end > filehead.bfSize) ||
+		uint64_t(width) * height * sizeof(Pixel32) > INT_MAX) return false;
 
-	bitmap_palette_data = (unsigned char *)bitmap;
-	filehead = *(BITMAPFILEHEADER *)bitmap_palette_data;
-	bitmap_palette_data += sizeof(BITMAPFILEHEADER);
-	header = *(BITMAPINFOHEADER *)bitmap_palette_data;
-	bitmap_palette_data += sizeof(BITMAPINFOHEADER);
-
-	bitmap_info_header = (BITMAPINFO *)operator new(4 * (1 << header.biBitCount) + sizeof(BITMAPINFOHEADER));
-	bitmap_info_header->bmiHeader.biSize = header.biSize;
-	bitmap_info_header->bmiHeader.biWidth = header.biWidth;
-	bitmap_info_header->bmiHeader.biHeight = header.biHeight;
-	bitmap_info_header->bmiHeader.biPlanes = header.biPlanes;
-	bitmap_info_header->bmiHeader.biBitCount = header.biBitCount;
-	bitmap_info_header->bmiHeader.biCompression = header.biCompression;
-	bitmap_info_header->bmiHeader.biSizeImage = header.biSizeImage;
-	bitmap_info_header->bmiHeader.biXPelsPerMeter = header.biXPelsPerMeter;
-	bitmap_info_header->bmiHeader.biYPelsPerMeter = header.biYPelsPerMeter;
-	bitmap_info_header->bmiHeader.biClrUsed = header.biClrUsed;
-	bitmap_info_header->bmiHeader.biClrImportant = header.biClrImportant;
-	memcpy(bitmap_info_header->bmiColors, bitmap_palette_data, header.biClrUsed * sizeof(RGBQUAD));
-	bitmap_palette_data += header.biClrUsed * sizeof(RGBQUAD);
-
-	unsigned short pal16[256];
-	unsigned char *p = (unsigned char *)bitmap_info_header->bmiColors;
-	for (int i = 0; i < 256; i++) {
-		int blue = *p++;
-		int green = *p++;
-		pal16[i] = ((*p >> DSurface::RedLeft) << DSurface::RedRight) | ((green >> DSurface::GreenLeft) << DSurface::GreenRight) | ((blue >> DSurface::BlueLeft) << DSurface::BlueRight);
-		p += 2;
+	Pixel32 palette[256]{};
+	for (unsigned i = 0; i < colors; ++i) {
+		const auto p = data + palette_offset + i * sizeof(RGBQUAD);
+		palette[i] = Pack_RGB32(p[2], p[1], p[0]);
 	}
-
-	bitmap_data = (unsigned char *)operator new(filehead.bfSize - filehead.bfOffBits);
-	memcpy(bitmap_data, bitmap_palette_data, filehead.bfSize - filehead.bfOffBits);
-
-	int width = header.biWidth;
-	int height = header.biHeight;
-	surface = new BSurface(width, height, bpp);
-	surface_data = (unsigned short *)surface->Lock();
-	surface_width = surface->Stride() / 2;
-	bitmap_width = width - (width & 3) + 4;
-
-	for (int y = 0; y < height; y++) {
-		int source_row = (height - 1 - y) * bitmap_width;
-		for (int x = 0; x < width; x++) {
-			if (bpp == 2) {
-				surface_data[y * surface_width + x] = pal16[bitmap_data[source_row + x]];
-			} else {
-				surface_data[y * surface_width + x] = bitmap_data[source_row + x];
-			}
-		}
+	auto surface = new BSurface(width, height, sizeof(Pixel32));
+	auto output = static_cast<Pixel32 *>(surface->Lock());
+	if (!output) {
+		delete surface;
+		return false;
 	}
-
-	if (bpp == 1) {
-		memcpy(new_entry.palette, bitmap_info_header->bmiColors, sizeof(new_entry.palette));
+	const int pitch = surface->Stride() / int(sizeof(Pixel32));
+	for (int y = 0; y < height; ++y) {
+		const auto input = data + filehead.bfOffBits + row_bytes * (header.biHeight < 0 ? y : height - y - 1);
+		for (int x = 0; x < width; ++x) output[y * pitch + x] = palette[input[x]];
 	}
-	new_entry.surf = surface;
-
 	surface->Unlock();
-	operator delete(bitmap_info_header);
-	operator delete(bitmap_data);
+	SurfaceCacheEntry new_entry;
+	new_entry.surf = surface;
 
 	Wstring key(name);
 	key.toLower();
@@ -168,7 +141,7 @@ template<> inline char Dictionary<Wstring, SurfaceCacheEntry>::remove(Wstring &k
 }
 
 // FUNCTION: GAMEMD 0x006B9D00
-bool SurfaceCacheClass::CachePCX(char const *name, int bpp, int red_channel)
+bool SurfaceCacheClass::CachePCX(char const *name, bool keep_indices, bool red_channel)
 {
 	int i;
 	RGBClass pal[256];
@@ -179,28 +152,32 @@ bool SurfaceCacheClass::CachePCX(char const *name, int bpp, int red_channel)
 	if (pcx == NULL) {
 		return(false);
 	}
-	if (bpp == 2) {
-		unsigned short pal16[256];
+	if (keep_indices && pcx->Bytes_Per_Pixel() != 1) {
+		delete pcx;
+		return false;
+	}
+	if (pcx->Bytes_Per_Pixel() == sizeof(Pixel32)) {
+		// A planar RGB PCX was already expanded while decoding.
+	} else if (!keep_indices) {
+		Pixel32 palette_colors[256];
 		for (i = 0; i < 256; i++) {
 			RGBClass &rgb = pal[i];
-			pal16[i] = ((rgb.Get_Red() >> DSurface::RedLeft) << DSurface::RedRight)
-				| ((rgb.Get_Green() >> DSurface::GreenLeft) << DSurface::GreenRight)
-				| ((rgb.Get_Blue() >> DSurface::BlueLeft) << DSurface::BlueRight);
+			palette_colors[i] = Pack_RGB32(rgb.Get_Red(), rgb.Get_Green(), rgb.Get_Blue());
 		}
 		Rect rect = pcx->Get_Rect();
-		surf = new BSurface(rect.Width, rect.Height, 2);
-		unsigned short *s = (unsigned short *)surf->Lock();
+		surf = new BSurface(rect.Width, rect.Height, sizeof(Pixel32));
+		Pixel32 *s = (Pixel32 *)surf->Lock();
 		unsigned char *p = (unsigned char *)pcx->Lock();
 		for (i = 0; i < rect.Width * rect.Height; i++) {
-			s[i] = pal16[p[i]];
+			s[i] = palette_colors[p[i]];
 		}
 		pcx->Unlock();
 		surf->Unlock();
 		delete pcx;
-	} else if (bpp == 1) {
+	} else {
 		memcpy(new_entry.palette, pal, sizeof(pal));
 	}
-	if (red_channel && bpp == 1) {
+	if (red_channel && keep_indices) {
 		Rect rect = surf->Get_Rect();
 		unsigned char *s = (unsigned char *)surf->Lock();
 		for (i = 0; i < rect.Width * rect.Height; i++) {
@@ -228,7 +205,7 @@ bool SurfaceCacheClass::CachePCX(char const *name, int bpp, int red_channel)
 // FUNCTION: GAMEMD 0x006BA120
 bool SurfaceCacheClass::CachePalettedPCX(char const *name)
 {
-	return(CachePCX(name, 1, true));
+	return(CachePCX(name, true, true));
 }
 
 // FUNCTION: GAMEMD 0x006BA140
@@ -237,6 +214,7 @@ Surface * SurfaceCacheClass::GetSurface(char const * name, void * palette)
 	// Look up the cached surface by name.
 	{
 		Wstring n(name);
+		n.toLower();
 		static SurfaceCacheEntry _x;
 
 		_x.surf = NULL;
@@ -262,6 +240,7 @@ Surface * SurfaceCacheClass::GetSurface(char const * name, void * palette)
 void SurfaceCacheClass::Remove(char const *name)
 {
 	Wstring key(name);
+	key.toLower();
 	SurfaceCacheEntry entry;
 	if (getValue(key, entry)) {
 		Surface * surf = entry.surf;
@@ -274,30 +253,33 @@ void SurfaceCacheClass::Remove(char const *name)
 // FUNCTION: GAMEMD 0x006BA3E0
 bool SurfaceCacheClass::Draw(Rect const & rect, Surface & tosurface, Surface & fromsurface, int x, int y)
 {
-	unsigned short * dest = (unsigned short *)tosurface.Lock();
+	if (tosurface.Bytes_Per_Pixel() != sizeof(Pixel32) || fromsurface.Bytes_Per_Pixel() != sizeof(Pixel32) ||
+		fromsurface.Get_Width() <= 0 || fromsurface.Get_Height() <= 0) return false;
+	Pixel32 * dest = (Pixel32 *)tosurface.Lock();
 	if (dest == NULL) {
 		return(false);
 	}
-	unsigned short const * src = (unsigned short const *)fromsurface.Lock();
+	Pixel32 const * src = (Pixel32 const *)fromsurface.Lock();
 	if (src == NULL) {
 		tosurface.Unlock();
 		return(false);
 	}
 
-	int dest_pitch = tosurface.Stride() / 2;
-	int src_pitch = fromsurface.Stride() / 2;
+	int dest_pitch = tosurface.Stride() / int(sizeof(Pixel32));
+	int src_pitch = fromsurface.Stride() / int(sizeof(Pixel32));
 	Rect image = fromsurface.Get_Rect();
 	Rect trect = tosurface.Get_Rect();
 
-	int row = rect.Height;
 	int x_margin = MAX((image.Width - rect.Width) / 2, 0);
-	int y_margin = MAX((image.Height - row) / 2, 0);
-	for (row = 0; row < rect.Height; ++row) {
-		int offset = (rect.Y + row) * dest_pitch + rect.X;
-		for (int column = 0; column < rect.Width; ++column) {
-			int src_row = (y_margin + y + row) % image.Height;
+	int y_margin = MAX((image.Height - rect.Height) / 2, 0);
+	for (int row = MAX(-rect.Y, 0); row < MIN(rect.Height, trect.Height - rect.Y); ++row) {
+		auto output = dest + (rect.Y + row) * dest_pitch;
+		int src_row = (y_margin + y + row) % image.Height;
+		if (src_row < 0) src_row += image.Height;
+		for (int column = MAX(-rect.X, 0); column < MIN(rect.Width, trect.Width - rect.X); ++column) {
 			int src_column = (x_margin + x + column) % image.Width;
-			dest[offset + column] = src[src_row * src_pitch + src_column];
+			if (src_column < 0) src_column += image.Width;
+			output[rect.X + column] = src[src_row * src_pitch + src_column];
 		}
 	}
 	fromsurface.Unlock();
@@ -306,13 +288,15 @@ bool SurfaceCacheClass::Draw(Rect const & rect, Surface & tosurface, Surface & f
 }
 
 // FUNCTION: GAMEMD 0x006BA580
-bool SurfaceCacheClass::DrawTrans(Rect const & rect, Surface & tosurface, Surface & fromsurface, short trans)
+bool SurfaceCacheClass::DrawTrans(Rect const & rect, Surface & tosurface, Surface & fromsurface, Pixel32 trans)
 {
-	unsigned short * dest = (unsigned short *)tosurface.Lock();
+	if (tosurface.Bytes_Per_Pixel() != sizeof(Pixel32) || fromsurface.Bytes_Per_Pixel() != sizeof(Pixel32) ||
+		fromsurface.Get_Width() <= 0 || fromsurface.Get_Height() <= 0) return false;
+	Pixel32 * dest = (Pixel32 *)tosurface.Lock();
 	if (dest == NULL) {
 		return(false);
 	}
-	unsigned short * src = (unsigned short *)fromsurface.Lock();
+	Pixel32 * src = (Pixel32 *)fromsurface.Lock();
 	if (src == NULL) {
 		tosurface.Unlock();
 		return(false);
@@ -320,16 +304,12 @@ bool SurfaceCacheClass::DrawTrans(Rect const & rect, Surface & tosurface, Surfac
 	Rect area = rect;
 	area.Width = fromsurface.Get_Width();
 	area.Height = fromsurface.Get_Height();
-	int pitch = tosurface.Stride() / 2;
-	int index = 0;
-	for (int y = 0; y < area.Height; y++) {
-		int offset = (y + area.Y) * pitch + area.X;
-		for (int x = 0; x < area.Width; x++) {
-			unsigned short value = src[index];
-			if (value != (unsigned short)trans) {
-				dest[offset + x] = value;
-			}
-			index++;
+	int pitch = tosurface.Stride() / int(sizeof(Pixel32));
+	const int src_pitch = fromsurface.Stride() / int(sizeof(Pixel32));
+	for (int y = MAX(-area.Y, 0); y < MIN(area.Height, tosurface.Get_Height() - area.Y); ++y) {
+		for (int x = MAX(-area.X, 0); x < MIN(area.Width, tosurface.Get_Width() - area.X); ++x) {
+			auto value = src[y * src_pitch + x];
+			if (value != trans) dest[(y + area.Y) * pitch + x + area.X] = value;
 		}
 	}
 	tosurface.Unlock();
@@ -346,56 +326,27 @@ bool SurfaceCacheClass::DrawNullsub(Rect const & rect, Surface & tosurface, Surf
 // FUNCTION: GAMEMD 0x006BA690
 bool SurfaceCacheClass::DrawMasked(Rect const & rect, Surface & tosurface, Surface & fromsurface, Surface & masksurface, void * palette, int center, int x_offset, int y_offset)
 {
-	unsigned short pal16[256];
+	if (tosurface.Bytes_Per_Pixel() != sizeof(Pixel32) || masksurface.Bytes_Per_Pixel() != 1 ||
+		fromsurface.Bytes_Per_Pixel() != (palette ? 1 : sizeof(Pixel32))) return false;
+	Pixel32 palette_colors[256];
+	const Rect image = fromsurface.Get_Rect();
+	const int sx = MAX(x_offset, center ? MAX(0, (image.Width - rect.Width + 1) / 2) : 0);
+	const int sy = MAX(y_offset, center ? MAX(0, (image.Height - rect.Height + 1) / 2) : 0);
+	const int dx = rect.X + (center ? MAX(0, (rect.Width - image.Width) / 2) : 0);
+	const int dy = rect.Y + (center ? MAX(0, (rect.Height - image.Height) / 2) : 0);
+	const int width = min(min(rect.Width, tosurface.Get_Width() - dx), min(image.Width, masksurface.Get_Width()) - sx);
+	const int height = min(min(rect.Height, tosurface.Get_Height() - dy), min(image.Height, masksurface.Get_Height()) - sy);
+	if (width <= 0 || height <= 0) return true;
 
-	Rect image_rect = fromsurface.Get_Rect();
-	int src_x = 0;
-	int top_clip = 0;
-	int right_clip = 0;
-	int src_y = 0;
-	int dst_x_center = 0;
-	int dst_y_center = 0;
-
-	if (image_rect.Width > rect.Width) {
-		if (center) {
-			src_x = (image_rect.Width - rect.Width + 1) / 2;
-			right_clip = (image_rect.Width - rect.Width) / 2;
-		} else {
-			right_clip = image_rect.Width - rect.Width;
-		}
-	} else if (center) {
-		dst_x_center = (rect.Width - image_rect.Width) / 2;
-	}
-
-	if (image_rect.Height > rect.Height) {
-		if (center) {
-			top_clip = (image_rect.Height - rect.Height + 1) / 2;
-			src_y = (image_rect.Height - rect.Height) / 2;
-		} else {
-			src_y = image_rect.Height - rect.Height;
-		}
-	} else if (center) {
-		dst_y_center = (rect.Height - image_rect.Height) / 2;
-	}
-
-	if (x_offset > src_x) {
-		right_clip += src_x - x_offset;
-		src_x = x_offset;
-	}
-	if (y_offset > top_clip) {
-		src_y += top_clip - y_offset;
-		top_clip = y_offset;
-	}
-
-	unsigned short * dest = (unsigned short *)tosurface.Lock();
+	Pixel32 * dest = (Pixel32 *)tosurface.Lock();
 	if (dest == NULL) {
 		return(false);
 	}
 
-	unsigned short * source = NULL;
+	Pixel32 * source = NULL;
 	unsigned char * palsource = NULL;
 	if (palette == NULL) {
-		source = (unsigned short *)fromsurface.Lock();
+		source = (Pixel32 *)fromsurface.Lock();
 	} else {
 		palsource = (unsigned char *)fromsurface.Lock();
 	}
@@ -405,38 +356,29 @@ bool SurfaceCacheClass::DrawMasked(Rect const & rect, Surface & tosurface, Surfa
 	}
 
 	unsigned char * mask = (unsigned char *)masksurface.Lock();
+	if (!mask) {
+		tosurface.Unlock();
+		fromsurface.Unlock();
+		return false;
+	}
 
 	if (palette != NULL) {
 		unsigned char * pal = (unsigned char *)palette;
 		for (int i = 0; i < 256; i++) {
-			pal16[i] = DSurface::Build_Hicolor_Pixel(pal[i * 3], pal[i * 3 + 1], pal[i * 3 + 2]);
+			palette_colors[i] = DSurface::Build_Hicolor_Pixel(pal[i * 3], pal[i * 3 + 1], pal[i * 3 + 2]);
 		}
 	}
 
-	int dst_stride = tosurface.Stride() / 2;
-	unsigned int src_stride = fromsurface.Stride();
-	if (palette == NULL) {
-		src_stride >>= 1;
-	}
-
-	for (int y = top_clip; y < image_rect.Height - src_y; y++) {
-		int dst_index = dst_stride * (rect.Y - top_clip + y + dst_y_center) + rect.X + dst_x_center;
-		int src_index = y * src_stride + src_x;
-		if (palette == NULL) {
-			for (int x = src_x; x < image_rect.Width - right_clip; x++) {
-				if (mask[src_index] != 0) {
-					dest[dst_index] = OD_Blend_Color(dest[dst_index], source[src_index], mask[src_index]);
-				}
-				dst_index++;
-				src_index++;
-			}
-		} else {
-			for (int x = src_x; x < image_rect.Width - right_clip; x++) {
-				if (mask[src_index] != 0) {
-					dest[dst_index] = OD_Blend_Color(dest[dst_index], pal16[palsource[src_index]], mask[src_index]);
-				}
-				dst_index++;
-				src_index++;
+	int dst_stride = tosurface.Stride() / int(sizeof(Pixel32));
+	const int src_stride = fromsurface.Stride() / fromsurface.Bytes_Per_Pixel();
+	const int mask_stride = masksurface.Stride();
+	for (int y = MAX(0, -dy); y < height; ++y) {
+		for (int x = MAX(0, -dx); x < width; ++x) {
+			const auto alpha = mask[(sy + y) * mask_stride + sx + x];
+			if (alpha) {
+				const int index = (y + sy) * src_stride + x + sx;
+				auto & output = dest[(dy + y) * dst_stride + dx + x];
+				output = OD_Blend_Color(output, source ? source[index] : palette_colors[palsource[index]], alpha);
 			}
 		}
 	}

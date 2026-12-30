@@ -5,6 +5,7 @@
 #pragma once
 
 #include "abstract.h"
+#include "ini_text.h"
 #include "rect.h"
 #include "stringid.h"
 #include "types.h"
@@ -105,8 +106,8 @@ class TActionClass : public AbstractClass
 		virtual int Fetch_Heap_ID(void) const override {return(HeapID);};
 
 		virtual void Detach(AbstractClass const * target, bool all=true) override;
-		void Read_INI(void);
-		void Build_INI_Entry(char * buffer) const;
+		bool Read_INI(IniText::Tokens &fields);
+		void Build_INI_Entry(std::string &buffer) const;
 
 		Coord Waypoint_As_Coord(void);
 		void Set_Text(char const * text);

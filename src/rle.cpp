@@ -16,11 +16,10 @@ int RLEEngine::Compress(void const * source, void * dest, int length) const
 	while (length > 0) {
 		if (*sptr == '\0') {
 			int runcount = 0;
-			while (sptr[runcount] == '\0' && runcount <= length) {
+			while (runcount < length && runcount < 255 && sptr[runcount] == '\0') {
 				runcount++;
 			}
 
-			runcount = MIN(runcount, 255);
 			if (dptr != NULL) {
 				*dptr++ = '\0';
 				*dptr++ = (unsigned char)runcount;
@@ -46,9 +45,10 @@ int RLEEngine::Compress(void const * source, void * dest, int length) const
 int RLEEngine::Line_Compress(void const * source, void * dest, int length) const
 {
 	if (dest != NULL) {
-		unsigned short * sizeptr = (unsigned short *)dest;
-		int complen = Compress(source, sizeptr+1, length) + sizeof(short);
-		*sizeptr = (unsigned short)complen;
+		auto *buffer = static_cast<unsigned char *>(dest);
+		int complen = Compress(source, buffer + sizeof(unsigned short), length) + sizeof(unsigned short);
+		const unsigned short stored = static_cast<unsigned short>(complen);
+		memcpy(buffer, &stored, sizeof(stored));
 		return(complen);
 	}
 
@@ -65,6 +65,7 @@ int RLEEngine::Decompress(void const * source, void * dest, int length) const
 		unsigned char value = *sptr++;
 		length--;
 		if (value == '\0') {
+			if (!length || !*sptr) return -1;
 			int outlen = *sptr++;
 			length--;
 			while (outlen > 0) {
@@ -82,7 +83,9 @@ int RLEEngine::Decompress(void const * source, void * dest, int length) const
 // FUNCTION: GAMEMD 0x00661640
 int RLEEngine::Line_Decompress(void const * source, void * dest) const
 {
-	unsigned short const * sptr = (unsigned short const *)source;
-	int datalen = *sptr++;
-	return(Decompress(sptr, dest, datalen - sizeof(short)));
+	if (!source || !dest) return -1;
+	unsigned short length;
+	memcpy(&length, source, sizeof(length));
+	if (length < sizeof(length)) return -1;
+	return Decompress(static_cast<const unsigned char *>(source) + sizeof(length), dest, length - sizeof(length));
 }

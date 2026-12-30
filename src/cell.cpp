@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 #include "globals.h"
 #include "geometry.h"
 #include "cell.h"
@@ -16,6 +17,7 @@
 #include "_mixfile.h"
 #include "_rtti.h"
 #include "_rules.h"
+#include "ccini.h"
 #include "_surface.h"
 #include "_tactica.h"
 #include "abuffer.h"
@@ -39,6 +41,7 @@
 #include "isotype.h"
 #include "light.h"
 #include "lightcalc.h"
+#include "terrain_light.h"
 #include "lightcon.h"
 #include "logic.h"
 #include "mixfile.h"
@@ -75,7 +78,7 @@
 #include "absflags.hh"
 
 // Tiles in the WaterCaves set.
-#define WATER_CAVES_COUNT	4
+static constexpr int WaterCaveTileSets = 4;
 
 // SYNTHETIC: GAMEMD 0x0047B150 SYMBOL
 // _$E2
@@ -292,9 +295,8 @@ CellClass::CellClass(void) :
 }
 
 // FUNCTION: GAMEMD 0x0047BDB0
-int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) const
+void CellClass::Preview_Cell_Color(Pixel32 & low, Pixel32 & high, bool terrainonly) const
 {
-	unknown = 0;
 	BuildingClass * obj = Cell_Building();
 
 	if (!terrainonly && obj != NULL && !obj->Class->IsInvisible && !obj->Class->IsInvisibleInGame && obj->Visual_Character() != VISUAL_HIDDEN) {
@@ -303,7 +305,8 @@ int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) con
 		if (color == 0) {
 			DebugString("We just got a black pixel for the preview image for the building %s\n", obj->Class->IniName);
 		}
-		return((color << 16) | color);
+		low = high = color;
+		return;
 	}
 
 	if (IsUnderBridge) {
@@ -316,7 +319,8 @@ int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) con
 				DebugString("We just got a black pixel for the preview image for a bridge\n");
 			}
 		}
-		return((color << 16) | color);
+		low = high = color;
+		return;
 	}
 
 	IsometricTileTypeClass * ittype;
@@ -343,8 +347,9 @@ int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) con
 	}
 
 	IsometricTileTypeClass * next_isotype = ittype->Next_Tile_From_Set(icon);
-	unsigned short * tile = next_isotype->Preview_Tile(SubTile, Height);
-	return(((tile[0] << 16) | tile[1]));
+	Pixel32 const *tile = next_isotype->Preview_Tile(SubTile, Height);
+	low = tile[0];
+	high = tile[1];
 }
 
 #include "_theater.h"
@@ -355,7 +360,7 @@ int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) con
 void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 {
 	TerrainClass * tptr = Cell_Terrain();
-	if (tptr != NULL) {
+	if (tptr && !tptr->Class->IsStealthy) {
 		lowcolor = RGBClass(200, 200, 160);
 		highcolor = RGBClass(200, 200, 160);
 		return;
@@ -524,19 +529,28 @@ static inline CellClass const & LAT_Neighbor(CellClass const & cell, FacingType 
 }
 
 // FUNCTION: GAMEMD 0x0047C620
-bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, HouseClass *who) const
+bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, HouseClass *who, UnitClass const *deploying) const
 {
 	if (ScenarioInit) {
 		return true;
 	}
 
 	if (what != NULL) {
+		// Deployment previews must not remove and reinsert the unit into the
+		// simulation's object lists. Ignore only its own vehicle reservation.
+		const bool on_deployer = deploying && deploying->PositionCell == CellID;
+		const unsigned occupied = Flag.Composite & (on_deployer ? 0x1f : 0x3f);
+		auto obstacle = [&]() -> ObjectClass * {
+			if (!on_deployer) return Cell_Object(Point2D(0, 0), false);
+			if (auto object = Cell_Techno(Point2D(0, 0), false, deploying)) return object;
+			return Cell_Terrain();
+		};
 		if (what->IsLaserFence) {
 			if (Cell_Building() != NULL || Cell_Terrain() != NULL) {
 				return false;
 			}
 		} else if (what->IsLaserFencePost || what->IsGate) {
-			ObjectClass *obj = Cell_Object(Point2D(0, 0), false);
+			ObjectClass *obj = obstacle();
 			if (obj != NULL) {
 				if (obj->RTTI != RTTI_BUILDING) {
 					return false;
@@ -545,15 +559,15 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
 					return false;
 				}
 			}
-			if ((Flag.Composite & 0x3F) != 0) {
+			if (occupied) {
 				return false;
 			}
 		} else {
 			if (what->ToTile == NULL) {
-				if (Cell_Object(Point2D(0, 0), false) != NULL) {
+				if (obstacle() != NULL) {
 					return false;
 				}
-				if ((Flag.Composite & 0x3F) != 0) {
+				if (occupied) {
 					return false;
 				}
 			} else {
@@ -619,15 +633,11 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
 		if (Is_Bridge_Here() || WasUnderBridge || Ramp != RAMP_NONE) {
 			return false;
 		}
-		if (what->Naval) {
-			if (!Is_Tile_Water()) {
-				return false;
-			}
-			return true;
-		}
+		// WaterBound selects SPEED_FLOAT. Naval alone describes the factory
+		// and its products, and does not restrict its foundation to water.
 		return ::Ground[Land_Type()].Build;
 	} else {
-		if (::Ground[Land_Type()].Cost[speed] == 0) {
+		if (speed < SPEED_FIRST || speed >= SPEED_COUNT || ::Ground[Land_Type()].Cost[speed] == 0) {
 			return false;
 		}
 		return true;
@@ -1388,11 +1398,37 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 	return(ok);
 }
 
-// Cached by Draw_Shroud_Or_Fog_Shape in ra2asm/cell.asm.
-extern "C" {
-	bool CellShroudShapesLoaded = false;
-	SHPStruct const * CellShadowShapes = NULL;
-	SHPStruct const * CellFogShapes = NULL;
+// FUNCTION: GAMEMD 0x0047EFE0
+void CellClass::Draw_Shroud_Or_Fog_Shape(Point2D const & point, Rect const & clip, int index)
+{
+	static auto const * const shroud = static_cast<SHPStruct const *>(FileSystem::LoadFile("SHROUD.SHP", false));
+	static auto const * const fog = static_cast<SHPStruct const *>(FileSystem::LoadFile("FOG.SHP", false));
+	auto const *shape = Scen->Special.IsFogOfWar ? fog : shroud;
+	if (!shape || !AlphaBuffer || index < 0 || index >= shape->Get_Count()) return;
+
+	const Rect frame = shape->Get_Rect(index);
+	const int x = point.X + frame.X;
+	const int y = point.Y + frame.Y;
+	const int left = MAX(clip.X, x);
+	const int top = MAX(clip.Y, y);
+	const int right = MIN(clip.X + clip.Width, x + frame.Width);
+	const int bottom = MIN(clip.Y + clip.Height, y + frame.Height);
+	if (right <= left || bottom <= top) return;
+
+	const unsigned char *pixels = shape->Get_Data(index);
+	if (!pixels) return;
+	pixels += (top - y) * frame.Width + left - x;
+	unsigned int offset = AlphaBuffer->Get_Buffer_Offset(Point2D(left, top - TacticalRect.Y));
+	const unsigned int stride = AlphaBuffer->Get_Buffer_Width() * sizeof(unsigned short);
+	for (int row = top; row < bottom; ++row) {
+		unsigned short *dst = reinterpret_cast<unsigned short *>(offset);
+		for (int col = 0; col < right - left; ++col) {
+			if (pixels[col] != 0xfe) *dst = pixels[col];
+			dst = Blit_Wrap_A_Buffer(dst + 1);
+		}
+		pixels += frame.Width;
+		offset = AlphaBuffer->Wrap_Overflow(offset + stride);
+	}
 }
 
 // FUNCTION: GAMEMD 0x0047F250
@@ -1500,11 +1536,49 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 		ShapeFlags_Type(SHAPE_ZWRITE|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN), NULL, -2 - yoffset);
 }
 
+namespace {
+ShapeSet const *Tiberium_Shape(const CellClass &cell)
+{
+	const int type = cell.Tiberium_Type_Here();
+	if (type < 0 || type >= Tiberiums.Count()) return nullptr;
+	const auto *tib = Tiberiums[type];
+	if (!tib || !tib->Overlay || tib->Variety <= 0) return nullptr;
+	const int variation = cell.CellID.X * cell.CellID.Y;
+	const int rampCount = tib->RampVariety / 4;
+	long long index = tib->Overlay->HeapID;
+	if (cell.Ramp > RAMP_NONE && cell.Ramp <= ARRAY_SIZE(SlopeZShapes) && rampCount > 0) {
+		index += tib->Variety + 1LL * rampCount * (cell.Ramp - 1) + variation % rampCount;
+	} else {
+		index += variation % tib->Variety;
+	}
+	if (index < 0 || index >= OverlayTypes.Count() || !OverlayTypes[int(index)]) return nullptr;
+	return static_cast<ShapeSet const *>(OverlayTypes[int(index)]->Get_Image_Data());
+}
+
+ConvertClass *Overlay_Converter(const OverlayTypeClass &type, HousesType owner)
+{
+	auto *house = owner >= HOUSE_FIRST && owner < Houses.Count() ? Houses[owner] : nullptr;
+	if (!house) house = PlayerPtr;
+	if (!house || house->Scheme < 0 || house->Scheme >= ColorSchemes.Count()) return nullptr;
+	const int index = house->Scheme;
+	if (type.IsWall) {
+		char palette[256];
+		if (ArtINI.Get_String(type.Graphic_Name(), "Palette", "", palette, sizeof(palette))) {
+			auto *schemes = ColorScheme::GeneratePalette(palette);
+			if (schemes && index < schemes->Count() && (*schemes)[index] && (*schemes)[index]->Converter)
+				return (*schemes)[index]->Converter;
+		}
+	}
+	return ColorSchemes[index] ? ColorSchemes[index]->Converter : nullptr;
+}
+}
+
 // FUNCTION: GAMEMD 0x0047F6A0
 void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 {
 	ShapeFlags_Type const flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE);
-	if (Overlay == OVERLAY_VEINHOLE || Overlay == OVERLAY_VEINHOLE_DUMMY) {
+	if (Overlay < 0 || Overlay >= OverlayTypes.Count() || !OverlayTypes[Overlay] ||
+		Overlay == OVERLAY_VEINHOLE || Overlay == OVERLAY_VEINHOLE_DUMMY) {
 		return;
 	}
 
@@ -1542,36 +1616,18 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		return;
 	}
 
+	ShapeSet const *slope = Ramp > RAMP_NONE && Ramp <= ARRAY_SIZE(SlopeZShapes) ? SlopeZShapes[Ramp - 1] : nullptr;
 	if (otype->IsTiberium) {
-		TiberiumType tibtype = Tiberium_Type_Here();
-		if (tibtype == TIBERIUM_NONE) {
-			return;
-		}
-
-		TiberiumClass * tiberium = Tiberiums[tibtype];
-
-		OverlayTypeClass * overlaytodisplay = NULL;
-		if (Ramp != RAMP_NONE) {
-			overlaytodisplay = OverlayTypes[tiberium->Overlay->HeapID + tiberium->Variety + tiberium->RampVariety / 4 * (Ramp - 1) + CellID.X * CellID.Y % (tiberium->RampVariety / 4)];
-		} else {
-			overlaytodisplay = OverlayTypes[tiberium->Overlay->HeapID + ((CellID.Y * CellID.X) % tiberium->Variety)];
-		}
-
-		ShapeSet const * tibshape = (ShapeSet const *)overlaytodisplay->Get_Image_Data();
-
-		if (Ramp != RAMP_NONE) {
-			Draw_Shape(*LogicalSurface, *TerrainDrawer, tibshape, OverlayData, point, cliprect, flags, NULL, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT, 0, SlopeZShapes[Ramp - 1]);
-		} else {
-			Draw_Shape(*LogicalSurface, *TerrainDrawer, tibshape, OverlayData, point, cliprect, flags, NULL, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT);
-		}
+		const auto *tibshape = Tiberium_Shape(*this);
+		if (!tibshape) return;
+		Draw_Shape(*LogicalSurface, *TerrainDrawer, tibshape, OverlayData, point, cliprect, flags, NULL, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT, 0, slope);
 	} else if (otype->IsWall) {
-		Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point, cliprect, flags, NULL, -2 - yoffset, ZGRAD_90DEG, Brightness);
+		auto *converter = Overlay_Converter(*otype, Owner);
+		if (converter) Draw_Shape(*LogicalSurface, *converter, shape, OverlayData, point, cliprect, flags, NULL, -2 - yoffset, ZGRAD_90DEG, Brightness);
 	} else if (otype->HeapID == OVERLAY_VEINS) {
-		if (Ramp != RAMP_NONE) {
-			Draw_Shape(*LogicalSurface, *TerrainDrawer, shape, OverlayData, point, cliprect, flags, NULL, -2 - yoffset, ZGRAD_GROUND, TileBrightness, 0, SlopeZShapes[Ramp - 1], 0, Point2D(ISO_TILE_PIXEL_W / 2, -2));
-		} else {
-			Draw_Shape(*LogicalSurface, *TerrainDrawer, shape, OverlayData, point, cliprect, flags, NULL, -2 - yoffset, ZGRAD_GROUND, TileBrightness);
-		}
+		auto *converter = Overlay_Converter(*otype, HOUSE_NONE);
+		if (!converter) converter = TerrainDrawer;
+		Draw_Shape(*LogicalSurface, *converter, shape, OverlayData, point, cliprect, flags, NULL, -2 - yoffset, ZGRAD_GROUND, TileBrightness, 0, slope, 0, Point2D(ISO_TILE_PIXEL_W / 2, -2));
 	} else {
 		bool flat = otype->IsDrawFlat;
 		int offsetY = flat ? 0 : -(ISO_TILE_PIXEL_H / 2);
@@ -1594,7 +1650,7 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 // FUNCTION: GAMEMD 0x0047FB90
 Rect CellClass::Overlay_Render_Rect(void) const
 {
-	if (Overlay == OVERLAY_NONE) {
+	if (Overlay < 0 || Overlay >= OverlayTypes.Count() || !OverlayTypes[Overlay]) {
 		return(Rect(0, 0, 0, 0));
 	}
 
@@ -1603,17 +1659,7 @@ Rect CellClass::Overlay_Render_Rect(void) const
 	ShapeSet const * image = NULL;
 
 	if (overlay->IsTiberium) {
-		TiberiumType tib = Tiberium_Type_Here();
-		if (tib != TIBERIUM_NONE) {
-			TiberiumClass * tiberium = Tiberiums[tib];
-			if (Ramp != 0) {
-				OverlayTypeClass * tib_overlay = OverlayTypes[tiberium->Variety + tiberium->Overlay->HeapID + tiberium->RampVariety / 4 * (Ramp - 1) + CellID.X * CellID.Y % (tiberium->RampVariety / 4)];
-				image = (ShapeSet const *)tib_overlay->Get_Image_Data();
-			} else {
-				OverlayTypeClass * tib_overlay = OverlayTypes[tiberium->Overlay->HeapID + CellID.X * CellID.Y % tiberium->Variety];
-				image = (ShapeSet const *)tib_overlay->Get_Image_Data();
-			}
-		}
+		image = Tiberium_Shape(*this);
 	} else if (overlay->IsRubble) {
 		image = NULL;
 		if (Rubble) {
@@ -2000,11 +2046,10 @@ int CellClass::Reduce_Tiberium(int levels)
 
 	if (levels > 0 && tibtype != TIBERIUM_NONE) {
 		TiberiumClass * tiberium = Tiberiums[tibtype];
-		if (OverlayData == OVERLAYDATA_TIBERIUM_MAX) {
-			tiberium->Queue_Growth(CellID);
-		}
 		if (OverlayData+1 > levels) {
 			OverlayData -= levels;
+			// Test growth eligibility after the previously mature patch was harvested.
+			tiberium->Queue_Growth(CellID);
 			reducer = levels;
 		} else {
 			reducer = OverlayData;
@@ -2015,8 +2060,9 @@ int CellClass::Reduce_Tiberium(int levels)
 			tiberium->Clear_Spread_State(CellID);
 			for (int facing = FACING_FIRST; facing < FACING_COUNT; facing++) {
 				Cell adjacent = ::Adjacent_Cell(CellID, (FacingType)facing);
-				if (Map.In_Radar(adjacent) && !tiberium->SpreadState[Map_Cell_Index(adjacent)]) {
-					tiberium->Queue_Spread(adjacent);
+				if (Map.In_Radar(adjacent)) {
+					const auto type = Map[adjacent].Tiberium_Type_Here();
+					if (type != TIBERIUM_NONE) Tiberiums[type]->Queue_Spread(adjacent);
 				}
 			}
 		}
@@ -2953,37 +2999,24 @@ HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) CellClass(NoInitClass());
-
-		if (FoggedObjects != NULL) {
+		// The factory already initialized this cell. Running the legacy
+		// constructor here would reset the saved passability to land.
+		bool hasFog = false;
+		if (FAILED(save::Read(stream, hasFog))) return STG_E_READFAULT;
+		FoggedObjects = nullptr;
+		if (hasFog) {
 			FoggedObjects = new FOGGED_OBJECT_LIST;
 
-			int count;
-			result = stream->Read(&count, sizeof(count), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-
-			for (int i = 0; i < count; i++) {
-				FoggedObjectClass * fogged = NULL;
-				if (FAILED(stream->Read(&fogged, sizeof(fogged), NULL))) {
-					return(S_OK);
-				}
-				FoggedObjects->Add(fogged);
-			}
-
-			for (int j = 0; j < FoggedObjects->Count(); j++) {
-				Swizzle_Pointer(&(*FoggedObjects)[j]);
-			}
+			result = save::ReadReferences(stream, *FoggedObjects);
+			if (FAILED(result)) return result;
 		}
 
 		PixelFX = NULL;
 
+		if (CellID.X < 0 || CellID.Y < 0 || CellID.X >= MAP_CELL_W) return STG_E_READFAULT;
 		int id = CellID.X + CellID.Y * MAP_CELL_W;
-		if (Map.Array[id] != NULL) {
-			delete Map.Array[id];
-			Map.Array[id] = NULL;
-		}
+		if (id < 0 || id >= Map.Array.Length()) return STG_E_READFAULT;
+		if (Map.Array[id] != NULL) return STG_E_READFAULT;
 		Map.Array[id] = this;
 
 		Swizzle_Pointer(&BridgeDeckCell);
@@ -2995,11 +3028,6 @@ HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 		Swizzle_Pointer(&RadSite);
 		Swizzle_Pointer(&Rubble);
 
-		if (Overlay == OVERLAY_CRATE || Overlay == OVERLAY_WATER_CRATE) {
-			Overlay = OVERLAY_NONE;
-			OverlayData = 0;
-		}
-
 		result = S_OK;
 	}
 	return(result);
@@ -3010,17 +3038,18 @@ HRESULT STDMETHODCALLTYPE CellClass::Save(IStream * stream, BOOL cleardirty)
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
+		if (FAILED(save::Write(stream, FoggedObjects != nullptr))) return STG_E_WRITEFAULT;
 		if (FoggedObjects != NULL) {
 			int count = FoggedObjects->Count();
-			result = stream->Write(&count, sizeof(count), NULL);
+			result = save::WriteCount(stream, count);
 			if (FAILED(result)) {
 				return(result);
 			}
 
 			for (int i = 0; i < count; i++) {
-				result = stream->Write(&(*FoggedObjects)[i], sizeof((*FoggedObjects)[i]), NULL);
+				result = save::Write(stream, (*FoggedObjects)[i]);
 				if (FAILED(result)) {
-					return(S_OK);
+					return(result);
 				}
 			}
 		}
@@ -3230,29 +3259,19 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 		blue_tint = NORMAL_LIGHT * Scen->NormalLighting.BlueTint / 100;
 		ambient = 0;
 
-		for (int i = 0; i < LightSources.Count(); i++) {
-			LightSourceClass * light = LightSources[i];
-			if (light->Is_Enabled() && Options.DetailLevel >= light->DetailLevel) {
-				Coord cc = Cell_Coord();
-				unsigned int dx = cc.X - ((Coord)light->Position).X;
-				unsigned int dy = cc.Y - ((Coord)light->Position).Y;
-				unsigned int visibility = light->Visibility;
-				if (dx * dx + dy * dy <= visibility * visibility) {
-					dx = cc.X - ((Coord)light->Position).X;
-					double fdx = (int)dx;
-					dy = cc.Y - ((Coord)light->Position).Y;
-					double fdy = (int)dy;
-					unsigned int dist = (unsigned int)fastmath::sqrt(fdx * fdx + fdy * fdy);
-					if (dist <= visibility) {
-						int num = (NORMAL_LIGHT * visibility - NORMAL_LIGHT * dist) / visibility;
-						ambient += (num * light->Intensity) / NORMAL_LIGHT;
-						red_tint += (num * light->RedTint) / NORMAL_LIGHT;
-						green_tint += (num * light->GreenTint) / NORMAL_LIGHT;
-						blue_tint += (num * light->BlueTint) / NORMAL_LIGHT;
-					}
-				}
-			}
+		const Coord center = Cell_Coord();
+		TerrainLight::Contribution local;
+		for (int i = 0; i < LightSources.Count(); ++i) {
+			const auto *light = LightSources[i];
+			if (!light || !light->Is_Enabled() || Options.DetailLevel < light->DetailLevel) continue;
+			const int amount = TerrainLight::Falloff(center.X - light->Position.X,
+				center.Y - light->Position.Y, light->Visibility);
+			if (amount) local.Add(*light, amount);
 		}
+		ambient = local.Ambient;
+		red_tint += local.Red;
+		green_tint += local.Green;
+		blue_tint += local.Blue;
 
 		brightness += ambient;
 		alt_brightness = brightness;
@@ -3261,7 +3280,7 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 			brightness += Height * Scen->IonLighting.LevelLight - Scen->IonLighting.GroundLight;
 			alt_brightness += (Height + BRIDGE_CELL_HEIGHT) * Scen->IonLighting.LevelLight - Scen->IonLighting.GroundLight;
 		} else if (PsyDom::Active()) {
-			brightness += Height * Scen->NukeLighting.LevelLight - Scen->DominatorLighting.GroundLight;
+			brightness += Height * Scen->DominatorLighting.LevelLight - Scen->DominatorLighting.GroundLight;
 			alt_brightness += (Height + BRIDGE_CELL_HEIGHT) * Scen->DominatorLighting.LevelLight - Scen->DominatorLighting.GroundLight;
 		} else if (NukeFlash::IsFadingIn()) {
 			brightness += Height * Scen->NukeLighting.LevelLight - Scen->NukeLighting.GroundLight;
@@ -3829,7 +3848,7 @@ bool CellClass::Is_Tile_Cliff(void) const
 	}
 
 	if (IS_TILE_IN_VALID_SET(CliffRamps, CLIFF_RAMPS_COUNT)) return(true);
-	if (IS_TILE_IN_VALID_SET(WaterCaves, WATER_CAVES_COUNT)) return(true);
+	if (IS_TILE_IN_VALID_SET(WaterCaves, WaterCaveTileSets)) return(true);
 	if (IS_TILE_IN_VALID_SET(BridgeSet, BRIDGE_COUNT)) return(true);
 	if (IS_TILE_IN_VALID_SET(TrainBridgeSet, TRAIN_BRIDGE_COUNT)) return(true);
 	if (IS_TILE_IN_VALID_SET(DestroyableCliffs, DESTROYABLE_CLIFFS_COUNT)) return(true);
@@ -4269,8 +4288,9 @@ bool CellClass::Place_Tiberium(TiberiumType tib, int data)
 			} else {
 				new OverlayClass(OverlayTypes[tiberium->Overlay->HeapID + Random_Pick(0, 11)], Fetch_CellID());
 			}
-			tiberium->Queue_Growth(CellID);
 			OverlayData = data;
+			if (OverlayData >= tiberium->FrameCount - 1) tiberium->Queue_Spread(CellID);
+			else tiberium->Queue_Growth(CellID);
 			Register_For_Redraw();
 			return(true);
 		}
@@ -4576,5 +4596,3 @@ template TRect<int> const Union<int>(TRect<int> const &, TRect<int> const &);
 
 // TEMPLATE: GAMEMD 0x00488080
 // ??0?$VectorClass@PAVFoggedObjectClass@@@@QAE@HPBQAVFoggedObjectClass@@@Z
-
-extern int const ShroudTransparent = 0xFE;

@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "saverefs.h"
 #include "geometry.h"
 #include "radio.h"
 
@@ -173,26 +174,18 @@ void RadioClass::Compute_CRC(CRCEngine & crc) const
 HRESULT STDMETHODCALLTYPE RadioClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		int count;
-		new (&RadioLinks) VectorClass<TechnoClass *>(0);
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (SUCCEEDED(result)) {
-			RadioLinks.Resize(count);
-			int i;
-			for (i = 0; i < count; i++) {
-				TechnoClass * link;
-				result = stream->Read(&link, sizeof(link), NULL);
-				if (FAILED(result)) return result;
-				RadioLinks[i] = link;
-			}
-			for (i = 0; i < count; i++) {
-				Swizzle_Pointer(&RadioLinks[i]);
-			}
-			result = S_OK;
-		}
+	if (FAILED(result)) return result;
+	int count;
+	result = save::ReadReferenceCount(stream, count);
+	if (FAILED(result) || !count) return save::Error(stream);
+	RadioLinks.Clear();
+	if (!RadioLinks.Resize(count)) return save::Error(stream, E_OUTOFMEMORY);
+	for (int i = 0; i < count; ++i) RadioLinks[i] = nullptr;
+	for (int i = 0; i < count; ++i) {
+		result = save::ReadReference(stream, RadioLinks[i]);
+		if (FAILED(result)) return result;
 	}
-	return result;
+	return S_OK;
 }
 
 // FUNCTION: GAMEMD 0x0065AC40
@@ -201,10 +194,10 @@ HRESULT STDMETHODCALLTYPE RadioClass::Save(IStream * stream, BOOL cleardirty)
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int count = RadioLinks.Length();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (SUCCEEDED(result)) {
 			for (int i = 0; i < count; i++) {
-				result = stream->Write(&RadioLinks[i], sizeof(TechnoClass *), NULL);
+				result = save::Write(stream, RadioLinks[i]);
 				if (FAILED(result)) return result;
 			}
 			result = S_OK;

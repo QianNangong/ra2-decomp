@@ -15,6 +15,7 @@ template<class T> class DynamicVectorClass;
 
 class EMPulseClass : public AbstractClass
 {
+	friend struct SaveFields;
 		typedef AbstractClass BASECLASS;
 
 	public:

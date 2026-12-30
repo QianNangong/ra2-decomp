@@ -22,6 +22,7 @@ class TechnoTypeClass;
 
 class SidebarClass : public PowerClass
 {
+	friend struct SaveFields;
 		typedef PowerClass BASECLASS;
 
 	public:

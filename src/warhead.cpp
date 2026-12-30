@@ -295,8 +295,6 @@ HRESULT STDMETHODCALLTYPE WarheadTypeClass::Load(IStream * stream)
 	DebrisMaximums.Clear();
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) WarheadTypeClass(NoInitClass());
-
 		ExplosionSet.Load(stream);
 		DebrisTypes.Load(stream);
 		DebrisMaximums.Load(stream);

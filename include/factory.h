@@ -15,6 +15,7 @@ class TechnoClass;
 
 class FactoryClass : public AbstractClass, private StageClass
 {
+	friend struct SaveFields;
 		friend class HouseClass;
 
 		typedef AbstractClass BASECLASS;

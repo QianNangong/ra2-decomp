@@ -182,8 +182,6 @@ HRESULT STDMETHODCALLTYPE IsometricTileClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) IsometricTileClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 	}
 	return(result);
@@ -192,11 +190,7 @@ HRESULT STDMETHODCALLTYPE IsometricTileClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x005439F0
 HRESULT STDMETHODCALLTYPE IsometricTileClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x00543A10

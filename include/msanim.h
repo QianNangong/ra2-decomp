@@ -15,6 +15,7 @@
 #include "draw.hh"
 
 class ConvertClass;
+class FileClass;
 class Wstring;
 class MSFont;
 class MSAnim;
@@ -28,6 +29,7 @@ class SHPStruct
 {
 	public:
 		~SHPStruct(void);
+		static SHPStruct * Load_Allocated(FileClass &file);
 		void Load(void);
 		void Unload(void);
 		SHPStruct * GetData(void);

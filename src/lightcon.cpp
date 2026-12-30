@@ -36,17 +36,6 @@ bool _default_mask[256] = {
 	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
 	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
 };
-extern DSurfaceColorMode PrimaryColorMode;
-
-extern "C" {
-	void __cdecl Adjust_Color_555(void * palette, void * translator, int red, int green, int blue, int intensity, bool * mask);
-	void __cdecl Adjust_Color_556(void * palette, void * translator, int red, int green, int blue, int intensity, bool * mask);
-	void __cdecl Adjust_Color_565(void * palette, void * translator, int red, int green, int blue, int intensity, bool * mask);
-	void __cdecl Adjust_Color_655(void * palette, void * translator, int red, int green, int blue, int intensity, bool * mask);
-}
-
-
-
 // SYNTHETIC: GAMEMD 0x00555B90 SYMBOL
 // _$E3
 // SYNTHETIC: GAMEMD 0x00555BB0 SYMBOL
@@ -94,10 +83,6 @@ LightConvertClass::LightConvertClass(PaletteClass const & artpalette, PaletteCla
 	if (IntensityLevels >= 1) {
 		if (tint_mask == NULL) {
 			TintMask = _default_mask;
-		}
-
-		if (PrimaryColorMode == COLORMODE_INVALID) {
-			PrimaryColorMode = (DSurfaceColorMode)DSurface::Get_Primary_Color_Mode();
 		}
 
 		if (IonStormClass::Is_Ion_Storm_Active()) {
@@ -188,7 +173,7 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 		int green_step = (int)((double)(NORMAL_LIGHT * green_tint) * (65536.0 / (double)(NORMAL_LIGHT * NORMAL_LIGHT)));
 		int blue_step = (int)((double)(NORMAL_LIGHT * blue_tint) * (65536.0 / (double)(NORMAL_LIGHT * NORMAL_LIGHT)));
 
-		unsigned short * translator = (unsigned short *)IntensityTranslator;
+		Pixel32 * translator = IntensityTranslator;
 
 		int level_count = IntensityLevels - 1;
 
@@ -210,7 +195,7 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 					interp_red = (2 * level * red_step) / level_count;
 					interp_green = (2 * level * green_step) / level_count;
 					interp_blue = (2 * level * blue_step) / level_count;
-					if (level > max_level) {
+					if (max_level == 0 || level > max_level) {
 						interp_intensity = 0x10000;
 					} else {
 						interp_intensity = (level * 0x10000) / max_level;
@@ -222,47 +207,15 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 					interp_intensity = 0x10000;
 				}
 
-				switch (PrimaryColorMode) {
-					case COLORMODE_555:
-						Adjust_Color_555((void *)ArtPalette, translator, interp_red, interp_green, interp_blue, interp_intensity, TintMask);
-						translator += PaletteClass::COLOR_COUNT;
-						break;
-
-					case COLORMODE_556:
-						Adjust_Color_556((void *)ArtPalette, translator, interp_red, interp_green, interp_blue, interp_intensity, TintMask);
-						translator += PaletteClass::COLOR_COUNT;
-						break;
-
-					case COLORMODE_565:
-						Adjust_Color_565((void *)ArtPalette, translator, interp_red, interp_green, interp_blue, interp_intensity, TintMask);
-						translator += PaletteClass::COLOR_COUNT;
-						break;
-
-					case COLORMODE_655:
-						Adjust_Color_655((void *)ArtPalette, translator, interp_red, interp_green, interp_blue, interp_intensity, TintMask);
-						translator += PaletteClass::COLOR_COUNT;
-						break;
-
-					default:
-						*translator = 0;
-						translator++;
-						for (int i = 1; i < PaletteClass::COLOR_COUNT; i++) {
-							if (TintMask[i]) {
-								red_tint   = (interp_red   * (unsigned char)(*ArtPalette)[i].Get_Red()) >> 16;
-								green_tint = (interp_green * (unsigned char)(*ArtPalette)[i].Get_Green()) >> 16;
-								blue_tint  = (interp_blue   * (unsigned char)(*ArtPalette)[i].Get_Blue()) >> 16;
-							} else {
-								red_tint   = (interp_intensity * (unsigned char)(*ArtPalette)[i].Get_Red()) >> 16;
-								green_tint = (interp_intensity * (unsigned char)(*ArtPalette)[i].Get_Green()) >> 16;
-								blue_tint  = (interp_intensity * (unsigned char)(*ArtPalette)[i].Get_Blue()) >> 16;
-							}
-							red_tint = MIN(red_tint, 255);
-							green_tint = MIN(green_tint, 255);
-							blue_tint = MIN(blue_tint, 255);
-							*translator = DSurface::Build_Hicolor_Pixel(red_tint, green_tint, blue_tint);
-							translator++;
-						}
-						break;
+				*translator++ = 0;
+				for (int i = 1; i < PaletteClass::COLOR_COUNT; ++i) {
+					const RGBClass & rgb = (*ArtPalette)[i];
+					const auto scale = [&](unsigned component, int tint) {
+						const int factor = TintMask[i] ? tint : interp_intensity;
+						return std::clamp(int((static_cast<long long>(component) * factor) >> 16), 0, 255);
+					};
+					*translator++ = Pack_RGB32(scale(rgb.Get_Red(), interp_red),
+						scale(rgb.Get_Green(), interp_green), scale(rgb.Get_Blue(), interp_blue));
 				}
 			}
 		}
@@ -274,5 +227,3 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 LightConvertClass::~LightConvertClass(void)
 {
 }
-
-DSurfaceColorMode PrimaryColorMode = COLORMODE_INVALID;

@@ -20,6 +20,8 @@ class LightConvertClass;
 class BulletClass;
 class HouseClass;
 
+class BuildingClass;
+
 class AnimClass : public ObjectClass, public StageClass
 {
 		typedef ObjectClass BASECLASS;
@@ -37,6 +39,7 @@ class AnimClass : public ObjectClass, public StageClass
 		Coord FlamingGuyCoords;
 		int FlamingGuyRetries;
 		bool IsBuildingAnim;
+		BuildingClass * ParentBuilding = nullptr;
 		bool UnderTemporal;
 		bool Paused;
 		bool Unpaused;
@@ -118,6 +121,7 @@ class AnimClass : public ObjectClass, public StageClass
 		bool Is_Valid_Flaming_Guy_Cell(Cell const & cell);
 		void Set_Attached_Bullet(BulletClass * bullet);
 		void Set_Owner_House(HouseClass * house);
+		static void Create_Trailer(AnimTypeClass const * type, Coord const & where, HouseClass * owner);
 
 		virtual BounceResultType Bounce_AI(void);
 		virtual int Stage_Count(void) const;

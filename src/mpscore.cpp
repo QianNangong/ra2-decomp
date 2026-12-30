@@ -215,7 +215,7 @@ extern int WestwoodOnline_GameID;
 extern Surface * AlternateSurface;
 void __fastcall Set_Control_Image(HWND item, Surface * surface);
 void __fastcall Inset_Rect(Rect * rect, int dx, int dy);
-void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned short color, int alpha);
+void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned int color, int alpha);
 Surface * __fastcall Get_MP_Score_Bar(int index);
 
 static int MPScoreControls[MAX_MULTI_NAMES][5] = {

@@ -27,6 +27,7 @@ class RandomClass {
 };
 
 class Random2Class {
+	friend struct SaveFields;
 	public:
 		Random2Class(unsigned seed=0);
 

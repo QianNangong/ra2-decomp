@@ -298,7 +298,7 @@ static int AUD_lock_buffer(AUD_DRV_CHAN * ci, unsigned long pos, unsigned long t
 
 retry:
 	if ((retval = ci->dsbuf->Lock(pos, transfer, (void **)dst, bytes1, (void **)dst2, bytes2, 0)) != DS_OK) {
-		if (retval = DSERR_BUFFERLOST) {
+		if (retval == DSERR_BUFFERLOST) {
 			if (!AUD_restore_buffer(ci)) {
 				DebugString("Failed to restore buffer\n");
 				return FALSE;

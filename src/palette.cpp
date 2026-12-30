@@ -96,7 +96,9 @@ int PaletteClass::Closest_Color(RGBClass const & rgb) const
 	return(closest);
 }
 
-#include "filesystem.h"
+#include "ccfile.h"
+#include "lightcon.h"
+#include <cstdio>
 #include "intensty.hh"
 
 char const * SnowExtension = "SNO";
@@ -148,7 +150,7 @@ void SchemeNode::Release(void)
 	}
 }
 
-int SchemeHash(char const * str);
+int SchemeHash(HashString const &key);
 
 class SchemeLibrary
 {
@@ -237,18 +239,19 @@ static inline bool Add_Node(HashTableClass<HashString, V> * table, HashString co
 DynamicVectorClass<ColorScheme *> * __fastcall
 ColorScheme::GeneratePalette(char const *name)
 {
-	SchemeLibrary *library = Library();
-	DynamicVectorClass<ColorScheme *> *schemes = library->Lookup(name);
-	if (schemes != NULL) {
-		return schemes;
-	}
-	TheSchemeLibrary->Add(name);
-	return TheSchemeLibrary->Lookup(name);
+	if (!name || !*name || strnlen(name, sizeof(HashString::Str)) >= sizeof(HashString::Str)) return nullptr;
+	auto *library = Library();
+	auto **node = library->Table->Find(HashString(name));
+	// Missing custom palettes are cached until Set_Mode reloads the theater.
+	if (node && *node) return (*node)->Schemes;
+	library->Add(name);
+	return library->Lookup(name);
 }
 
 // FUNCTION: GAMEMD 0x00626660
-int SchemeHash(char const * str)
+int SchemeHash(HashString const &key)
 {
+	auto str = reinterpret_cast<unsigned char const *>(key.Str);
 	int hash = 0;
 	while (*str) {
 		hash = (*str++ + hash * 26) % 31;
@@ -256,19 +259,22 @@ int SchemeHash(char const * str)
 	return(hash);
 }
 
+DynamicVectorClass<ColorScheme *> * __fastcall GetPaletteSchemesFromIterator(HashIterator *it, const char **name)
+{
+	if (!TheSchemeLibrary || !it) return nullptr;
+	while (auto *key = TheSchemeLibrary->Table->Next(it)) {
+		auto **node = TheSchemeLibrary->Table->Find(*key);
+		if (!node || !*node || !(*node)->Schemes) continue;
+		if (name) *name = (*node)->Name;
+		return (*node)->Schemes;
+	}
+	return nullptr;
+}
+
 // FUNCTION: GAMEMD 0x00626690
 DynamicVectorClass<ColorScheme *> * __fastcall GetPaletteSchemesFromIterator(HashIterator * it)
 {
-	HashString * key = TheSchemeLibrary->Table->Next(it);
-	if (key == NULL) {
-		return(NULL);
-	}
-	SchemeNode ** node = TheSchemeLibrary->Table->Find(*key);
-	if (node == NULL) {
-		return(NULL);
-	}
-	SchemeNode * entry = *node;
-	return(entry->Schemes);
+	return GetPaletteSchemesFromIterator(it, nullptr);
 }
 
 // FUNCTION: GAMEMD 0x006267A0
@@ -286,7 +292,7 @@ void SchemeLibrary_Free(void)
 	SchemeLibrary * library = Library();
 	int count = library->Names->Count();
 	for (int index = 0; index < count; index++) {
-		delete (*TheSchemeLibrary->Names)[index];
+		delete[] (*TheSchemeLibrary->Names)[index];
 	}
 	TheSchemeLibrary->Names->Clear();
 	TheSchemeLibrary->Colors->Clear();
@@ -296,7 +302,8 @@ void SchemeLibrary_Free(void)
 void __fastcall SchemeLibrary_Add(char const * name, HSVClass const & color)
 {
 	Library();
-	char * copy = new char[256];
+	if (!name) return;
+	char * copy = new char[strlen(name) + 1];
 	strcpy(copy, name);
 	TheSchemeLibrary->Names->Add(copy);
 	TheSchemeLibrary->Colors->Add(color);
@@ -321,16 +328,7 @@ class PaletteSchemeIterator
 
 	DynamicVectorClass<ColorScheme *> *Next()
 	{
-		HashString *key = TheSchemeLibrary->Table->Next(&Position);
-		if (key == NULL)
-			return NULL;
-
-		SchemeNode **node = TheSchemeLibrary->Table->Find(*key);
-		if (node == NULL)
-			return NULL;
-
-		SchemeNode *entry = *node;
-		return entry->Schemes;
+		return GetPaletteSchemesFromIterator(&Position);
 	}
 
 	HashIterator Position;
@@ -372,7 +370,7 @@ SchemeLibrary::SchemeLibrary(void) :
 	Mode(-1),
 	Names(new DynamicVectorClass<char *>),
 	Colors(new DynamicVectorClass<HSVClass>),
-	Table(new HashTableClass<HashString, SchemeNode *>(10, 31, (int (__fastcall *)(HashString const &))SchemeHash))
+	Table(new HashTableClass<HashString, SchemeNode *>(10, 31, SchemeHash))
 {
 }
 
@@ -410,23 +408,15 @@ DynamicVectorClass<ColorScheme *> * SchemeLibrary::Lookup(char const * name)
 // FUNCTION: GAMEMD 0x00627590
 DynamicVectorClass<ColorScheme *> * SchemeLibrary::Generate(char const * name)
 {
-	if (Mode == -1) {
-		return(NULL);
-	}
-
+	if (Mode < 0 || Mode >= THEATER_COUNT) return nullptr;
 	char path[256];
-	strcpy(path, name);
-	strcat(path, Theaters[Mode].Suffix);
-	strcat(path, ".");
-	strcat(path, PaletteExtension);
+	const int n = std::snprintf(path, sizeof(path), "%s%s.%s", name, Theaters[Mode].Suffix, PaletteExtension);
+	if (n <= 0 || n >= sizeof(path)) return nullptr;
 	strupr(path);
 
 	PaletteClass pal;
-	void const * file = FileSystem::LoadFile(path, false);
-	if (file == NULL) {
-		return(NULL);
-	}
-	memcpy(&pal, file, sizeof(pal));
+	CCFileClass file(path);
+	if (!file.Is_Available() || file.Size() < sizeof(pal) || file.Read(&pal, sizeof(pal)) != sizeof(pal)) return nullptr;
 
 	for (int slot = 0; slot < ARRAY_SIZE(pal); slot++) {
 		RGBClass & entry = pal[slot];
@@ -446,6 +436,15 @@ DynamicVectorClass<ColorScheme *> * SchemeLibrary::Generate(char const * name)
 		schemes->Add(scheme);
 		scheme = new ColorScheme(id, base, pal, GamePalette, DRAWER_INTENSITY_LEVELS, false);
 		scheme->ID = index * 2 + 1;
+		// Palettes first used after a map tint inherit the active tint immediately.
+		if (index * 2 + 1 < ColorSchemes.Count() && ColorSchemes[index * 2 + 1]) {
+			const auto *current = ColorSchemes[index * 2 + 1]->Converter;
+			if (current && scheme->Converter) {
+				scheme->Converter->Apply_Tint(current->NormalRedTint, current->NormalGreenTint, current->NormalBlueTint, false);
+				if (current->UseIonLighting)
+					scheme->Converter->Apply_Tint(current->IonRedTint, current->IonGreenTint, current->IonBlueTint, true);
+			}
+		}
 		schemes->Add(scheme);
 	}
 	return(schemes);
@@ -456,7 +455,7 @@ void SchemeLibrary::Add(char const *name)
 {
 	DynamicVectorClass<ColorScheme *> *schemes = Generate(name);
 	SchemeNode *node = new SchemeNode(name, schemes);
-	Add_Node(Table, name, node);
+	if (!Add_Node(Table, name, node)) delete node;
 }
 
 // FUNCTION: GAMEMD 0x00627A10

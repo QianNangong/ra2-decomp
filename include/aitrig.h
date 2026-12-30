@@ -45,6 +45,7 @@ class CRCEngine;
 
 class AITriggerTypeClass : public AbstractTypeClass
 {
+	friend struct SaveFields;
 		typedef AbstractTypeClass BASECLASS;
 
 	public:

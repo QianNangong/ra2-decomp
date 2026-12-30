@@ -264,8 +264,6 @@ HRESULT STDMETHODCALLTYPE BulletTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) BulletTypeClass(NoInitClass());
-
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
 		Swizzle_Pointer(&Trailer);
@@ -280,11 +278,7 @@ HRESULT STDMETHODCALLTYPE BulletTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0046C730
 HRESULT STDMETHODCALLTYPE BulletTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x0046C750

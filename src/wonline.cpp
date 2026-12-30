@@ -5,6 +5,7 @@
 
 #define RA2_OWN_GEOMETRY_SENTINELS
 #include "always.h"
+#include "d2d_display.h"
 #include "firewall.h"
 #include "ipxaddr.h"
 #include <windows.h>
@@ -3051,7 +3052,7 @@ void __fastcall Draw_Player_List(int keep_selection, bool refresh_all)
 				g_UserLocales.getValue(ladder_name, locale);
 				if (locale) {
 					WideWstring locale_name = Locale_Name(locale);
-					swprintf(localestring, L"(%hs)", locale_name.get());
+					swprintf(localestring, L"(%ls)", locale_name.get());
 				}
 			}
 			if (g_ActiveLadder->getValue(ladder_name, ladder)) {
@@ -3675,7 +3676,8 @@ public:
 			if (g_CurrentChannel.type == CHANNELTYPE_CHAT && (g_UserListSortMode == USERSORT_RANK || g_UserListSortMode == USERSORT_RANK_REVERSED)) {
 				int count = g_UserList.length();
 				User user;
-				for (int i = 0; i < count; i++) {
+				int i = 0;
+				for (; i < count; i++) {
 					g_UserList.get(user, i);
 					if (stricmp((char *)temp->login_name, (char *)user.name) == 0) {
 						break;
@@ -4326,7 +4328,7 @@ public:
 					g_pChat->GetGametypeInfo(type, g_ListIconHeight, &bitmap, &bytes, &name, &url);
 					char bitmap_name[64];
 					sprintf(bitmap_name, "gt%d.bmp", type);
-					SurfaceCache.CacheBMP(bitmap_name, bitmap, bytes, 2);
+					SurfaceCache.CacheBMP(bitmap_name, bitmap, bytes);
 					token = strtok(NULL, ",");
 				}
 				delete[] buffer;
@@ -5622,9 +5624,9 @@ public:
 					int division = value / WOL_LOBBY_NUM;
 					int remainder = value % WOL_LOBBY_NUM;
 					if (division == 0)
-						sprintf(name, "%s", g_Lobbies[remainder]);
+						snprintf(name, sizeof(name), "%ls", g_Lobbies[remainder]);
 					else
-						sprintf(name, "%s %d", g_Lobbies[remainder], division + 1);
+						snprintf(name, sizeof(name), "%ls %d", g_Lobbies[remainder], division + 1);
 				}
 			} else {
 				if (g_BuddyFindName.length() > 0) {
@@ -6098,12 +6100,12 @@ public:
 			int copy = lobby / WOL_LOBBY_NUM;
 			int slot = lobby % WOL_LOBBY_NUM;
 			if (copy == 0) {
-				sprintf(_kickmessage, "%s", g_Lobbies[slot]);
+				snprintf(_kickmessage, sizeof(_kickmessage), "%ls", g_Lobbies[slot]);
 			} else {
-				sprintf(_kickmessage, "%s %d", g_Lobbies[slot], copy + 1);
+				snprintf(_kickmessage, sizeof(_kickmessage), "%ls %d", g_Lobbies[slot], copy + 1);
 			}
 		} else {
-			sprintf(_kickmessage, "%s", channel->name);
+			snprintf(_kickmessage, sizeof(_kickmessage), "%s", channel->name);
 		}
 		if (kicked->flags & CHAT_USER_MYSELF) {
 			WideWstring wide;
@@ -10122,13 +10124,8 @@ BOOL CALLBACK WOL_Game_Options_Proc(HWND window, UINT message, WPARAM wparam, LP
 		HWND tooltip = GetDlgItem(window, IDC_TOOLTIP_TEXT);
 		if (!tooltip)
 			goto host_unhandled;
-		POINT point;
-		point.x = LOWORD(lparam);
-		point.y = HIWORD(lparam);
-		RECT bounds;
-		GetWindowRect(window, &bounds);
-		point.x -= bounds.left;
-		point.y -= bounds.top;
+		POINT point = Display::LogicalScreenPoint(lparam);
+		ScreenToClient(window, &point);
 		WideWstring text;
 		HWND child = ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE);
 		if (child) {
@@ -10849,11 +10846,8 @@ BOOL CALLBACK WOL_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 	case WM_NCHITTEST: {
 		HWND label = GetDlgItem(window, IDC_TOOLTIP_TEXT);
 		if (!label) return FALSE;
-		RECT rect;
-		POINT point = {LOWORD(lparam), HIWORD(lparam)};
-		GetWindowRect(window, &rect);
-		point.x -= rect.left;
-		point.y -= rect.top;
+		POINT point = Display::LogicalScreenPoint(lparam);
+		ScreenToClient(window, &point);
 		WideWstring text;
 		HWND control = ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE);
 		if (control) {
@@ -11899,7 +11893,8 @@ unsigned char __fastcall Start_Talking_To(int partner, int tag, int retries)
 					if (peek_packet >= Ipx.Global_Num_Receive()) {
 						peek_packet = 0;
 					}
-					if (Ipx.Peek_Global_Message(peek_packet, (int)&receive_packet, (int)&packet_len, (int)&address, (int)&product_id, NULL) && product_id == IPXGlobalConnClass::COMMAND_AND_CONQUER4) {
+					packet_len = sizeof(receive_packet);
+					if (Ipx.Peek_Global_Message(peek_packet, &receive_packet, &packet_len, &address, &product_id, NULL) && product_id == IPXGlobalConnClass::COMMAND_AND_CONQUER4) {
 						if (receive_packet.Command == NET_PING || receive_packet.Command == NET_PORT_PROBE) {
 							if (receive_packet.Command == NET_PORT_PROBE) {
 								DebugString("Got NET_PORT_PROBE packet\n");
@@ -12542,8 +12537,7 @@ bool __fastcall Find_Local_Address(IPXAddressClass * address)
 
 void __fastcall WideToCharString(char * dest, wchar_t const * src, int count);
 
-bool __fastcall Get_File_From_Host(char * name, int type, bool show_progress);
-bool Send_Remote_File(char const * file_name, int gametype, bool send_to_all, bool show_progress);
+#include "sendfile.h"
 void Clear_Starting_Points(void);
 
 // FUNCTION: GAMEMD 0x00795CD0
@@ -12704,12 +12698,12 @@ int __fastcall Negotiate_Scenario_Transfer(bool go)
 				while (WS_Destroy_Dialog(NULL, 0) == true) {
 				}
 				Clear_Starting_Points();
-				if (!Get_File_From_Host(Session.ScenarioFileName, GAME_INTERNET, true)) {
+				if (!Get_File_From_Host(Session.ScenarioFileName, sizeof(Session.ScenarioFileName), GAME_INTERNET, true, DownloadKind::Scenario)) {
 					result = SCENARIO_TRANSFER_MISMATCH;
 					dont_go = true;
 				} else if (!dont_go && Session.Is_Random_Map()) {
 					char preview_name[16];
-					if (!Get_File_From_Host(preview_name, GAME_INTERNET, true)) {
+					if (!Get_File_From_Host(preview_name, sizeof(preview_name), GAME_INTERNET, true, DownloadKind::RandomImage)) {
 						result = SCENARIO_TRANSFER_MISMATCH;
 						dont_go = true;
 					}
@@ -12779,7 +12773,7 @@ bool Handle_Preview_Download(void)
 	if (g_CurrentChannel.type != CHANNELTYPE_CHAT && g_UserList.length() >= 2 && !Is_Channel_Owner() && !g_GameStarted && Ipx.Global_Num_Receive()) {
 		Call_Back();
 		packet_len = sizeof(packet);
-		if (Ipx.Peek_Global_Message(0, (int)&packet, (int)&packet_len, (int)&sender_address, (int)&product_id, NULL) && packet.Command == NET_PREVIEW_MODE) {
+		if (Ipx.Peek_Global_Message(0, &packet, &packet_len, &sender_address, &product_id, NULL) && packet.Command == NET_PREVIEW_MODE) {
 			HWND dialog = WS_Find_Dialog(IDD_WOL_GUEST);
 			if (dialog) {
 				ShowWindow(GetDlgItem(dialog, IDC_PREVIEW_FRAME), SW_SHOWNORMAL);

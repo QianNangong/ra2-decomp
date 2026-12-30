@@ -185,18 +185,13 @@ HRESULT STDMETHODCALLTYPE ParticleSystemTypeClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x006447E0
 HRESULT STDMETHODCALLTYPE ParticleSystemTypeClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) ParticleSystemTypeClass(NoInitClass());
-	}
-	return(S_OK);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x00644830
 HRESULT STDMETHODCALLTYPE ParticleSystemTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	return(S_OK);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x00644850

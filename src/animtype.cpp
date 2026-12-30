@@ -9,6 +9,7 @@
 #include "object.h"
 #include "globals.h"
 #include "animtype.h"
+#include "msanim.h"
 #include "_mixfile.h"
 #include "_rules.h"
 #include "_theater.h"
@@ -175,11 +176,7 @@ void AnimTypeClass::Init(TheaterType theater)
 		char fullname[_MAX_FNAME+_MAX_EXT];
 		if (!anim->DemandLoad) {
 			if (anim->IsTheater) {
-				if (anim->ImageData != NULL && anim->ImageAllocated) {
-					delete (ShapeSet *)anim->ImageData;
-					anim->ImageAllocated = false;
-				}
-				anim->ImageData = NULL;
+				anim->Release_Image();
 				_makepath(fullname, NULL, NULL, anim->IniName, Theaters[theater].Suffix);
 				anim->ImageData = FileSystem::LoadFile(fullname, true);
 				if (anim->ImageData == NULL) {
@@ -191,11 +188,7 @@ void AnimTypeClass::Init(TheaterType theater)
 			}
 		} else {
 			if (anim->IsTheater || anim->IsNewTheater) {
-				if (anim->ImageData != NULL && anim->ImageAllocated) {
-					delete (ShapeSet *)anim->ImageData;
-					anim->ImageAllocated = false;
-				}
-				anim->ImageData = NULL;
+				anim->Release_Image();
 			}
 		}
 	}
@@ -208,11 +201,7 @@ void AnimTypeClass::Init_Theater(TheaterType theater)
 
 	if (Debug_Map || theater != LastTheater) {
 		if (IsTheater && !DemandLoad) {
-			if (ImageData != NULL && ImageAllocated) {
-				delete (ShapeSet *)ImageData;
-				ImageAllocated = false;
-			}
-			ImageData = NULL;
+			Release_Image();
 			_makepath(fullname, NULL, NULL, IniName, Theaters[theater].Suffix);
 			ImageData = FileSystem::LoadFile(fullname, true);
 		} else if (IsNewTheater) {
@@ -230,11 +219,7 @@ void AnimTypeClass::Load_Image(TheaterType theater)
 		if (IsTheater) {
 			Fetch_Normal_Image();
 		} else {
-			if (ImageData != NULL && ImageAllocated) {
-				delete (ShapeSet *)ImageData;
-				ImageAllocated = false;
-			}
-			ImageData = NULL;
+			Release_Image();
 			_makepath(fullname, NULL, NULL, *GraphicName != '\0' ? Graphic_Name() : IniName, ".SHP");
 			Theater_Name_Fixup(fullname, theater);
 			ImageData = FileSystem::LoadFile(fullname, true);
@@ -266,7 +251,7 @@ void AnimTypeClass::Load_Image(TheaterType theater)
 // FUNCTION: GAMEMD 0x00427C90
 char const * AnimTypeClass::Name_From(AnimType anim)
 {
-	if ((unsigned)anim > (unsigned)AnimTypes.Count()) return("");
+	if ((unsigned)anim >= (unsigned)AnimTypes.Count()) return("");
 
 	return(AnimTypes[anim]->IniName);
 }
@@ -419,8 +404,6 @@ HRESULT STDMETHODCALLTYPE AnimTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) AnimTypeClass(NoInitClass());
-
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
 
@@ -450,11 +433,7 @@ HRESULT STDMETHODCALLTYPE AnimTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x00428970
 HRESULT STDMETHODCALLTYPE AnimTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 
@@ -531,13 +510,13 @@ void const * AnimTypeClass::Get_Image_Data(void) const
 		}
 
 		CCFileClass file(fullname);
-		((void const *&)ImageData) = Load_Alloc_Data(file);
+		((void const *&)ImageData) = SHPStruct::Load_Allocated(file);
 		if (ImageData != NULL) {
 			((bool &)ImageAllocated) = true;
 		} else {
 			Generic_Theater_Name(fullname);
 			CCFileClass file2(fullname);
-			((void const *&)ImageData) = Load_Alloc_Data(file2);
+			((void const *&)ImageData) = SHPStruct::Load_Allocated(file2);
 			if (ImageData != NULL) {
 				((bool &)ImageAllocated) = true;
 			}
@@ -554,9 +533,7 @@ void AnimTypeClass::Free_Image(void)
 {
 	if (DemandLoad && ImageData != NULL && IsFreeAfterPlaying) {
 		DebugString("Freeing loaded image for %s\n", Full_Name());
-		delete (char *)ImageData;
-		ImageData = NULL;
-		ImageAllocated = false;
+		Release_Image();
 	}
 }
 

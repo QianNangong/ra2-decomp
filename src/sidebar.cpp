@@ -563,7 +563,9 @@ void SidebarClass::Init_IO(void)
 				}
 
 				DiplomacyNumHouses++;
-				DiplomacyHouses[DiplomacyNumHouses] = Nth_Valid_House(DiplomacyNumHouses);
+				if (DiplomacyNumHouses < ARRAY_SIZE(DiplomacyHouses)) {
+					DiplomacyHouses[DiplomacyNumHouses] = Nth_Valid_House(DiplomacyNumHouses);
+				}
 			}
 		}
 		IsLadderUpdated = 0;
@@ -648,29 +650,34 @@ void SidebarClass::DisposeOfArt(void)
 {
 	BASECLASS::DisposeOfArt();
 
-	if (SidebarSIDE1ShapeAllocated) { delete (unsigned char *)SidebarShape; SidebarSIDE1ShapeAllocated = false; }
-	if (SidebarSIDE2ShapeAllocated) { delete (unsigned char *)SidebarMiddleShape; SidebarSIDE2ShapeAllocated = false; }
-	if (SidebarSIDE3ShapeAllocated) { delete (unsigned char *)SidebarBottomShape; SidebarSIDE3ShapeAllocated = false; }
-	if (SidebarADDONShapeAllocated) { delete SidebarADDONShape; SidebarADDONShapeAllocated = false; }
-	if (SidebarAnimationLayer1Allocated) { delete SidebarAnimationLayer1; SidebarAnimationLayer1Allocated = false; }
-	if (SidebarAnimationLayer2Allocated) { delete SidebarAnimationLayer2; SidebarAnimationLayer2Allocated = false; }
-	if (SidebarAnimationLayer3Allocated) { delete SidebarAnimationLayer3; SidebarAnimationLayer3Allocated = false; }
-	if (SidebarGCLOCK2ShapeAllocated) { delete FileSystem::GCLOCK2_SHP; SidebarGCLOCK2ShapeAllocated = false; }
-	if (SidebarOBSALLIShapeAllocated) { delete SidebarOBSALLIShape; SidebarOBSALLIShapeAllocated = false; }
-	if (SidebarOBSSOVIShapeAllocated) { delete SidebarOBSSOVIShape; SidebarOBSSOVIShapeAllocated = false; }
-	if (SidebarOBSYURIShapeAllocated) { delete SidebarOBSYURIShape; SidebarOBSYURIShapeAllocated = false; }
-	if (SidebarRANIShapeAllocated) { delete SidebarRANIShape; SidebarRANIShapeAllocated = false; }
-	if (SidebarUSAIShapeAllocated) { delete SidebarUSAIShape; SidebarUSAIShapeAllocated = false; }
-	if (SidebarJAPIShapeAllocated) { delete SidebarJAPIShape; SidebarJAPIShapeAllocated = false; }
-	if (SidebarFRAIShapeAllocated) { delete SidebarFRAIShape; SidebarFRAIShapeAllocated = false; }
-	if (SidebarGERIShapeAllocated) { delete SidebarGERIShape; SidebarGERIShapeAllocated = false; }
-	if (SidebarGBRIShapeAllocated) { delete SidebarGBRIShape; SidebarGBRIShapeAllocated = false; }
-	if (SidebarDJBIShapeAllocated) { delete SidebarDJBIShape; SidebarDJBIShapeAllocated = false; }
-	if (SidebarARBIShapeAllocated) { delete SidebarARBIShape; SidebarARBIShapeAllocated = false; }
-	if (SidebarLATIShapeAllocated) { delete SidebarLATIShape; SidebarLATIShapeAllocated = false; }
-	if (SidebarRUSIShapeAllocated) { delete SidebarRUSIShape; SidebarRUSIShapeAllocated = false; }
-	if (SidebarOBSIShapeAllocated) { delete SidebarOBSIShape; SidebarOBSIShapeAllocated = false; }
-	if (SidebarYRIIShapeAllocated) { delete SidebarYRIIShape; SidebarYRIIShapeAllocated = false; }
+	auto release = [](auto &shape, bool &owned) {
+		if (owned) delete[] reinterpret_cast<const char *>(shape);
+		shape = nullptr;
+		owned = false;
+	};
+	release(SidebarShape, SidebarSIDE1ShapeAllocated);
+	release(SidebarMiddleShape, SidebarSIDE2ShapeAllocated);
+	release(SidebarBottomShape, SidebarSIDE3ShapeAllocated);
+	release(SidebarADDONShape, SidebarADDONShapeAllocated);
+	release(SidebarAnimationLayer1, SidebarAnimationLayer1Allocated);
+	release(SidebarAnimationLayer2, SidebarAnimationLayer2Allocated);
+	release(SidebarAnimationLayer3, SidebarAnimationLayer3Allocated);
+	release(FileSystem::GCLOCK2_SHP, SidebarGCLOCK2ShapeAllocated);
+	release(SidebarOBSALLIShape, SidebarOBSALLIShapeAllocated);
+	release(SidebarOBSSOVIShape, SidebarOBSSOVIShapeAllocated);
+	release(SidebarOBSYURIShape, SidebarOBSYURIShapeAllocated);
+	release(SidebarRANIShape, SidebarRANIShapeAllocated);
+	release(SidebarUSAIShape, SidebarUSAIShapeAllocated);
+	release(SidebarJAPIShape, SidebarJAPIShapeAllocated);
+	release(SidebarFRAIShape, SidebarFRAIShapeAllocated);
+	release(SidebarGERIShape, SidebarGERIShapeAllocated);
+	release(SidebarGBRIShape, SidebarGBRIShapeAllocated);
+	release(SidebarDJBIShape, SidebarDJBIShapeAllocated);
+	release(SidebarARBIShape, SidebarARBIShapeAllocated);
+	release(SidebarLATIShape, SidebarLATIShapeAllocated);
+	release(SidebarRUSIShape, SidebarRUSIShapeAllocated);
+	release(SidebarOBSIShape, SidebarOBSIShapeAllocated);
+	release(SidebarYRIIShape, SidebarYRIIShapeAllocated);
 
 	Power.ClearShape();
 	Repair.ClearShape();
@@ -1024,21 +1031,13 @@ void SidebarClass::Blit_Sidebar(bool complete)
 {
 	if (IsSidebarActive && GameActive && ScenarioActive) {
 
-		RECT crect;
-		GetClientRect(MainWindow, &crect);
-
-		POINT scrnpt;
-		scrnpt.x = crect.left;
-		scrnpt.y = crect.top;
-		ClientToScreen(MainWindow, &scrnpt);
-
 		if (!IsToBlitSidebar && !complete) {
 			IsToBlitSidebar = false;
 			if (Map.LastDrawRect == RECT_NONE) {
 				if (IsToRedrawCredits) {
 					MouseCursor->Draw_Mouse(SidebarSurface, true);
 					VisibleSurface->Blit_From(
-						Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, CREDITS_HEIGHT),
+						Rect((Options.IsSidebarOnRight ? TacticalRect.Width : 0), 0, SidebarRect.Width, CREDITS_HEIGHT),
 						*SidebarSurface,
 						Rect(0, 0, SidebarRect.Width, CREDITS_HEIGHT),
 						false,
@@ -1057,15 +1056,15 @@ void SidebarClass::Blit_Sidebar(bool complete)
 		MouseCursor->Draw_Mouse(SidebarSurface, true);
 		if (Map.LastDrawRect == RECT_NONE && !complete) {
 			if (IsToRedrawCredits) {
-				VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, SidebarRect.Width, CREDITS_HEIGHT), *SidebarSurface, Rect(0, 0, SidebarRect.Width, CREDITS_HEIGHT), false, true);
+				VisibleSurface->Blit_From(Rect((Options.IsSidebarOnRight ? TacticalRect.Width : 0), 0, SidebarRect.Width, CREDITS_HEIGHT), *SidebarSurface, Rect(0, 0, SidebarRect.Width, CREDITS_HEIGHT), false, true);
 				IsToRedrawCredits = false;
 			}
-			VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + SidebarRect.Y, SidebarRect.Width, SidebarSurface->Get_Height() - SidebarRect.Y), *SidebarSurface, Rect(0, SidebarRect.Y, SidebarRect.Width, SidebarRect.Height), false, true);
+			VisibleSurface->Blit_From(Rect((Options.IsSidebarOnRight ? TacticalRect.Width : 0), SidebarRect.Y, SidebarRect.Width, SidebarSurface->Get_Height() - SidebarRect.Y), *SidebarSurface, Rect(0, SidebarRect.Y, SidebarRect.Width, SidebarRect.Height), false, true);
 		} else if (IsToBlitSidebar) {
 			Rect sb_rect = SidebarSurface->Get_Rect();
-			VisibleSurface->Blit_From(Rect(scrnpt.x + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y, sb_rect.Width, sb_rect.Height), *SidebarSurface, Rect(0, 0, sb_rect.Width, sb_rect.Height), false, true);
+			VisibleSurface->Blit_From(Rect((Options.IsSidebarOnRight ? TacticalRect.Width : 0), 0, sb_rect.Width, sb_rect.Height), *SidebarSurface, Rect(0, 0, sb_rect.Width, sb_rect.Height), false, true);
 		} else {
-			VisibleSurface->Blit_From(Rect(scrnpt.x + Map.LastDrawRect.X + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), scrnpt.y + Map.LastDrawRect.Y, Map.LastDrawRect.Width, Map.LastDrawRect.Height), *SidebarSurface, Map.LastDrawRect, false, true);
+			VisibleSurface->Blit_From(Rect(Map.LastDrawRect.X + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), Map.LastDrawRect.Y, Map.LastDrawRect.Width, Map.LastDrawRect.Height), *SidebarSurface, Map.LastDrawRect, false, true);
 		}
 		SidebarClass::IsToEraseSidebarMouse = true;
 	}
@@ -1133,7 +1132,7 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 	if (IsSidebarActive) {
 		if (ShutterStep == 1) {
 			int frame = ++ShutterFrame;
-			if (frame > ((ShapeSet const *)SidebarAnimationLayer1)->Get_Count()) {
+			if (!SidebarAnimationLayer1 || frame >= ((ShapeSet const *)SidebarAnimationLayer1)->Get_Count()) {
 				ShutterStep = 0;
 				ShutterFrame = 0;
 			}
@@ -1144,7 +1143,9 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 				ShutterFrame = 0;
 			}
 		}
-		Activate_Demolish(PlayerPtr->CurBuildings > 0);
+		const bool enabled = Can_Repair_Or_Sell();
+		Activate_Demolish(enabled);
+		Activate_Repair(enabled);
 		if (input == (BUTTON_POWER | KN_BUTTON)) {
 			VocClass::PlayGlobal(Rule->GUIMainButtonSound, 1.0f, AUDIO_PAN_CENTER, NULL);
 			Sell_Mode_Control(-1);
@@ -1798,16 +1799,16 @@ unsigned short const * SidebarClass::StripClass::Help_Text(int id)
 {
 	int i = id + TopIndex * 2;
 	if (GameActive) {
-		if (i < BuildableCount && BuildableCount < MAX_BUILDABLES) {
+		if (i >= 0 && i < BuildableCount && BuildableCount <= MAX_BUILDABLES) {
 			if (Buildables[i].BuildableType == RTTI_SPECIAL) {
 				return SuperWeaponTypes[Buildables[i].BuildableID]->UIName;
 			}
 			TechnoTypeClass const * choice = Fetch_Techno_Type(Buildables[i].BuildableType, Buildables[i].BuildableID);
 			if (choice) {
 				if (Map.IsCameoText) {
-					swprintf(CameoHelpBuffer, StringTable::LoadString("TXT_MONEY_FORMAT_1", NULL, "D:\\ra2mdpost\\Sidebar.CPP", 3180), choice->Cost_Of(PlayerPtr));
+					_snwprintf_s(CameoHelpBuffer, ARRAY_SIZE(CameoHelpBuffer), _TRUNCATE, StringTable::LoadString("TXT_MONEY_FORMAT_1", NULL, "D:\\ra2mdpost\\Sidebar.CPP", 3180), choice->Cost_Of(PlayerPtr));
 				} else {
-					swprintf(CameoHelpBuffer, StringTable::LoadString("TXT_MONEY_FORMAT_2", NULL, "D:\\ra2mdpost\\Sidebar.CPP", 3182), choice->UIName, choice->Cost_Of(PlayerPtr));
+					_snwprintf_s(CameoHelpBuffer, ARRAY_SIZE(CameoHelpBuffer), _TRUNCATE, StringTable::LoadString("TXT_MONEY_FORMAT_2", NULL, "D:\\ra2mdpost\\Sidebar.CPP", 3182), choice->UIName, choice->Cost_Of(PlayerPtr));
 				}
 				int n = wcslen(CameoHelpBuffer);
 				if (n > 0) {
@@ -1860,7 +1861,7 @@ extern RGBClass TooltipColor;
 wchar_t SidebarObserverHouseName[128];
 ConvertClass * Get_Yuri_Flag_Converter(void);
 void __fastcall Print_Cameo_Text(wchar_t const * text, Point2D const & point, Rect const & window, int width);
-void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned short color, int alpha);
+void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned int color, int alpha);
 
 // FUNCTION: GAMEMD 0x006A9540
 void SidebarClass::StripClass::Draw_It(bool complete)

@@ -59,6 +59,7 @@ class RawFileClass : public FileClass
 		int Transfer_Block_Size(void) {return((int)((unsigned)UINT_MAX)-16L);};
 
 		int Raw_Seek(int pos, int dir=SEEK_CUR);
+		bool Open_Region(char const *path, int offset, int length);
 
 	private:
 

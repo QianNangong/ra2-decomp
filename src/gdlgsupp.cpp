@@ -408,6 +408,14 @@ void Init_Color_Entries(void)
 	}
 }
 
+// A duplicate or out-of-range preference leaves this slot on Random.
+void Reserve_Skirmish_Color(int slot, int wanted)
+{
+	if (wanted >= 0 && wanted < LOBBY_COLOR_OBSERVER && GameDialogColors[wanted].Owner == -1) {
+		GameDialogColors[wanted].Owner = slot;
+	}
+}
+
 // FUNCTION: GAMEMD 0x004E44E0
 int __fastcall Combo_Color(int id)
 {
@@ -440,7 +448,7 @@ void __fastcall Fill_Color_Combo(HWND dialog, int id)
 	for (int i = 0; i < LOBBY_COLOR_OBSERVER; i++) {
 		bool mine = GameDialogColors[i].Owner == owner;
 		if (mine || GameDialogColors[i].Owner == -1) {
-			index = SendMessage(item, OD_COMBOADDSTRINGW, 0, (LPARAM)"ab");
+			index = SendMessage(item, OD_COMBOADDSTRINGW, 0, (LPARAM)L"ab");
 			SendMessage(item, OD_SETCOLOR, index, GameDialogColors[i].Value);
 			SendMessage(item, CB_SETITEMDATA, index, i);
 			if (mine) {
@@ -509,8 +517,9 @@ void __fastcall Select_Player_Color(HWND dialog, int side)
 void __fastcall Select_Color_Combo(HWND dialog, int id, int wanted)
 {
 	HWND item = GetDlgItem(dialog, id);
-	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	int owned = Combo_Color(id);
+	if (owned == -1 && wanted == LOBBY_RANDOM && SendMessage(item, CB_GETCURSEL, 0, 0) == 0) return;
+	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	if (owned != -1) {
 		GameDialogColors[owned].Owner = -1;
 	}
@@ -585,15 +594,15 @@ int __fastcall Start_Combo_Player(int id)
 }
 
 extern char HostComboStartLabel[];
-extern char ZeroLabel[];
-extern char StartLabel8[];
-extern char StartLabel7[];
-extern char StartLabel6[];
-extern char StartLabel5[];
-extern char StartLabel4[];
-extern char StartLabel3[];
-extern char StartLabel2[];
-extern char StartLabel1[];
+extern wchar_t ZeroLabel[];
+extern wchar_t StartLabel8[];
+extern wchar_t StartLabel7[];
+extern wchar_t StartLabel6[];
+extern wchar_t StartLabel5[];
+extern wchar_t StartLabel4[];
+extern wchar_t StartLabel3[];
+extern wchar_t StartLabel2[];
+extern wchar_t StartLabel1[];
 extern char LetterDLabel[];
 extern char LetterCLabel[];
 extern char LetterBLabel[];
@@ -606,7 +615,7 @@ wchar_t const * __fastcall Start_Combo_Text(int)
 	return StringTable::LoadString(HostComboStartLabel, NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x2eb);
 }
 
-struct GDNameEntry { char const *Name; int Value; int Owner; };
+struct GDNameEntry { wchar_t const *Name; int Value; int Owner; };
 GDNameEntry GameDialogStartEntries[MAX_PLAYERS + 1];
 
 // The blank entry shown for an observer, after the eight starting positions.
@@ -632,6 +641,8 @@ void Init_Start_Entries(void)
 // FUNCTION: GAMEMD 0x004E4FC0
 void __fastcall Set_Start_Entry_Count(int count)
 {
+	if (count < 0) count = 0;
+	if (count > MAX_PLAYERS) count = MAX_PLAYERS;
 	for (int i = 0; i < count; i++) {
 		GameDialogStartEntries[i].Owner = -1;
 	}
@@ -656,7 +667,7 @@ bool __fastcall Start_Entry_Taken(int slot)
 	return GameDialogStartEntries[slot].Owner != -1;
 }
 
-static inline int Add_Item(HWND item, char const *name, int data)
+static inline int Add_Item(HWND item, wchar_t const *name, int data)
 {
 	int index = SendMessage(item, OD_COMBOADDSTRINGW, 0, (LPARAM)name);
 	SendMessage(item, CB_SETITEMDATA, index, data);
@@ -741,8 +752,9 @@ void __fastcall Select_Player_Start(HWND dialog, int slot)
 void __fastcall Select_Start_Combo(HWND dialog, int id, int wanted)
 {
 	HWND item = GetDlgItem(dialog, id);
-	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	int owned = Combo_Start(id);
+	if (owned == -1 && wanted == LOBBY_RANDOM && SendMessage(item, CB_GETCURSEL, 0, 0) == 0) return;
+	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	if (owned != -1) {
 		GameDialogStartEntries[owned].Owner = -1;
 	}
@@ -828,7 +840,7 @@ wchar_t const * __fastcall Team_Name(int color)
 	return NULL;
 }
 
-struct GDLetterEntry { void const *Text; int Value; int Owner; };
+struct GDLetterEntry { wchar_t const *Text; int Value; int Owner; };
 GDLetterEntry GameDialogTeamEntries[5];
 
 // The blank entry shown for an observer, after the four teams.
@@ -863,16 +875,16 @@ void __fastcall Fill_Team_Combo(HWND dialog, int id)
 	SendMessage(item, OD_SETMAXDROPITEMS, 0, 9);
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 		if (Session.MPGameMode && Session.MPGameMode->DefaultTeam() < 0) {
-			Add_Item(item, (char const *)StringTable::LoadString(NoneAsSymbolsLabel, NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x456), LOBBY_RANDOM);
+			Add_Item(item, StringTable::LoadString(NoneAsSymbolsLabel, NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x456), LOBBY_RANDOM);
 		}
 	} else {
 		MultiplayerGameMode * mode = Get_Current_Game_Mode();
 		if (mode && mode->DefaultTeam() < 0) {
-			Add_Item(item, (char const *)StringTable::LoadString(NoneAsSymbolsLabel, NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x45f), LOBBY_RANDOM);
+			Add_Item(item, StringTable::LoadString(NoneAsSymbolsLabel, NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x45f), LOBBY_RANDOM);
 		}
 	}
 	for (int i = 0; i < 4; i++) {
-		Add_Item(item, (char const *)GameDialogTeamEntries[i].Text, i);
+		Add_Item(item, GameDialogTeamEntries[i].Text, i);
 	}
 	SendMessage(item, CB_SETCURSEL, 0, 0);
 	SendMessage(item, OD_DRAWDISABLED, 0, FALSE);

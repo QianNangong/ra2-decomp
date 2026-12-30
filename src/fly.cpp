@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "movement.h"
 #include "globals.h"
 #include "geometry.h"
 #include "fly.h"
@@ -40,6 +41,12 @@
 #include "layer.hh"
 #include <new.h>
 #include "cast.h"
+
+static bool Returning_To_Carrier(FootClass * foot)
+{
+	return foot && foot->SpawnOwner && foot->NavCom == foot->SpawnOwner && !foot->TarCom &&
+		!foot->TClass->MissileSpawn;
+}
 
 // SYNTHETIC: GAMEMD 0x004CC790 SYMBOL
 // _$E2
@@ -212,7 +219,7 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Move_To(CoordStruct to)
 				}
 
 				bool locked = Is_Locked_To_Straight_Flight();
-				IsElevating = locked;
+				IsElevating = locked || Returning_To_Carrier(LinkedTo);
 				if (LinkedTo->Fetch_RTTI() == RTTI_AIRCRAFT && !((AircraftClass *)LinkedTo)->Class->IsLandable) {
 					IsElevating = true;
 				}
@@ -246,7 +253,7 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Stop_Moving(void)
 				LinkedTo->Assign_Destination(target, true);
 			}
 		} else {
-			Cell nearby_cell = Map.Nearby_Location(cell, SPEED_TRACK, -1, MZONE_FLYER);
+			Cell nearby_cell = Map.Nearby_Location(cell, LinkedTo->TClass->Speed, -1, LinkedTo->TClass->MZone);
 			if (nearby_cell != CELL_NONE) {
 
 				Coord dest = nearby_cell.As_Coord();
@@ -277,7 +284,7 @@ bool FlyLocomotionClass::Landing_Takeoff_AI(void)
 		IsElevating = true;
 		IsLanding = false;
 		IsTakingOff = false;
-		FlightLevel = LinkedTo->TClass->Flight_Level();
+		if (!Returning_To_Carrier(foot)) FlightLevel = LinkedTo->TClass->Flight_Level();
 		return(false);
 	}
 
@@ -387,10 +394,8 @@ void FlyLocomotionClass::Movement_AI(void)
 		Coord coord = newcoord;
 		newcoord.Z -= Riser;
 
-		Map.Get_Height_GL(newcoord);
-		Map[newcoord];
-
-		if (Map.In_Radar(newcoord.As_Cell())) {
+		const bool inside = Map.In_Radar(newcoord.As_Cell());
+		if (inside) {
 			Map.Remove(LinkedTo);
 			LinkedTo->Mark(MARK_UP);
 			LinkedTo->Set_Coord(newcoord);
@@ -398,6 +403,13 @@ void FlyLocomotionClass::Movement_AI(void)
 			Map.Submit(LinkedTo);
 		}
 
+		if (!inside && LinkedTo->IsRocking) {
+			// No height update is possible once a wreck leaves the map.
+			AircraftTracker.Remove(LinkedTo);
+			LinkedTo->FireDeathWeapon(0);
+			LinkedTo->Delete_Me();
+			return;
+		}
 		if (LinkedTo->HeightAGL <= 0) {
 			AircraftTracker.Remove(LinkedTo);
 			LinkedTo->Set_Height_AGL(0);
@@ -470,7 +482,14 @@ void FlyLocomotionClass::Movement_AI(void)
 
 		int bridge_height = 0;
 		int current_height = LinkedTo->HeightAGL;
-		if (!LinkedTo->IsOnBridge && current_height >= BRIDGE_LEPTON_HEIGHT && Map[(Coord const &)LinkedTo->PositionCoord].IsUnderBridge) {
+		const auto carrier = LinkedTo->SpawnOwner;
+		const bool returning_below_bridge = Returning_To_Carrier(LinkedTo) && !carrier->IsOnBridge &&
+			carrier->Get_Cell() == LinkedTo->Get_Cell() && carrier->Get_Height_AGL() < BRIDGE_LEPTON_HEIGHT;
+		if (returning_below_bridge && LinkedTo->IsOnBridge) {
+			LinkedTo->IsOnBridge = false;
+			current_height += BRIDGE_LEPTON_HEIGHT;
+		}
+		if (!returning_below_bridge && !LinkedTo->IsOnBridge && current_height >= BRIDGE_LEPTON_HEIGHT && Map[(Coord const &)LinkedTo->PositionCoord].IsUnderBridge) {
 			current_height -= BRIDGE_LEPTON_HEIGHT;
 			bridge_height = BRIDGE_LEPTON_HEIGHT;
 		}
@@ -573,7 +592,7 @@ void FlyLocomotionClass::Movement_AI(void)
 						TargetSpeed = 0.0;
 					}
 				} else {
-					double speed = (double)dist / (double)ttype->SlowdownDistance;
+					double speed = double(dist) / MAX(1, ttype->SlowdownDistance);
 					if (1.0 < speed) {
 						speed = 1.0;
 					}
@@ -735,7 +754,7 @@ bool FlyLocomotionClass::Process_Landing(void)
 	} else {
 		Take_Off();
 		Cell pos = LinkedTo->PositionCoord.As_Cell();
-		Cell nearby = Map.Nearby_Location(pos, SPEED_TRACK, -1, MZONE_FLYER);
+		Cell nearby = Map.Nearby_Location(pos, LinkedTo->TClass->Speed, -1, LinkedTo->TClass->MZone);
 		if (nearby != CELL_NONE) {
 			Coord nearby_coord = nearby.As_Coord();
 			nearby_coord.Z = Map.Get_Height_GL(nearby_coord);
@@ -846,7 +865,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, CoordStruct coord)
 	Coord aim;
 	aim = coord;
 	BuildingClass * building = Map[Coord(coord).As_Cell()].Cell_Building();
-	if (building != NULL && !LinkedTo->TClass->IsHunterSeeker) {
+	if (building != NULL && building != LinkedTo->SpawnOwner && !LinkedTo->TClass->IsHunterSeeker) {
 		if (!LinkedTo->ContainsLink(building)) {
 			FootClass * foot = LinkedTo;
 			if (foot != NULL && foot->Fetch_RTTI() == RTTI_AIRCRAFT) {
@@ -903,10 +922,13 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, CoordStruct coord)
 
 	if (IsElevating && dist < CELL_LEPTON * 3) {
 		FlightLevel = DestinationCoord.Z - Map.Get_Height_GL(DestinationCoord);
+		// Movement_AI already measures altitude relative to the bridge deck.
+		if (LinkedTo->Get_Cell_Ptr()->IsUnderBridge)
+			FlightLevel = Movement::Approach_Height(FlightLevel, BRIDGE_LEPTON_HEIGHT);
 	} else {
 		if (LinkedTo->TClass->IsDropship) {
 			if (dist < LinkedTo->TClass->SlowdownDistance) {
-				float frac = (float)(dist / LinkedTo->TClass->SlowdownDistance);
+				float frac = static_cast<float>(dist) / LinkedTo->TClass->SlowdownDistance;
 				TechnoTypeClass const * ttype = LinkedTo->TClass;
 				FlightLevel = (int)((1.0f - frac) * (LinkedTo->TClass->Flight_Level() / 3) + ttype->Flight_Level() * frac);
 			} else {
@@ -1020,12 +1042,6 @@ Point2DStruct STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 	return(Point2D(0, y));
 }
 
-// FUNCTION: GAMEMD 0x004CF940
-Point2DStruct STDMETHODCALLTYPE FlyLocomotionClass::Shadow_Point(void)
-{
-	return(Point2D(0, 0));
-}
-
 // FUNCTION: GAMEMD 0x004CF950
 void FlyLocomotionClass::Take_Off(void)
 {
@@ -1114,11 +1130,7 @@ HRESULT STDMETHODCALLTYPE FlyLocomotionClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x004CFCC0
 HRESULT STDMETHODCALLTYPE FlyLocomotionClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) FlyLocomotionClass(NoInitClass());
-	}
-	return(result);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x004CFCF0
@@ -1163,7 +1175,7 @@ void FlyLocomotionClass::Tumble(void)
 // FUNCTION: GAMEMD 0x004CFE20
 int STDMETHODCALLTYPE FlyLocomotionClass::Apparent_Speed(void)
 {
-	return(LinkedTo->TClass->MaxSpeed * CurrentSpeed);
+	return Movement::Step(LinkedTo->TClass->MaxSpeed * CurrentSpeed, LinkedTo->Movement_Speed_Multiplier());
 }
 
 // FUNCTION: GAMEMD 0x004CFE50
@@ -1229,6 +1241,7 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Acquire_Hunter_Seeker_Target(void)
 // FUNCTION: GAMEMD 0x004D0180
 bool FlyLocomotionClass::Needs_To_Land(void)
 {
+	if (Returning_To_Carrier(LinkedTo)) return true;
 	AircraftClass * aircraft = (AircraftClass *)LinkedTo;
 	if (aircraft != NULL) {
 		if (aircraft->Fetch_RTTI() != RTTI_AIRCRAFT) {

@@ -31,7 +31,7 @@ MovieSubtitles * __fastcall Subtitles_Open(char const * name)
 		if (subs != NULL) {
 			_splitpath(name, NULL, NULL, fname, NULL);
 			if (subs->Load_Sub_Titles(fname) == true) {
-				BSurface * surface = new BSurface(640, 255, 2);
+				BSurface * surface = new BSurface(640, 255, sizeof(Pixel32));
 				if (surface != NULL) {
 					surface->Fill(0);
 					subs->SubSurface = surface;

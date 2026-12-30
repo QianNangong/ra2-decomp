@@ -716,7 +716,7 @@ void AStarClass::Update_Map_Dimensions(Rect const & dimensions)
 	RegularMovementCosts = new float[count];
 	RegularBridgeMovementCosts = new float[count];
 
-	AStarFacingToOffset[FACING_N]	= -MapCellStride;
+	AStarFacingToOffset[FACING_N]	= -static_cast<int>(MapCellStride);
 	AStarFacingToOffset[FACING_NE]	= 1 - MapCellStride;
 	AStarFacingToOffset[FACING_E]	= +1;
 	AStarFacingToOffset[FACING_SE]	= MapCellStride + 1;

@@ -225,7 +225,7 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 	}
 
 	matrix = BounceClass::Get_Matrix();
-	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, matrix, VoxelLightSource);
+	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
 	VoxelDrawSystem::Reset();
 	VoxelDrawSystem::Prep_For_Object(voxlib, Class->VoxelIndex, 0, VoxelCameraMatrix * matrix);
 
@@ -239,7 +239,7 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 	int brightness = Map[Coord(Position)].Brightness;
 
 	ConvertClass * drawer;
-	if (House != NULL) {
+	if (House && House->Scheme >= 0 && House->Scheme < ColorSchemes.Count() && ColorSchemes[House->Scheme]) {
 		drawer = ColorSchemes[House->Scheme]->Converter;
 	} else if (Class->IsTiberium) {
 		drawer = TiberiumDrawer;
@@ -347,9 +347,7 @@ void VoxelAnimClass::AI(void)
 		return;
 	}
 	if (Class->TrailerAnim != NULL && Frame % 2 == 0) {
-		new AnimClass(Class->TrailerAnim,
-			Coord(MyCoord.X, MyCoord.Y, (MyCoord.Z * CELL_LEPTON_DIAG / (ISO_TILE_PIXEL_W * 0.8660254037844) + 0.5)),
-			1, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
+		AnimClass::Create_Trailer(Class->TrailerAnim, PositionCoord, House);
 	}
 	int result = BounceClass::AI();
 	if (Class->IsMeteor) {
@@ -390,7 +388,6 @@ HRESULT STDMETHODCALLTYPE VoxelAnimClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) VoxelAnimClass(NoInitClass());
 		StartSoundAudioController.Init();
 		StopSoundAudioController.Init();
 
@@ -416,7 +413,7 @@ void VoxelAnimClass::Compute_CRC(CRCEngine & crc) const
 	if (AttachedParticleSys != NULL) {
 		crc(AttachedParticleSys->Fetch_ID());
 	}
-	crc(House->Fetch_ID());
+	crc(House ? House->Fetch_ID() : 0);
 	crc(IsToDie);
 	crc(IsInvisible);
 	crc(ECCounter);

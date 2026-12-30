@@ -9,6 +9,7 @@
 
 class PowerClass : public RadarClass
 {
+	friend struct SaveFields;
 		typedef RadarClass BASECLASS;
 
 	public:

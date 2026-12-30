@@ -48,15 +48,11 @@
 // FUNCTION: GAMEMD 0x00723CA0
 void TeamMissionClass::Fill_In(char const * entry)
 {
-	if (entry != NULL) {
-		TeamMissionType tmission;
-		int value;
-
-		sscanf(entry, "%d,%d", &tmission, &value);
-
-		Mission = tmission;
-		Data.Value = value;
-	}
+	int mission = TMISSION_NONE;
+	int value = 0;
+	if (entry) sscanf(entry, "%d,%d", &mission, &value);
+	Mission = static_cast<TeamMissionType>(mission);
+	Data.Value = value;
 }
 
 // FUNCTION: GAMEMD 0x00723CE0

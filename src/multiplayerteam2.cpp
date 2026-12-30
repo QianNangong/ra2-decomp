@@ -126,7 +126,7 @@ bool FirewallHelperClass::Send_Probe(IPXAddressClass * address, unsigned short p
 	strcpy(packet.Name, "WW");
 	((UDPInterfaceClass *)PacketTransport)->Select_Port_Socket(port);
 	packet.ManglerData.OriginalPortNumber = port;
-	packet.ManglerData.BlitzMe = (blitz_me == true);
+	packet.ManglerData.BlitzMe = (blitz_me == 1);
 	int pending = Ipx.Global_Num_Send();
 	DebugString("Sending from port %d to %s\n", (unsigned short)port, address->As_String(NULL));
 	Ipx.Send_Global_Message(&packet, 0x38, 0, address, address->Get_Port(), packet_id);
@@ -150,7 +150,7 @@ unsigned short FirewallHelperClass::Find_Mangled_Port(int packet_id, int time)
 	GlobalPacketType packet;
 	unsigned short product_id;
 	int packet_len;
-	int id;
+	unsigned int id;
 
 	CDTimerClass<SystemTimerClass> timeout(TIMER_SECOND);
 	if (time) {
@@ -162,7 +162,8 @@ unsigned short FirewallHelperClass::Find_Mangled_Port(int packet_id, int time)
 		if (peek_packet >= Ipx.Global_Num_Receive()) {
 			peek_packet = 0;
 		}
-		if (Ipx.Peek_Global_Message(peek_packet, (int)&packet, (int)&packet_len, (int)&address, (int)&product_id, (int)&id)) {
+		packet_len = sizeof(packet);
+		if (Ipx.Peek_Global_Message(peek_packet, &packet, &packet_len, &address, &product_id, &id)) {
 			if (product_id == IPXGlobalConnClass::COMMAND_AND_CONQUER4 && packet.Command == NET_MANGLER_RESPONSE) {
 				int original_port = packet.ManglerData.OriginalPortNumber;
 				if (packet_id == id) {
@@ -327,7 +328,7 @@ int FirewallHelperClass::Detect(bool * detected)
 		memset(source_ports, 0, sizeof(source_ports));
 		memset(mangled_ports, 0, sizeof(source_ports));
 
-		for (i = 0; i < ARRAY_SIZE(source_ports); i++) {
+		for (int i = 0; i < ARRAY_SIZE(source_ports); i++) {
 			source_ports[i] = Next_Port(i);
 			if (!((UDPInterfaceClass *)PacketTransport)->Open_Port_Socket(source_ports[i])) {
 				for (int j = 0; j < i; j++) {
@@ -345,7 +346,7 @@ int FirewallHelperClass::Detect(bool * detected)
 		timeout = 12 * TIMER_SECOND;
 
 		while (timeout() && num_responses < ARRAY_SIZE(mangled_ports)) {
-			for (i = 0; i < ARRAY_SIZE(mangled_ports); i++) {
+			for (int i = 0; i < ARRAY_SIZE(mangled_ports); i++) {
 				if (mangled_ports[i] == 0) {
 					Send_Probe(&manglers[0], source_ports[i], packet_id + i, false);
 					mangled_ports[i] = Find_Mangled_Port(packet_id + i, 0);
@@ -356,7 +357,7 @@ int FirewallHelperClass::Detect(bool * detected)
 			}
 		}
 
-		for (int j = 0; j < i; j++) {
+		for (int j = 0; j < ARRAY_SIZE(source_ports); j++) {
 			if (source_ports[j]) {
 				((UDPInterfaceClass *)PacketTransport)->Close_Port_Socket(source_ports[j]);
 			}

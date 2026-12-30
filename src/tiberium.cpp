@@ -5,6 +5,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "savefields.h"
+#include <algorithm>
 #include "astar.h"
 #include "swizzle.h"
 #include "globals.h"
@@ -23,7 +25,6 @@
 #include "tracker.h"
 #define MAX_SPREAD_DELAY	50
 #define MAX_GROWTH_DELAY	50
-#define MAX_GROWTH_STAGE	11
 
 // SYNTHETIC: GAMEMD 0x00721430 SYMBOL
 // _$E2
@@ -226,6 +227,60 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::GetClassID(CLSID * retval)
 	return(S_OK);
 }
 
+namespace {
+// Packed heap indexes refer to the playable diamond, whereas Array uses
+// rectangular coordinates. Validate both before touching either array.
+int ResourceIndex(const Cell &cell)
+{
+	if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H) return -1;
+	const int slot = cell.X + cell.Y * MAP_CELL_W;
+	if (slot >= Map.Array.Length() || !Map.Array[slot]) return -1;
+	const int index = Map_Cell_Index(cell);
+	return index >= 0 && index < Map_Cell_Count() ? index : -1;
+}
+
+// The queue's live count shrinks when a node is popped. The node pool's
+// insertion cursor does not. Guard the latter on every insertion path.
+void Enqueue(const Cell &cell, int index, float score, PriorityQueueClass<CellNode> *queue,
+	CellNode *nodes, int &cursor, bool *state)
+{
+	if (index < 0 || state[index] || cursor >= Map_Cell_Count()) return;
+	auto &node = nodes[cursor];
+	node.Element = cell;
+	node.Score = score;
+	if (queue->Insert(node)) {
+		++cursor;
+		state[index] = true;
+	}
+}
+
+// The heap order (including ties), per-cell flags and the insertion cursor
+// affect which cells advance and which random numbers the next frame consumes.
+bool SaveQueue(IStream *stream, const int count, PriorityQueueClass<CellNode> *queue, CellNode *nodes, bool *state)
+{
+	const int capacity = Map_Cell_Count();
+	if (capacity < 0 || capacity > save::MaxEntries || count < 0 || count > capacity) return false;
+	if (FAILED(save::Write(stream, queue != nullptr))) return false;
+	if (!queue) return !count && !state && !nodes;
+	return SUCCEEDED(save::WriteArray(stream, state, capacity)) &&
+		SUCCEEDED(save::WriteArray(stream, nodes, count)) && queue->Save(stream, nodes, count);
+}
+
+bool LoadQueue(IStream *stream, const int count, PriorityQueueClass<CellNode> *&queue, CellNode *&nodes, bool *&state)
+{
+	const int capacity = Map_Cell_Count();
+	if (capacity < 0 || capacity > save::MaxEntries || count < 0 || count > capacity) return false;
+	bool present = false;
+	if (FAILED(save::Read(stream, present))) return false;
+	if (!present) return count == 0;
+	state = new bool[capacity];
+	nodes = new CellNode[capacity];
+	queue = new PriorityQueueClass<CellNode>(capacity);
+	return SUCCEEDED(save::ReadArray(stream, state, capacity)) &&
+		SUCCEEDED(save::ReadArray(stream, nodes, count)) && queue->Load(stream, nodes, count);
+}
+}
+
 // FUNCTION: GAMEMD 0x00721E80
 HRESULT STDMETHODCALLTYPE TiberiumClass::Load(IStream * stream)
 {
@@ -235,8 +290,6 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::Load(IStream * stream)
 
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TiberiumClass(NoInitClass());
-
 		Swizzle_Pointer(&Overlay);
 
 		Debris.Load(stream);
@@ -244,14 +297,9 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::Load(IStream * stream)
 			Swizzle_Pointer(&Debris[i]);
 		}
 
-		GrowthQueue = NULL;
-		GrowthState = NULL;
-		GrowthNodes = NULL;
-		SpreadQueue = NULL;
-		SpreadState = NULL;
-		SpreadNodes = NULL;
-
-		result = S_OK;
+		if (!LoadQueue(stream, SpreadCount, SpreadQueue, SpreadNodes, SpreadState) ||
+			!LoadQueue(stream, GrowthCount, GrowthQueue, GrowthNodes, GrowthState))
+			return save::Error(stream);
 	}
 	return(result);
 }
@@ -273,8 +321,9 @@ HRESULT STDMETHODCALLTYPE TiberiumClass::Save(IStream * stream, BOOL cleardirty)
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		Debris.Save(stream);
-
-		result = S_OK;
+		if (!SaveQueue(stream, SpreadCount, SpreadQueue, SpreadNodes, SpreadState) ||
+			!SaveQueue(stream, GrowthCount, GrowthQueue, GrowthNodes, GrowthState))
+			return save::Error(stream, STG_E_WRITEFAULT);
 	}
 	return(result);
 }
@@ -326,46 +375,28 @@ void TiberiumClass::Deinit_Tiberium_Spread_System(void)
 // FUNCTION: GAMEMD 0x00722440
 void TiberiumClass::Spread_AI(void)
 {
-	if (SpreadQueue && SpreadQueue->Count() && SpreadPercentage > 0.00001) {
-		int count = MIN(25, MAX(5, (int)(SpreadQueue->Count() * SpreadPercentage)));
-		count = (abs(Scen->RandomNumber()) % count) + 1;
+	if (!SpreadQueue || !SpreadQueue->Count() || SpreadPercentage <= 0.00001) return;
+	int count = MIN(25, MAX(5, (int)(SpreadQueue->Count() * SpreadPercentage)));
+	count = abs(Scen->RandomNumber() % count) + 1;
 
-		if (SpreadQueue->Count() > Map_Cell_Count() - 20) {
-			Recalc_Spread();
+	for (int attempts = 0; attempts < count; ) {
+		auto *node = SpreadQueue->Extract_Min();
+		if (!node) break;
+		const Cell cell = node->Element;
+		const int index = ResourceIndex(cell);
+		if (index < 0 || !SpreadState[index]) continue;
+		SpreadState[index] = false;
+		auto &source = Map[cell];
+		if (source.Tiberium_Type_Here() != HeapID) continue;
+		int neighbors = 0;
+		for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
+			if (source.Adjacent_Cell(facing).Can_Tiberium_Germinate(this)) ++neighbors;
 		}
-
-		int index = 0;
-		CellNode * node = SpreadQueue->Extract_Min();
-
-		while (index < count && node != NULL) {
-			CellClass * cellptr = &Map[node->Element];
-			int possible_spreads = 0;
-
-			for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
-				CellClass & adjacent = cellptr->Adjacent_Cell(facing);
-				if (adjacent.Can_Tiberium_Germinate(NULL)) {
-					possible_spreads++;
-				}
-			}
-
-			if (possible_spreads != 0) {
-				cellptr->Spread_Tiberium();
-				index++;
-
-				if (possible_spreads > 1) {
-					SpreadNodes[SpreadCount].Element = cellptr->CellID;
-					SpreadNodes[SpreadCount].Score = 0;
-					SpreadQueue->Insert(SpreadNodes[SpreadCount++]);
-					SpreadState[Map_Cell_Index(cellptr->CellID)] = true;
-				}
-			} else {
-				SpreadState[Map_Cell_Index(cellptr->CellID)] = false;
-			}
-
-			if (index < count) {
-				node = SpreadQueue->Extract_Min();
-			}
-		}
+		if (!neighbors) continue;
+		++attempts;
+		// A blocked source used to be put back at the front with priority
+		// zero, starving the other cells and eventually exhausting the pool.
+		if (source.Spread_Tiberium() && neighbors > 1) Queue_Spread(cell);
 	}
 }
 
@@ -386,23 +417,11 @@ void TiberiumClass::Recalc_Spread(void)
 {
 	SpreadCount = 0;
 	SpreadQueue->Clear();
-
-	for (int i = Map_Cell_Count() - 1; i >= 0; i--) {
-		SpreadState[i] = false;
-	}
-
+	std::fill_n(SpreadState, Map_Cell_Count(), false);
 	Map.Reset_Iterator();
-	CellClass * iter = Map.Iterate();
-	while (iter) {
-
-		if (iter->Tiberium_Type_Here() == HeapID && iter->Can_Tiberium_Spread()) {
-			SpreadNodes[SpreadCount].Element = iter->CellID;
-			SpreadNodes[SpreadCount].Score = 0.0;
-			SpreadQueue->Insert(SpreadNodes[SpreadCount++]);
-			SpreadState[Map_Cell_Index(iter->CellID)] = true;
-		}
-
-		iter = Map.Iterate();
+	while (auto *cell = Map.Iterate()) {
+		if (cell->Tiberium_Type_Here() == HeapID && cell->Can_Tiberium_Spread())
+			Enqueue(cell->CellID, ResourceIndex(cell->CellID), 0.0f, SpreadQueue, SpreadNodes, SpreadCount, SpreadState);
 	}
 }
 
@@ -416,12 +435,12 @@ void TiberiumClass::Clear_Spread(void)
 	}
 
 	if (SpreadNodes) {
-		delete SpreadNodes;
+		delete[] SpreadNodes;
 		SpreadNodes = NULL;
 	}
 
 	if (SpreadState) {
-		delete SpreadState;
+		delete[] SpreadState;
 		SpreadState = NULL;
 	}
 
@@ -431,25 +450,24 @@ void TiberiumClass::Clear_Spread(void)
 // FUNCTION: GAMEMD 0x00722AB0
 void TiberiumClass::Clear_Spread_State(Cell const & cell)
 {
-	int cellindex = Map_Cell_Index(cell);
+	const int index = ResourceIndex(cell);
+	if (index < 0) return;
 	for (int i = 0; i < Tiberiums.Count(); i++) {
-		Tiberiums[i]->SpreadState[cellindex] = false;
+		if (Tiberiums[i]->SpreadState) Tiberiums[i]->SpreadState[index] = false;
+		if (Tiberiums[i]->GrowthState) Tiberiums[i]->GrowthState[index] = false;
 	}
 }
 
 // FUNCTION: GAMEMD 0x00722AF0
 void TiberiumClass::Queue_Spread(Cell const & cell)
 {
-	int cellindex = Map_Cell_Index(cell);
-	if (Map[cell].Can_Tiberium_Spread() && !SpreadState[cellindex]) {
-		if (SpreadCount >= Map_Cell_Count() - 20) {
-			Recalc_Spread();
-		}
-
-		SpreadNodes[SpreadCount].Element = cell;
-		SpreadNodes[SpreadCount].Score = float(Frame + abs(Scen->RandomNumber()) % MAX_SPREAD_DELAY);
-		SpreadQueue->Insert(SpreadNodes[SpreadCount++]);
-		SpreadState[Map_Cell_Index(cell)] = true;
+	const int index = ResourceIndex(cell);
+	if (index < 0 || !SpreadQueue || SpreadState[index] || Map[cell].Tiberium_Type_Here() != HeapID ||
+		!Map[cell].Can_Tiberium_Spread()) return;
+	if (SpreadCount >= Map_Cell_Count() - 20) Recalc_Spread();
+	if (!SpreadState[index]) {
+		const float score = float(Frame + Scen->RandomNumber(1, MAX_SPREAD_DELAY));
+		Enqueue(cell, index, score, SpreadQueue, SpreadNodes, SpreadCount, SpreadState);
 	}
 }
 
@@ -485,39 +503,23 @@ void TiberiumClass::Deinit_Tiberium_Growth_System(void)
 // FUNCTION: GAMEMD 0x00722F00
 void TiberiumClass::Growth_AI(void)
 {
-	if (GrowthQueue && GrowthQueue->Count() && GrowthPercentage > 0.00001) {
-		int count = MIN(50, MAX(5, (int)(GrowthQueue->Count() * GrowthPercentage)));
-		count = (abs(Scen->RandomNumber()) % count) + 1;
+	if (!GrowthQueue || !GrowthQueue->Count() || GrowthPercentage <= 0.00001) return;
+	int count = MIN(50, MAX(5, (int)(GrowthQueue->Count() * GrowthPercentage)));
+	count = abs(Scen->RandomNumber() % count) + 1;
 
-		if (GrowthQueue->Count() > Map_Cell_Count() - 2 * count) {
-			Recalc_Growth();
-		}
-
-		int index = 0;
-		CellNode * node = GrowthQueue->Extract_Min();
-
-		while (index < count && node != NULL) {
-			CellClass * cellptr = &Map[node->Element];
-
-			if (cellptr->Tiberium_Type_Here() == HeapID) {
-				cellptr->Grow_Tiberium();
-
-				if (cellptr->OverlayData < MAX_GROWTH_STAGE) {
-					GrowthNodes[GrowthCount].Element = node->Element;
-					GrowthNodes[GrowthCount].Score = float(Frame + abs(Scen->RandomNumber() % MAX_GROWTH_DELAY));
-					GrowthState[Map_Cell_Index(node->Element)] = true;
-					GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
-					Queue_Spread(node->Element);
-				} else {
-					GrowthState[Map_Cell_Index(node->Element)] = false;
-				}
-			}
-
-			index++;
-			if (index < count) {
-				node = GrowthQueue->Extract_Min();
-			}
-		}
+	for (int i = 0; i < count; ++i) {
+		auto *node = GrowthQueue->Extract_Min();
+		if (!node) break;
+		// Rebuilding a queue can overwrite its backing array, so copy first.
+		const Cell cell = node->Element;
+		const int index = ResourceIndex(cell);
+		if (index < 0 || !GrowthState[index]) continue;
+		GrowthState[index] = false;
+		auto &source = Map[cell];
+		if (source.Tiberium_Type_Here() != HeapID) continue;
+		source.Grow_Tiberium();
+		if (source.Can_Tiberium_Grow()) Queue_Growth(cell);
+		Queue_Spread(cell);
 	}
 }
 
@@ -538,21 +540,11 @@ void TiberiumClass::Recalc_Growth(void)
 {
 	GrowthCount = 0;
 	GrowthQueue->Clear();
-
-	for (int i = Map_Cell_Count() - 1; i >= 0; i--) {
-		GrowthState[i] = false;
-	}
-
+	std::fill_n(GrowthState, Map_Cell_Count(), false);
 	Map.Reset_Iterator();
-	CellClass * iter = Map.Iterate();
-	while (iter) {
-		if (iter->Tiberium_Type_Here() == HeapID && iter->Can_Tiberium_Grow()) {
-			GrowthNodes[GrowthCount].Element = iter->CellID;
-			GrowthNodes[GrowthCount].Score = 0.0;
-			GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
-			GrowthState[Map_Cell_Index(iter->CellID)] = true;
-		}
-		iter = Map.Iterate();
+	while (auto *cell = Map.Iterate()) {
+		if (cell->Tiberium_Type_Here() == HeapID && cell->Can_Tiberium_Grow())
+			Enqueue(cell->CellID, ResourceIndex(cell->CellID), 0.0f, GrowthQueue, GrowthNodes, GrowthCount, GrowthState);
 	}
 }
 
@@ -566,12 +558,12 @@ void TiberiumClass::Clear_Growth(void)
 	}
 
 	if (GrowthNodes) {
-		delete GrowthNodes;
+		delete[] GrowthNodes;
 		GrowthNodes = NULL;
 	}
 
 	if (GrowthState) {
-		delete GrowthState;
+		delete[] GrowthState;
 		GrowthState = NULL;
 	}
 
@@ -581,16 +573,13 @@ void TiberiumClass::Clear_Growth(void)
 // FUNCTION: GAMEMD 0x007235A0
 void TiberiumClass::Queue_Growth(Cell const & cell)
 {
-	int cellindex = Map_Cell_Index(cell);
-	if (Map[cell].OverlayData < MAX_GROWTH_STAGE) {
-		if (GrowthCount > Map_Cell_Count() - 10) {
-			Recalc_Growth();
-		}
-
-		GrowthNodes[GrowthCount].Element = cell;
-		GrowthNodes[GrowthCount].Score = float(Frame + abs(Scen->RandomNumber()) % MAX_GROWTH_DELAY);
-		GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
-		GrowthState[cellindex] = true;
+	const int index = ResourceIndex(cell);
+	if (index < 0 || !GrowthQueue || GrowthState[index] || Map[cell].Tiberium_Type_Here() != HeapID ||
+		!Map[cell].Can_Tiberium_Grow()) return;
+	if (GrowthCount >= Map_Cell_Count() - 20) Recalc_Growth();
+	if (!GrowthState[index]) {
+		const float score = float(Frame + abs(Scen->RandomNumber() % MAX_GROWTH_DELAY));
+		Enqueue(cell, index, score, GrowthQueue, GrowthNodes, GrowthCount, GrowthState);
 	}
 }
 

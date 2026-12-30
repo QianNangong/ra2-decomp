@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "savefields.h"
 #include "rect.h"
 #include "terrtype.h"
 #include "vein.h"
@@ -651,7 +652,7 @@ void VeinholeMonsterClass::Build_Growth_Queue(void)
 		CellClass * cellptr = &Map[cells[last]];
 		cells.Delete_Index(last);
 
-		for (y = FACING_FIRST; y < FACING_COUNT; y++) {
+		for (int y = FACING_FIRST; y < FACING_COUNT; y++) {
 			CellClass * adjacent = &cellptr->Adjacent_Cell((FacingType)y);
 			int index = Map_Cell_Index(adjacent->CellID);
 			if (adjacent->Overlay == OVERLAY_VEINS && !adjacent->IsToGrowVeins) {
@@ -728,12 +729,12 @@ static void Clear_Growth_Data(VeinholeMonsterClass * monster)
 	}
 
 	if (monster->GrowthLogic.GrowthNodes) {
-		delete monster->GrowthLogic.GrowthNodes;
+		delete[] monster->GrowthLogic.GrowthNodes;
 		monster->GrowthLogic.GrowthNodes = NULL;
 	}
 
 	if (monster->GrowthLogic.GrowthState) {
-		delete monster->GrowthLogic.GrowthState;
+		delete[] monster->GrowthLogic.GrowthState;
 		monster->GrowthLogic.GrowthState = NULL;
 	}
 
@@ -784,101 +785,59 @@ void VeinholeMonsterClass::Remove_Dead(void)
 }
 
 // FUNCTION: GAMEMD 0x0074EA70
-bool VeinholeMonsterClass::Load_All(IStream * stream)
+bool VeinholeMonsterClass::Load_All(IStream *stream)
 {
+	const int cells = Map_Cell_Count();
+	if (cells < 0 || cells > save::MaxEntries) return false;
+	int count = 0;
+	bool hasState = false;
+	if (FAILED(save::ReadCount(stream, count, cells)) || FAILED(save::Read(stream, hasState))) return false;
+	if (count && (!hasState || Rule->MaxVeinholeGrowth <= 0 || Rule->MaxVeinholeGrowth > save::MaxEntries))
+		return false;
+
 	Reset();
-
-	int cell_count = Map_Cell_Count();
-
-	int monster_count;
-	if (FAILED(stream->Read(&monster_count, sizeof(monster_count), NULL))) {
-		return(false);
+	Clear_Global_Data();
+	if (hasState) {
+		GlobalGrowthState = new bool[cells];
+		if (FAILED(save::ReadArray(stream, GlobalGrowthState, cells))) return false;
 	}
 
-	GlobalGrowthState = new bool[cell_count];
-	if (FAILED(stream->Read(GlobalGrowthState, cell_count, NULL))) {
-		return(false);
-	}
-
-	for (int i = 0; i < monster_count; i++) {
-		VeinholeMonsterClass * monster = (VeinholeMonsterClass *)new char[sizeof(VeinholeMonsterClass)];
-
-		LONG id;
-		if (FAILED(stream->Read(&id, sizeof(id), NULL))) {
-			return(false);
-		}
-
-		Swizzle_Here_I_Am(id, monster);
-		if (FAILED(stream->Read(monster, sizeof(VeinholeMonsterClass), NULL))) {
-			return(false);
-		}
-
-		if (monster != NULL) {
-			new (monster) VeinholeMonsterClass(NoInitClass());
-		}
-
-		bool * state = monster->GrowthLogic.GrowthState;
-		PriorityQueueClass<CellNode> * queue = monster->GrowthLogic.GrowthQueue;
-		CellNode * nodes = monster->GrowthLogic.GrowthNodes;
-
-		if (FAILED(stream->Read(state, cell_count, NULL))) {
-			return(false);
-		}
-		monster->GrowthLogic.GrowthState = state;
-
-		if (FAILED(stream->Read(nodes, sizeof(CellNode) * Rule->MaxVeinholeGrowth, NULL))) {
-			return(false);
-		}
-		monster->GrowthLogic.GrowthNodes = nodes;
-
-		if (!queue->Load(stream, nodes)) {
-			return(false);
-		}
-		monster->GrowthLogic.GrowthQueue = queue;
-
+	for (int i = 0; i < count; ++i) {
+		unsigned id = 0;
+		if (FAILED(save::ReadID(stream, id, true))) return false;
+		auto *monster = new VeinholeMonsterClass(NoInitClass());
+		if (FAILED(Swizzler.RegisterObject(id, monster)) || FAILED(save::Read(stream, *monster))) return false;
+		auto &growth = monster->GrowthLogic;
+		if (growth.GrowthCount < 0 || growth.GrowthCount > Rule->MaxVeinholeGrowth ||
+			FAILED(save::ReadArray(stream, growth.GrowthState, cells)) ||
+			FAILED(save::ReadArray(stream, growth.GrowthNodes, growth.GrowthCount)) ||
+			!growth.GrowthQueue->Load(stream, growth.GrowthNodes, growth.GrowthCount)) return false;
 		TargetTracker.Add_Index(monster->Fetch_ID(), monster);
 	}
-
-	return(true);
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x0074ED60
-bool VeinholeMonsterClass::Save_All(IStream * stream)
+bool VeinholeMonsterClass::Save_All(IStream *stream)
 {
-	int monster_count = VeinholeMonsters.Count();
-	if (FAILED(stream->Write(&monster_count, sizeof(monster_count), NULL))) {
-		return(false);
+	const int count = VeinholeMonsters.Count();
+	const int cells = Map_Cell_Count();
+	if (cells < 0 || cells > save::MaxEntries || FAILED(save::WriteCount(stream, count, cells))) return false;
+	if (count && (!GlobalGrowthState || Rule->MaxVeinholeGrowth <= 0 || Rule->MaxVeinholeGrowth > save::MaxEntries))
+		return false;
+	if (FAILED(save::Write(stream, GlobalGrowthState != nullptr))) return false;
+	if (GlobalGrowthState && FAILED(save::WriteArray(stream, GlobalGrowthState, cells))) return false;
+
+	for (int i = 0; i < count; ++i) {
+		auto *monster = VeinholeMonsters[i];
+		if (FAILED(save::WriteID(stream, monster, true)) || FAILED(save::Write(stream, *monster))) return false;
+		auto &growth = monster->GrowthLogic;
+		if (!growth.GrowthQueue || growth.GrowthCount < 0 || growth.GrowthCount > Rule->MaxVeinholeGrowth ||
+			FAILED(save::WriteArray(stream, growth.GrowthState, cells)) ||
+			FAILED(save::WriteArray(stream, growth.GrowthNodes, growth.GrowthCount)) ||
+			!growth.GrowthQueue->Save(stream, growth.GrowthNodes, growth.GrowthCount)) return false;
 	}
-
-	int cell_count = Map_Cell_Count();
-	if (FAILED(stream->Write(GlobalGrowthState, cell_count, NULL))) {
-		return(false);
-	}
-
-	for (int i = 0; i < monster_count; i++) {
-		LONG id = (LONG)VeinholeMonsters[i];
-		if (FAILED(stream->Write(&id, sizeof(id), NULL))) {
-			return(false);
-		}
-
-		if (FAILED(stream->Write(VeinholeMonsters[i], sizeof(VeinholeMonsterClass), NULL))) {
-			return(false);
-		}
-
-		if (FAILED(stream->Write(VeinholeMonsters[i]->GrowthLogic.GrowthState, cell_count, NULL))) {
-			return(false);
-		}
-
-		if (FAILED(stream->Write(VeinholeMonsters[i]->GrowthLogic.GrowthNodes, sizeof(CellNode) * Rule->MaxVeinholeGrowth, NULL))) {
-			return(false);
-		}
-
-		if (FAILED(VeinholeMonsters[i]->GrowthLogic.GrowthQueue->Save(stream, VeinholeMonsters[i]->GrowthLogic.GrowthNodes))) {
-			return(false);
-		}
-	}
-
-	return(true);
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x0074EEE0

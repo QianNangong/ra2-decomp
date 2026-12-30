@@ -125,15 +125,20 @@ ObjectTypeClass::ObjectTypeClass(NoInitClass const & x) :
 {
 }
 
+void ObjectTypeClass::Release_Image(void)
+{
+	// FileSystem::LoadFile returns a shared cache reference. Only the bytes
+	// read by the demand/theatre loaders are owned by the object type.
+	if (ImageAllocated) delete[] static_cast<const char *>(ImageData);
+	ImageData = nullptr;
+	ImageAllocated = false;
+}
+
 // FUNCTION: GAMEMD 0x005F7400
 ObjectTypeClass::~ObjectTypeClass(void)
 {
 	ObjectTypes.Delete(this);
-	if (ImageAllocated && ImageData != NULL) {
-		delete [] (char *)ImageData;
-		ImageData = NULL;
-		ImageAllocated = false;
-	}
+	Release_Image();
 	Free_Voxels();
 }
 
@@ -187,7 +192,7 @@ void ObjectTypeClass::One_Time(void)
 {
 	if (ObjectTypeClass::SelectShapes == NULL) {
 		RawFileClass file("PIPBRD.SHP");
-		ObjectTypeClass::SelectShapes = Load_Alloc_Data(file);
+		ObjectTypeClass::SelectShapes = SHPStruct::Load_Allocated(file);
 		OwnsSelectShapes = ObjectTypeClass::SelectShapes != NULL;
 		if (ObjectTypeClass::SelectShapes == NULL) {
 			ObjectTypeClass::SelectShapes = FileSystem::LoadFile("PIPBRD.SHP", false);
@@ -195,7 +200,7 @@ void ObjectTypeClass::One_Time(void)
 	}
 	if (ObjectTypeClass::PipShapes == NULL) {
 		RawFileClass file("PIPS.SHP");
-		ObjectTypeClass::PipShapes = Load_Alloc_Data(file);
+		ObjectTypeClass::PipShapes = SHPStruct::Load_Allocated(file);
 		OwnsPipShapes = ObjectTypeClass::PipShapes != NULL;
 		if (ObjectTypeClass::PipShapes == NULL) {
 			ObjectTypeClass::PipShapes = FileSystem::LoadFile("PIPS.SHP", false);
@@ -203,7 +208,7 @@ void ObjectTypeClass::One_Time(void)
 	}
 	if (ObjectTypeClass::Pip2Shapes == NULL) {
 		RawFileClass file("PIPS2.SHP");
-		ObjectTypeClass::Pip2Shapes = Load_Alloc_Data(file);
+		ObjectTypeClass::Pip2Shapes = SHPStruct::Load_Allocated(file);
 		OwnsPip2Shapes = ObjectTypeClass::Pip2Shapes != NULL;
 		if (ObjectTypeClass::Pip2Shapes == NULL) {
 			ObjectTypeClass::Pip2Shapes = FileSystem::LoadFile("PIPS2.SHP", false);
@@ -211,7 +216,7 @@ void ObjectTypeClass::One_Time(void)
 	}
 	if (ObjectTypeClass::TalkBubbleShapes == NULL) {
 		RawFileClass file("TALKBUBL.SHP");
-		ObjectTypeClass::TalkBubbleShapes = Load_Alloc_Data(file);
+		ObjectTypeClass::TalkBubbleShapes = SHPStruct::Load_Allocated(file);
 		OwnsTalkBubbleShapes = ObjectTypeClass::TalkBubbleShapes != NULL;
 		if (ObjectTypeClass::TalkBubbleShapes == NULL) {
 			ObjectTypeClass::TalkBubbleShapes = FileSystem::LoadFile("TALKBUBL.SHP", false);
@@ -223,21 +228,25 @@ void ObjectTypeClass::One_Time(void)
 void Free_One_Time(void)
 {
 	if (OwnsSelectShapes) {
-		delete [] (SHPReference *)ObjectTypeClass::SelectShapes;
+		delete[] static_cast<const char *>(ObjectTypeClass::SelectShapes);
 		OwnsSelectShapes = false;
 	}
+	ObjectTypeClass::SelectShapes = nullptr;
 	if (OwnsPipShapes) {
-		delete [] (SHPReference *)ObjectTypeClass::PipShapes;
+		delete[] static_cast<const char *>(ObjectTypeClass::PipShapes);
 		OwnsPipShapes = false;
 	}
+	ObjectTypeClass::PipShapes = nullptr;
 	if (OwnsPip2Shapes) {
-		delete [] (SHPReference *)ObjectTypeClass::Pip2Shapes;
+		delete[] static_cast<const char *>(ObjectTypeClass::Pip2Shapes);
 		OwnsPip2Shapes = false;
 	}
+	ObjectTypeClass::Pip2Shapes = nullptr;
 	if (OwnsTalkBubbleShapes) {
-		delete [] (SHPReference *)ObjectTypeClass::TalkBubbleShapes;
+		delete[] static_cast<const char *>(ObjectTypeClass::TalkBubbleShapes);
 		OwnsTalkBubbleShapes = false;
 	}
+	ObjectTypeClass::TalkBubbleShapes = nullptr;
 }
 
 // FUNCTION: GAMEMD 0x005F7900
@@ -681,11 +690,7 @@ void ObjectTypeClass::Fetch_Normal_Image(void)
 		Theater_Name_Fixup(fullname, Scen->Theater);
 	}
 
-	if (ImageAllocated && ImageData != NULL) {
-		delete [] (char *)ImageData;
-	}
-	ImageData = NULL;
-	ImageAllocated = false;
+	Release_Image();
 
 	if (RTTI == RTTI_OVERLAYTYPE || RTTI == RTTI_ANIMTYPE) {
 		ImageData = FileSystem::LoadFile(fullname, true);
@@ -788,6 +793,7 @@ HRESULT STDMETHODCALLTYPE ObjectTypeClass::Load(IStream * stream)
 {
 	char filename[260];
 
+	Release_Image();
 	Clear_Voxel_Index();
 
 	delete Voxel.VoxLib;

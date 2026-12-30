@@ -15,8 +15,8 @@
 static inline void Reset_Defaults(BitFont * font)
 {
 	font->InternalPTR = NULL;
-	font->Color = 0x7FFF;
-	font->ShadowColor = 0x3555;
+	font->Color = 0x00ffffff;
+	font->ShadowColor = 0x006850a8;
 	font->TabWidth = 0x40;
 	font->IsBold = true;
 	font->IsClipped = true;
@@ -203,15 +203,15 @@ bool BitFont::Load(char const * filename)
 }
 
 // FUNCTION: GAMEMD 0x00433C70
-unsigned short BitFont::SetColor(unsigned short color)
+Pixel32 BitFont::SetColor(Pixel32 color)
 {
-	unsigned short old = Color;
+	Pixel32 old = Color;
 	Color = color;
 	return old;
 }
 
 // FUNCTION: GAMEMD 0x00433C80
-unsigned short BitFont::SetShadowColor(unsigned short color)
+Pixel32 BitFont::SetShadowColor(Pixel32 color)
 {
 	ShadowColor = color;
 	return Color;
@@ -427,7 +427,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int override_color)
 		x += TabWidth;
 		return x - (x - TabOrigin) % TabWidth;
 	}
-	unsigned short color = Color;
+	Pixel32 color = Color;
 	if (override_color != -1) color = override_color;
 	unsigned char * glyph = GetCharacterBitmap(ch);
 	if (!glyph) {
@@ -448,13 +448,13 @@ int BitFont::Blit(unsigned short ch, int x, int y, int override_color)
 			int rows = clipped.Bottom - clipped.Top + 1;
 			y += skip;
 			data += Stride * skip;
-			short * line = pGraphBuffer + (PitchDiv2 * y + x);
+			Pixel32 * line = pGraphBuffer + (PitchPixels * y + x);
 			int clipL = clipped.Left;
 			int clipR = clipped.Right;
 			while (rows--) {
 				int w = width;
 				int cx = x;
-				short * d = line;
+				Pixel32 * d = line;
 				unsigned char * p = data;
 				do {
 					unsigned char bits = *p++;
@@ -474,17 +474,17 @@ int BitFont::Blit(unsigned short ch, int x, int y, int override_color)
 					BLIT_CLIPPED(1)
 				} while (w > 0);
 				data += Stride;
-				line += PitchDiv2;
+				line += PitchPixels;
 				y++;
 			}
 			return Spacing + width + x;
 		}
 	}
-	short * line = pGraphBuffer + (PitchDiv2 * y + x);
+	Pixel32 * line = pGraphBuffer + (PitchPixels * y + x);
 	while (height--) {
 		int w = width;
 		unsigned char * p = data;
-		short * d = line;
+		Pixel32 * d = line;
 		do {
 			unsigned char bits = *p++;
 			if (bits == 0) {
@@ -502,7 +502,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int override_color)
 			BLIT_PLAIN(1)
 		} while (w > 0);
 		data += Stride;
-		line += PitchDiv2;
+		line += PitchPixels;
 	}
 	return Spacing + width + x;
 }
@@ -517,7 +517,7 @@ int BitFont::Draw_String(wchar_t const * text, int x, int y, int length, int rev
 {
 	int count = 0;
 	unsigned short ch = *text++;
-	unsigned short saved = Color;
+	Pixel32 saved = Color;
 	if (ch) {
 		int t = reveal - 1;
 		int ratio = (9 - reveal) * 31;
@@ -535,9 +535,7 @@ int BitFont::Draw_String(wchar_t const * text, int x, int y, int length, int rev
 					unsigned char g = (saved >> DSurface::GreenRight) << DSurface::GreenLeft;
 					RGBClass c = RGBClass(r, g, b);
 					c.Adjust(ratio, WhiteColor);
-					Color = (unsigned short)(((c.Get_Green() >> DSurface::GreenLeft) << DSurface::GreenRight)
-						| ((c.Get_Blue() >> DSurface::BlueLeft) << DSurface::BlueRight)
-						| ((c.Get_Red() >> DSurface::RedLeft) << DSurface::RedRight));
+					Color = DSurface::Build_Hicolor_Pixel(c);
 				}
 				count++;
 				ratio += 31;
@@ -587,9 +585,9 @@ void BitFont::Make_Missing_Char(void)
 }
 
 // FUNCTION: GAMEMD 0x00434790
-void * BitFont::Missing_Char(unsigned short * color)
+void * BitFont::Missing_Char(Pixel32 * color)
 {
-	if (color) *color ^= 0x5555;
+	if (color) *color ^= 0x00a850a8;
 	return MissingChar;
 }
 
@@ -601,7 +599,7 @@ void BitFont::Widen_Space(void)
 		unsigned char * p = NULL;
 		int index = InternalPTR->SymbolTable[' '];
 		if (index) p = (unsigned char *)(InternalPTR->SymbolDataSize * (index - 1) + InternalPTR->Bitmaps);
-		(*p)++;
+		if (p && *p < 255) ++*p;
 	}
 }
 
@@ -644,8 +642,8 @@ bool BitFont::Clip_Rect(LTRBStruct * out, LTRBStruct * rect, LTRBStruct * bounds
 // FUNCTION: GAMEMD 0x004348F0
 void BitFont::Lock(Surface * surface)
 {
-	pGraphBuffer = (short *)surface->Lock(Point2D(0, 0));
-	PitchDiv2 = (unsigned)surface->Stride() >> 1;
+	pGraphBuffer = (Pixel32 *)surface->Lock(Point2D(0, 0));
+	PitchPixels = surface->Stride() / sizeof(Pixel32);
 	LTRBStruct area;
 	area.Left = 0;
 	area.Top = 0;
@@ -666,7 +664,7 @@ void BitFont::UnLock(Surface * surface)
 {
 	surface->Unlock();
 	pGraphBuffer = NULL;
-	PitchDiv2 = 0;
+	PitchPixels = 0;
 }
 
 // FUNCTION: GAMEMD 0x004349B0
@@ -690,8 +688,8 @@ void BitFont::Init(void)
 	TabOrigin = 0;
 	pGraphBuffer = NULL;
 	MissingChar = NULL;
-	Color = 0x7FFF;
-	ShadowColor = 0x3555;
+	Color = 0x00ffffff;
+	ShadowColor = 0x006850a8;
 	TabWidth = 0x40;
 	IsBold = true;
 	IsClipped = true;

@@ -27,7 +27,7 @@
 namespace fastmath { double __cdecl sqrt(double x); double __cdecl tan(double x); double __cdecl atan(double x); }
 wchar_t * __fastcall Narrow_To_Wide(char const * text);
 char * __fastcall Wide_To_Narrow(wchar_t const * text);
-extern "C" wchar_t * __cdecl wcsstr(wchar_t const *, wchar_t const *);
+#include <cwchar>
 void __fastcall Localize_Month(Wstring * from, WideWstring * to);
 char __fastcall Update_Date_To_Wide(Wstring const * from, WideWstring * to);
 

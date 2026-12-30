@@ -168,11 +168,7 @@ unsigned int VersionClass::Max_Version(void)
 	return(MAX_VERSION);
 }
 
-extern "C" {
-DWORD __stdcall GetFileVersionInfoSizeA(LPSTR filename, LPDWORD handle);
-BOOL __stdcall GetFileVersionInfoA(LPSTR filename, DWORD handle, DWORD size, LPVOID block);
-BOOL __stdcall VerQueryValueA(LPVOID block, LPSTR sub, LPVOID * buffer, UINT * len);
-}
+#include <winver.h>
 
 // FUNCTION: GAMEMD 0x0074FDC0
 char const * Version_Name(void)

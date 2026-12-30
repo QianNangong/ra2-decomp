@@ -1495,9 +1495,14 @@ void __fastcall Planning_Reset_State(void)
 	memset(PlanningPerHouseCounts, 0, sizeof(PlanningPerHouseCounts));
 	PlanningTokenClass::Technos.Clear();
 	PlanningTokenClass::Tokens.Clear();
+	for (int i = 0; i < PlanningTokenClass::OwnedEventVector.Count(); ++i)
+		delete PlanningTokenClass::OwnedEventVector[i];
+	PlanningTokenClass::OwnedEventVector.Clear();
 	PlanningNodeClass::PlanNodeArray.Clear();
 	PlanningNodeClass::DrawnNodeArray.Clear();
+	PlanningNodeClass::NodeRebuildQueue.Clear();
 	PlanningHoverNode = NULL;
+	PlanningHighlightedNode = NULL;
 	Reset_Planning_Command_Flags();
 	PlanningRejectedHoverAddress = 0;
 	PlanningRefusalMessageShown = false;
@@ -2065,29 +2070,30 @@ static inline PlanningNodeClass * Find_Node_At(DynamicVectorClass<PlanningNodeCl
 	return NULL;
 }
 
+void __fastcall Planning_Update_Hover(PlanningNodeClass *node)
+{
+	// Hotkeys can replace the selection without moving the cursor. In
+	// planning mode the same node can therefore become ineligible.
+	PlanningNodeClass *previous = PlanningHoverNode;
+	if (node == previous && !PlanningNodeClass::PlanningModeActive) return;
+	PlanningRejectedHoverAddress = 0;
+	if (node && (node->Lead_House() != PlayerPtr ||
+		(PlanningSelectedNode && PlanningSelectedNode != node) ||
+		Planning_Selection_Node_State(node) != -1)) {
+		PlanningRejectedHoverAddress = (int)node;
+		node = nullptr;
+	}
+	PlanningHoverNode = node;
+	if (node && node != previous) Planning_Dump_Node(node);
+}
+
 // FUNCTION: GAMEMD 0x00638E60
 void __fastcall Planning_Hover(void)
 {
 	if (!PlanningMouseIsDown) {
 		int x = MouseCursor->Get_Mouse_X();
 		int y = MouseCursor->Get_Mouse_Y();
-		PlanningNodeClass * node = Find_Node_At(PlanningNodeClass::DrawnNodeArray, Point2D(x, y));
-		if (node != PlanningHoverNode) {
-			PlanningRejectedHoverAddress = 0;
-			if (node) {
-				if (node->PlanningMembers[0]->Owner->House == PlayerPtr
-					&& (PlanningSelectedNode == NULL || PlanningSelectedNode == node)
-					&& Planning_Selection_Node_State(node) == -1) {
-				} else {
-					PlanningRejectedHoverAddress = (int)node;
-					node = NULL;
-				}
-			}
-			PlanningHoverNode = node;
-			if (node) {
-				Planning_Dump_Node(node);
-			}
-		}
+		Planning_Update_Hover(Find_Node_At(PlanningNodeClass::DrawnNodeArray, Point2D(x, y)));
 	}
 }
 

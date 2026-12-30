@@ -8,6 +8,7 @@
 #include "zbuffer.h"
 #include "assert.h"
 #include "bsurface.h"
+#include "bufferdebug.h"
 #include <cstdlib>
 #define ZBUFFER_COLOR  0xFFFF
 #define ZBUFFER_BPP    2
@@ -37,25 +38,7 @@ ZBuffer::ZBuffer(Rect rect) :
 // FUNCTION: GAMEMD 0x007BCA50
 void ZBuffer::Copy_To(Surface *surface, Rect rect)
 {
-
-	unsigned short *surfbuffptr = (unsigned short *)(surface->Lock(Point2D(rect.X, rect.Y)));
-
-	unsigned short *pixptr = (unsigned short *)(BufferStart + SurfaceOffset);
-
-	int steps = (surface->Stride() / ZBUFFER_BPP) - rect.Width;
-
-	if (surfbuffptr != NULL) {
-		for (int i = 0; i < rect.Height; ++i) {
-			for (int j = 0; j < rect.Width; ++j) {
-				*surfbuffptr = *pixptr;
-				++surfbuffptr;
-				pixptr = (unsigned short *)((unsigned char *)pixptr + ZBUFFER_BPP);
-				pixptr = (unsigned short *)Wrap_Overflow((unsigned int)pixptr);
-			}
-			surfbuffptr += steps;
-		}
-	}
-	surface->Unlock();
+	Display_Buffer(*this, surface, rect, 8);
 }
 
 // FUNCTION: GAMEMD 0x007BCAE0
@@ -67,32 +50,9 @@ void ZBuffer::Release_Surface(void)
 // FUNCTION: GAMEMD 0x007BCAF0
 void ZBuffer::Set(unsigned int dst, int size, unsigned short value)
 {
-	if ((unsigned int)dst & 2) {
-		if (size != 0) {
-			*(unsigned short *)dst = value;
-			dst = (unsigned int)((unsigned short *)dst + 1);
-			size--;
-		}
-	}
-
-	int size_half = size >> 1;
-	unsigned int *dst_ptr = NULL;
-
-	if (size_half) {
-		int val = (value * (2 * ZBUFFER_MAX)) + value;
-		dst_ptr = (unsigned int *)dst;
-		while (size_half) {
-			*dst_ptr = val;
-			dst_ptr++;
-			size_half--;
-		}
-	}
-
-	if (size & 1) {
-		if (dst_ptr != NULL) {
-			*(unsigned short *)dst_ptr = value;
-		}
-	}
+	// A wrapped span may be just one sample, even at a DWORD boundary.
+	auto samples = reinterpret_cast<unsigned short *>(dst);
+	for (int i = 0; i < size; ++i) samples[i] = value;
 }
 
 // FUNCTION: GAMEMD 0x007BCB50
@@ -190,6 +150,8 @@ bool ZBuffer::Fill(unsigned short value, Rect rect)
 // FUNCTION: GAMEMD 0x007BCFB0
 void ZBuffer::Update(Rect rect)
 {
+	rect = Intersect(rect, Rect(0, 0, BufferWidth, BufferHeight));
+	if (rect.Width <= 0 || rect.Height <= 0) return;
 	unsigned int buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
 
 	for (int i = 0; i < rect.Height; ++i) {
@@ -211,10 +173,14 @@ void ZBuffer::Update(Rect rect)
 // FUNCTION: GAMEMD 0x007BD130
 unsigned int ZBuffer::Get_Buffer_Offset(Point2D pos)
 {
-	unsigned int buffptr = (unsigned int)SurfacePtr->Lock(pos);
-
-	SurfacePtr->Unlock();
-
-	buffptr += SurfaceOffset;
-	return(Wrap_Overflow(buffptr));
+	// This is a scrolling ring. Clipped effects can request a position
+	// just outside the logical rectangle and still address a valid sample.
+	if (!BufferSize) return 0;
+	if (unsigned(pos.X) < unsigned(BufferWidth) && unsigned(pos.Y) < unsigned(BufferHeight)) {
+		const unsigned offset = SurfaceOffset + (pos.Y * BufferWidth + pos.X) * ZBUFFER_BPP;
+		return BufferStart + (offset < BufferSize ? offset : offset - BufferSize);
+	}
+	auto offset = (SurfaceOffset + (1LL * pos.Y * BufferWidth + pos.X) * ZBUFFER_BPP) % BufferSize;
+	if (offset < 0) offset += BufferSize;
+	return BufferStart + unsigned(offset);
 }

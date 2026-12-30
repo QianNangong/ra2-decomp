@@ -29,6 +29,7 @@ enum GScreenRedrawFlags
 
 class GScreenClass : public IGameMap
 {
+	friend struct SaveFields;
 	friend class Tactical;
 
 	public:

@@ -13,8 +13,6 @@ class Surface;
 struct VQHandle;
 #include "dynvector_fwd.h"
 
-void * Movie_Lock_Surface(void);
-bool Movie_Unlock_Surface(void);
 void Movie_Blit_To_Screen(void);
 VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect rect2, int volume, bool fullscreen);
 void Movie_Destroy(VQHandle * handle);
@@ -60,6 +58,7 @@ struct VQHandle
 	int field_4;
 
 	Surface * DrawSurface;
+	Surface * FrameBuffer = nullptr;
 
 	int PlayMode;
 
@@ -146,7 +145,6 @@ class BinkHandle
 		void Close(void);
 		bool Draw_Frame(Surface * surface, int x, int y);
 		void Redraw_Frame(Surface * surface, int x, int y);
-		void Copy_Frame(Surface * surface, int x, int y, bool subtitle);
 		void Draw_Subtitle(Surface * surface);
 		void Erase_Subtitle(Surface * surface);
 		int Current_Time(void);
@@ -164,15 +162,19 @@ class BinkHandle
 
 		bool Flag;
 		BinkInfo * Bink;
-		int CopyFlags;
+		Surface * FrameBuffer = nullptr;
 		Surface * DrawSurface;
 		Rect DestRect;
 		MovieSubtitles * Subtitles;
-		int FrameDelay;
 		void * FileHandle;
 		bool Playing;
 		bool Finished;
 		unsigned int StartFrame;
+
+	private:
+		bool Decode_Frame(void);
+		void Copy_Frame(Surface * surface, int x, int y, bool subtitle);
+		unsigned int CachedFrame = 0;
 };
 
 class BinkMovieHandle : public MovieHandle

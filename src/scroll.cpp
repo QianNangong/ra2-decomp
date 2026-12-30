@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "d2d_display.h"
 #include "scroll.h"
 #include "_keyboar.h"
 #include "_map.h"
@@ -256,7 +257,7 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 			} else {
 				Coord coord = cell;
 				coord.Z = Map.Get_Height_GL(coord);
-				if (!Map.Is_Shrouded(coord) && !Map.Is_Fogged(coord) &&
+				if (!object && !Map.Is_Shrouded(coord) && !Map.Is_Fogged(coord) &&
 					Map[cell].Overlay != OVERLAY_NONE &&
 					OverlayTypes[Map[cell].Overlay]->IsWall &&
 					Map[cell].Owner != HOUSE_NONE && Houses[Map[cell].Owner]->Is_Player_Control()) {
@@ -297,6 +298,17 @@ void ScrollClass::Scroll_Edge(Point2D const & point)
 		int h = CompositeSurface->Get_Height() - 1;
 
 		bool at_screen_edge = (y <= 0 || x <= 0 || x >= w || y >= h);
+		if (WindowedMode && at_screen_edge) {
+			// The software cursor is clamped to the picture. Dragging the title
+			// bar or moving onto another monitor must not scroll the battlefield.
+			POINT pt;
+			RECT client;
+			if (!GetCursorPos(&pt) || !ScreenToClient(MainWindow, &pt) ||
+				!GetClientRect(MainWindow, &client) || !PtInRect(&client, pt)) {
+				Inertia = 0;
+				return;
+			}
+		}
 
 		bool player_scrolled = false;
 
@@ -527,7 +539,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 
 			Planning_Mouse_Up(pos);
 			if (IsMouseDown) {
-				Map.Mouse_Right_Release(point);
+				Map.Mouse_Right_Release(pos);
 				BASECLASS::Abort_Drag_Select();
 				IsMouseDown = false;
 				ReleaseCapture();
@@ -641,11 +653,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					distx = abs(int((double)posx * (12.0 / (double)(Options.ScrollRate + 1))));
 					disty = abs(int((double)posy * (12.0 / (double)(Options.ScrollRate + 1))));
 					if (distx + disty > 0) {
-						POINT pt;
-						pt.x = 0;
-						pt.y = 0;
-						ClientToScreen(MainWindow, &pt);
-						SetCursorPos(RightPressPoint.X + pt.x + TacticalRect.X, RightPressPoint.Y + pt.y + TacticalRect.Y);
+						Display::SetCursorAt(MainWindow, RightPressPoint.X + TacticalRect.X, RightPressPoint.Y + TacticalRect.Y);
 					}
 					break;
 
@@ -655,11 +663,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					distx = abs(int((double)posx * (12.0 / (double)(Options.ScrollRate + 1))));
 					disty = abs(int((double)posy * (12.0 / (double)(Options.ScrollRate + 1))));
 					if (distx + disty > 0) {
-						POINT pt;
-						pt.x = 0;
-						pt.y = 0;
-						ClientToScreen(MainWindow, &pt);
-						SetCursorPos(RightPressPoint.X + pt.x + TacticalRect.X, RightPressPoint.Y + pt.y + TacticalRect.Y);
+						Display::SetCursorAt(MainWindow, RightPressPoint.X + TacticalRect.X, RightPressPoint.Y + TacticalRect.Y);
 					}
 					break;
 			}
@@ -735,6 +739,9 @@ void ScrollClass::Abort_Drag_Select(void)
 {
 	BASECLASS::Abort_Drag_Select();
 	IsMouseDown = false;
+	IsDragOperation = false;
+	IsCoastScrollAllowed = false;
+	Inertia = 0;
 	HWND hwnd = GetCapture();
 	if (hwnd == MainWindow) {
 		ReleaseCapture();

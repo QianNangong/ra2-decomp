@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include <vector>
 #include "_mixfile.h"
 #include "rect.h"
 #include "geometry.h"
@@ -24,6 +25,7 @@
 #include "_zbuffer.h"
 #include "airctype.h"
 #include "animtype.h"
+#include "anim.h"
 #include "astar.h"
 #include "beacon.h"
 #include "xstraw.h"
@@ -555,6 +557,15 @@ void DisplayClass::Submit(ObjectClass const * object)
 		if (layer != LAYER_NONE) {
 			if (Layer[layer].Submit(object, (layer == LAYER_GROUND))) {
 				((ObjectClass *)object)->Layer = layer;
+				// A flying unit can move between layers without moving the animation
+				// itself. Resubmit its attachments after it, including on landing.
+				if (object->IsAnimAttached && (object->Fetch_RTTI() == RTTI_AIRCRAFT ||
+					object->Fetch_RTTI() == RTTI_UNIT || object->Fetch_RTTI() == RTTI_INFANTRY)) {
+					for (int i = 0; i < Anims.Count(); ++i) {
+						auto *anim = Anims[i];
+						if (anim && anim->OwnerObject == object && anim->IsActive && !anim->IsInLimbo) Submit(anim);
+					}
+				}
 			}
 		}
 	}
@@ -1277,7 +1288,7 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	ActionType waypoint_action = Action_To_Waypoint_Action(action, cell);
 
 	if (WaypointColor == RGBClass(0, 0, 0)) {
-		unsigned short color = ((unsigned short *)MouseDrawer->Get_Translate_Table())[1];
+		Pixel32 color = MouseDrawer->Get_Translate_Table()[1];
 		WaypointColor = RGBClass((color >> DSurface::RedRight) << DSurface::RedLeft,
 								(color >> DSurface::GreenRight) << DSurface::GreenLeft,
 								(color >> DSurface::BlueRight) << DSurface::BlueLeft
@@ -1286,7 +1297,7 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 
 	switch (waypoint_action) {
 		default: {
-			unsigned short * table = (unsigned short *)MouseDrawer->Get_Translate_Table();
+			Pixel32 * table = MouseDrawer->Get_Translate_Table();
 			table[1] = DSurface::Build_Hicolor_Pixel(WaypointColor.Get_Red(), WaypointColor.Get_Green(), WaypointColor.Get_Blue());
 			Update_Waypoint_Color(-1);
 			if (!IsWaypointMode) {
@@ -1640,14 +1651,6 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			bool naval = type && type->Naval;
 			OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::PLACE, PendingObjectPtr->RTTI,
 				PendingObject->Fetch_Heap_ID(), naval, cell + ZoneOffset));
-			ObjectClass * pending = PendingObjectPtr;
-			BuildingClass * building;
-			if (pending == NULL) {
-				building = NULL;
-			} else {
-				building = pending->RTTI == RTTI_BUILDING ? (BuildingClass *)pending : NULL;
-			}
-			building->ClearSidebarTabObject();
 			if (!Debug_Map) {
 				CurrentBuildingTypeCopy = PendingObject;
 				CurrentBuildingCopy = PendingObjectPtr;
@@ -1855,19 +1858,20 @@ void DisplayClass::Mouse_Left_Held(Point2D const & point)
 void DisplayClass::Compute_Start_Pos(void)
 {
 	Coord coord(0, 0, 0);
+	long long x = 0, y = 0;
 	int num = 0;
 	for (int i = 0; i < Technos.Count(); i++) {
 		TechnoClass * tech = Technos[i];
-		if (!tech->IsInLimbo && tech->IsOwnedByPlayer) {
-			coord += tech->PositionCoord;
+		if (tech && !tech->IsInLimbo && tech->IsOwnedByPlayer && Map.In_Radar(tech->PositionCoord)) {
+			x += tech->PositionCoord.X;
+			y += tech->PositionCoord.Y;
 			num++;
 		}
 	}
 
-	coord.Z = 0;
-
 	if (num != 0) {
-		coord /= num;
+		coord.X = static_cast<int>(x / num);
+		coord.Y = static_cast<int>(y / num);
 	} else {
 		coord.X = PlayerPtr->Center_Of_Base().X;
 		coord.Y = PlayerPtr->Center_Of_Base().Y;
@@ -1879,6 +1883,13 @@ void DisplayClass::Compute_Start_Pos(void)
 	if (TacticalMap != NULL) {
 		TacticalMap->Set_Tactical_Position(coord);
 	}
+}
+
+bool DisplayClass::Can_Repair_Or_Sell(void)
+{
+	// CurBuildings omits structures marked Insignificant, including tech
+	// buildings that can still be repaired. Target validation is per object.
+	return PlayerPtr && !PlayerPtr->IsDefeated && !Session.MultiplayerObserver;
 }
 
 // FUNCTION: GAMEMD 0x004AC660
@@ -1905,7 +1916,7 @@ void DisplayClass::Sell_Mode_Control(int control)
 		IsPowerMode = false;
 		IsWaypointMode = false;
 		PlaceBeaconMode = false;
-		if (mode && PlayerPtr->CurBuildings > 0) {
+		if (mode && Can_Repair_Or_Sell()) {
 			IsSellMode = true;
 			Unselect_All();
 		} else {
@@ -2022,7 +2033,7 @@ void DisplayClass::Repair_Mode_Control(int control)
 		IsWaypointMode = false;
 		PlaceBeaconMode = false;
 		Set_Default_Mouse(MOUSE_NORMAL, false);
-		if (mode && PlayerPtr->CurBuildings > 0) {
+		if (mode && Can_Repair_Or_Sell()) {
 			IsRepairMode = true;
 			Unselect_All();
 		} else {
@@ -2309,54 +2320,44 @@ void DisplayClass::Read_INI(CCINIClass & ini)
 	Session.Update_Progress(67);
 	Call_Back();
 
-	BSurface staging_buffer(640, 400, 2);
+	std::vector<unsigned char> staging_buffer(512000);
 
-	int size = (staging_buffer.Width * staging_buffer.BBP) * staging_buffer.Height;
+	int size = static_cast<int>(staging_buffer.size());
 
 	static char const * const ISOMAPPACK1 = "IsoMapPack";
-	len = ini.Get_UUBlock(ISOMAPPACK1, staging_buffer.Lock(), size);
+	len = ini.Get_UUBlock(ISOMAPPACK1, staging_buffer.data(), size);
 	if (len > 0) {
-		BufferStraw bstraw(staging_buffer.Lock(), len);
+		BufferStraw bstraw(staging_buffer.data(), len);
 		Map.Read_Binary_1(bstraw);
-		staging_buffer.Unlock();
 	}
-	staging_buffer.Unlock();
 
 	static char const * const ISOMAPPACK2 = "IsoMapPack2";
-	len = ini.Get_UUBlock(ISOMAPPACK2, staging_buffer.Lock(), size);
+	len = ini.Get_UUBlock(ISOMAPPACK2, staging_buffer.data(), size);
 	if (len > 0) {
-		BufferStraw bstraw(staging_buffer.Lock(), len);
+		BufferStraw bstraw(staging_buffer.data(), len);
 		Map.Read_Binary_2(bstraw);
-		staging_buffer.Unlock();
 	}
-	staging_buffer.Unlock();
 
 	static char const * const ISOMAPPACK3 = "IsoMapPack3";
-	len = ini.Get_UUBlock(ISOMAPPACK3, staging_buffer.Lock(), size);
+	len = ini.Get_UUBlock(ISOMAPPACK3, staging_buffer.data(), size);
 	if (len > 0) {
-		BufferStraw bstraw(staging_buffer.Lock(), len);
+		BufferStraw bstraw(staging_buffer.data(), len);
 		Map.Read_Binary_3(bstraw);
-		staging_buffer.Unlock();
 	}
-	staging_buffer.Unlock();
 
 	static char const * const ISOMAPPACK4 = "IsoMapPack4";
-	len = ini.Get_UUBlock(ISOMAPPACK4, staging_buffer.Lock(), size);
+	len = ini.Get_UUBlock(ISOMAPPACK4, staging_buffer.data(), size);
 	if (len > 0) {
-		BufferStraw bstraw(staging_buffer.Lock(), len);
+		BufferStraw bstraw(staging_buffer.data(), len);
 		Map.Read_Binary_4(bstraw);
-		staging_buffer.Unlock();
 	}
-	staging_buffer.Unlock();
 
 	static char const * const ISOMAPPACK5 = "IsoMapPack5";
-	len = ini.Get_UUBlock(ISOMAPPACK5, staging_buffer.Lock(), size);
+	len = ini.Get_UUBlock(ISOMAPPACK5, staging_buffer.data(), size);
 	if (len > 0) {
-		BufferStraw bstraw(staging_buffer.Lock(), len);
+		BufferStraw bstraw(staging_buffer.data(), len);
 		Map.Read_Binary_5(bstraw);
-		staging_buffer.Unlock();
 	}
-	staging_buffer.Unlock();
 
 	Session.Update_Progress(68);
 	Call_Back();
@@ -2903,7 +2904,7 @@ void DisplayClass::Update_Waypoint_Color(int index)
 	} else {
 		offset = 8 * (index % 12);
 	}
-	unsigned short * table = (unsigned short *)MouseDrawer->Get_Translate_Table();
+	Pixel32 * table = MouseDrawer->Get_Translate_Table();
 	for (int i = 0; i < 8; i++) {
 		const RGBClass rgb = WaypointPalette[i + offset];
 		table[i + 1] = DSurface::Build_Hicolor_Pixel(rgb.Get_Red(), rgb.Get_Green(), rgb.Get_Blue());

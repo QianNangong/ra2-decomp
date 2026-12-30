@@ -170,6 +170,7 @@ BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT mes
 						}
 						break;
 
+					case IDCANCEL:
 					case IDC_BACK:
 						if (HIWORD(wparam) == 0) {
 							HWND button = GetDlgItem(window, IDC_MUSIC_VOLUME);

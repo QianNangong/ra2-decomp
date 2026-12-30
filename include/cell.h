@@ -9,6 +9,7 @@
 #include "globals.h"
 #include "map.h"
 #include "rect.h"
+#include "pixel32.h"
 #include "geometry.h"
 
 #include "isotype.hh"
@@ -261,11 +262,12 @@ class CellClass : public AbstractClass
 		UnitClass * Cell_Unit(bool bridge=false) const;
 		bool Goodie_Check(FootClass * object);
 		bool TryAssignJumpjet(FootClass * foot);
-		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL) const;
+		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL,
+			HouseClass * who = NULL, UnitClass const * deploying = NULL) const;
 		bool Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignorevehicles, int zone=-1, MZoneType check=MZONE_NORMAL, int cell_height=-1, bool checkbridge=true) const;
 		bool Is_Spot_Free(int spot_index, bool bridge=false) const;
 		void Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const;
-		int Preview_Cell_Color(unsigned char & unknown, bool terrainonly) const;
+		void Preview_Cell_Color(Pixel32 & low, Pixel32 & high, bool terrainonly) const;
 		int Clear_Icon(IsometricTileType type, int seq_length) const;
 		static int Spot_Index(Coord const & coord);
 		void Set_Rad_Site(RadSiteClass * site);

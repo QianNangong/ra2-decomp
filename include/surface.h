@@ -58,7 +58,6 @@ class Surface
 		virtual int Get_Width(void) const {return(Width);}
 		virtual int Get_Height(void) const {return(Height);}
 
-		virtual bool Is_Direct_Draw(void) const {return(false);}
 
 	protected:
 

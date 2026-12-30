@@ -18,6 +18,7 @@ enum FuseResultType {
 };
 
 class FuseClass {
+	friend struct SaveFields;
 	public:
 		FuseClass(void);
 		FuseClass(NoInitClass const &) {};

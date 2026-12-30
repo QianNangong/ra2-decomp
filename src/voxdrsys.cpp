@@ -4,12 +4,14 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "pixel32.h"
 #include "voxdrsys.h"
 #include "_voxel.h"
 #include "bsurface.h"
 #include "stbuffer.h"
 #include "voxlib.h"
 #include "wwfile.h"
+#include <climits>
 
 // SYNTHETIC: GAMEMD 0x007539B0 SYMBOL
 // _$E2
@@ -44,15 +46,16 @@ Vector3 MaxVoxelBounds;
 
 // SYNTHETIC: GAMEMD 0x00753AF0 SYMBOL
 // _$E21
-Rect LastRenderRect(0, 0, VOXEL_BITMAP_WIDTH - 1, VOXEL_BITMAP_HEIGHT - 1);
+Rect LastRenderRect(0, 0, VOXEL_BITMAP_WIDTH, VOXEL_BITMAP_HEIGHT);
 
 // SYNTHETIC: GAMEMD 0x00753B10 SYMBOL
 // _$E24
-VoxelRenderStruct VoxelRenderData[64];
+static constexpr int MaxVoxelSections = 64;
+VoxelRenderStruct VoxelRenderData[MaxVoxelSections];
 
 // SYNTHETIC: GAMEMD 0x00753B40 SYMBOL
 // _$E27
-VoxelShadowRenderStruct VoxelShadowRenderData[64];
+VoxelShadowRenderStruct VoxelShadowRenderData[MaxVoxelSections];
 
 int VoxelRenderDataCount = 0;
 
@@ -61,7 +64,7 @@ int VoxelShadowRenderDataCount = 0;
 RGBStruct VoxelRGBColors[VOXEL_PALETTE_SIZE];
 unsigned char VoxelPaletteTranslateTable[MAX_PALETTE_LOOKUP_ENTRIES][VOXEL_PALETTE_SIZE];
 
-unsigned short Voxel16BitColors[VOXEL_PALETTE_SIZE];
+Pixel32 VoxelColors[VOXEL_PALETTE_SIZE];
 
 int VPLRemapStart;
 
@@ -78,6 +81,11 @@ int VoxelDrawSystem::Load_VPL_File(FileClass & file)
 {
 	VoxelPaletteLibrary vpl(VoxelRGBColors, VoxelPaletteTranslateTable);
 	int result = vpl.Read_File(file);
+	if (result != 0) {
+		for (auto &level : VoxelPaletteTranslateTable) {
+			for (int i = 0; i < VOXEL_PALETTE_SIZE; ++i) level[i] = static_cast<unsigned char>(i);
+		}
+	}
 	VPLRemapStart = vpl.Header.RemapStart;
 	VPLRemapEnd = vpl.Header.RemapEnd;
 	VPLLUTCount = vpl.Header.LUTCount;
@@ -100,7 +108,7 @@ void VoxelDrawSystem::Convert_Voxel_Colors(int red_left, int red_right, int gree
 		unsigned char red = VoxelRGBColors[i].Red;
 		unsigned char green = VoxelRGBColors[i].Green;
 		unsigned char blue = VoxelRGBColors[i].Blue;
-		Voxel16BitColors[i] = (((red >> red_left) << red_right) | ((green >> green_left) << green_right) | ((blue >> blue_left) << blue_right));
+		VoxelColors[i] = Pack_RGB32(red, green, blue);
 	}
 }
 
@@ -139,41 +147,31 @@ void VoxelDrawSystem::Precalculate_Light(VoxelLibrary * voxlib, int layer, int i
 // FUNCTION: GAMEMD 0x00753E00
 void VoxelDrawSystem::Reset(void)
 {
-	static int _need_buffer_init = true;
-
-	VoxelRenderDataCount = 0;
-	VoxelShadowRenderDataCount = 0;
-
-	if (_need_buffer_init) {
-		memset(VoxelDrawBuffer, 0, sizeof(VoxelDrawBuffer));
-		memset(VoxelDrawZBuffer, 0, sizeof(VoxelDrawZBuffer));
-		_need_buffer_init = false;
-	} else {
-		if (LastRenderRect.X >= 0 && LastRenderRect.Y >= 0 && LastRenderRect.X + LastRenderRect.Width <= VOXEL_BITMAP_WIDTH-1 && LastRenderRect.Y + LastRenderRect.Height <= VOXEL_BITMAP_HEIGHT-1) {
-			for (int i = LastRenderRect.Y; i <= LastRenderRect.Y + LastRenderRect.Height; i++) {
-				memset(&VoxelDrawBuffer[VOXEL_BITMAP_HEIGHT * i + LastRenderRect.X], 0, LastRenderRect.Width + 1);
-			}
-		} else {
-			memset(VoxelDrawBuffer, 0, sizeof(VoxelDrawBuffer));
-		}
-		if (VoxelDrawSystem::EnableZBuffer) {
-			if (LastRenderRect.Y <= LastRenderRect.Height + LastRenderRect.Y) {
-				for (int i = LastRenderRect.Y; i <= LastRenderRect.Y + LastRenderRect.Height; i++) {
-					memset(&VoxelDrawZBuffer[VOXEL_BITMAP_HEIGHT * i + LastRenderRect.X], 0, LastRenderRect.Width + 1);
-				}
-			}
-		}
-	}
+	static bool previous_depth = true;
+	VoxelRenderDataCount = VoxelShadowRenderDataCount = 0;
+	Clear_Buffer(LastRenderRect.X, LastRenderRect.Y, LastRenderRect.Width, LastRenderRect.Height);
+	if (previous_depth) Clear_Z_Buffer(LastRenderRect.X, LastRenderRect.Y, LastRenderRect.Width, LastRenderRect.Height);
+	previous_depth = EnableZBuffer != FALSE;
 
 	MinVoxelBounds = Vector3(10000, 10000, 10000);
 	MaxVoxelBounds = Vector3(-10000, -10000, -10000);
 }
 
+// Differences between projected corners are multiplied by 256 before
+// conversion to an integer. Reject non-finite transforms and overflow.
+static bool Valid_Projection(const Vector3 &point)
+{
+	constexpr float limit = INT_MAX / 1024;
+	return point.X >= -limit && point.X <= limit && point.Y >= -limit &&
+		point.Y <= limit && point.Z >= -limit && point.Z <= limit;
+}
+
 // FUNCTION: GAMEMD 0x00753F90
 void VoxelDrawSystem::Prep_For_Shadow(VoxelLibrary * voxlib, int layer, int info, Matrix3D const & camera, Matrix3D const & motion, Vector3 const & light, Surface * surface, int shadow_x, int shadow_y)
 {
+	if (!voxlib || VoxelShadowRenderDataCount >= MaxVoxelSections) return;
 	VoxelLibrary::LayerInfoStruct const & layer_info = voxlib->Get_Layer_Info(layer, info);
-
+	if (!layer_info.XSize || !layer_info.YSize || !layer_info.ZSize) return;
 	VoxelShadowRenderStruct & data = VoxelShadowRenderData[VoxelShadowRenderDataCount];
 
 	data.VoxLib = voxlib;
@@ -189,7 +187,10 @@ void VoxelDrawSystem::Prep_For_Shadow(VoxelLibrary * voxlib, int layer, int info
 		data.ShadowCorner[i] = camera * data.ShadowCorner[i];
 		data.ShadowCorner[i] = data.ShadowCorner[i] + light;
 		data.ShadowCorner[i].Y = -data.ShadowCorner[i].Y;
+		if (!Valid_Projection(data.ShadowCorner[i])) return;
+	}
 
+	for (int i = 0; i < 4; i++) {
 		if (data.ShadowCorner[i].X < MinVoxelBounds.X) {
 			MinVoxelBounds.X = data.ShadowCorner[i].X;
 		}
@@ -210,8 +211,9 @@ void VoxelDrawSystem::Prep_For_Shadow(VoxelLibrary * voxlib, int layer, int info
 // FUNCTION: GAMEMD 0x007540F0
 void VoxelDrawSystem::Prep_For_Object(VoxelLibrary * voxlib, int layer, int info, Matrix3D const & transform)
 {
+	if (!voxlib || VoxelRenderDataCount >= MaxVoxelSections) return;
 	VoxelLibrary::LayerInfoStruct const & layer_info = voxlib->Get_Layer_Info(layer, info);
-
+	if (!layer_info.XSize || !layer_info.YSize || !layer_info.ZSize) return;
 	VoxelRenderStruct & data = VoxelRenderData[VoxelRenderDataCount];
 
 	data.MinBounds = Vector3(10000, 10000, 10000);
@@ -219,10 +221,12 @@ void VoxelDrawSystem::Prep_For_Object(VoxelLibrary * voxlib, int layer, int info
 	data.Info = info;
 	data.Layer = layer;
 	data.VoxLib = voxlib;
+	data.AnchorCornerIndex = 0;
 
 	for (int i = 0; i < FACING_COUNT; i++) {
 		data.BoxCorner[i] = transform * layer_info.BoxCorner[i];
 		data.BoxCorner[i].Y = -data.BoxCorner[i].Y;
+		if (!Valid_Projection(data.BoxCorner[i])) return;
 		if (data.BoxCorner[i].X < data.MinBounds.X) {
 			data.MinBounds.X = data.BoxCorner[i].X;
 		}
@@ -268,6 +272,13 @@ void VoxelDrawSystem::Prep_For_Object(VoxelLibrary * voxlib, int layer, int info
 
 static inline void _Render(VoxelRenderStruct ** render_data, Rect & rect, int & x, int & y)
 {
+	if (!VoxelRenderDataCount && !VoxelShadowRenderDataCount) {
+		x = y = 0;
+		rect.Set(0, 0, 1, 1);
+		LastRenderRect = rect;
+		VoxelDrawBuffer[0] = 0;
+		return;
+	}
 	Vector3 center;
 	center.X = (MaxVoxelBounds.X + MinVoxelBounds.X) * 0.5f;
 	center.Y = (MaxVoxelBounds.Y + MinVoxelBounds.Y) * 0.5f;
@@ -304,14 +315,11 @@ static inline void _Render(VoxelRenderStruct ** render_data, Rect & rect, int & 
 		}
 	}
 
-	rect.Width = MaxVoxelBounds.X - MinVoxelBounds.X;
-
-	rect.Height = MaxVoxelBounds.Y - MinVoxelBounds.Y;
-
-	rect.Set(VOXEL_BITMAP_WIDTH / 2 - rect.Width / 2, VOXEL_BITMAP_HEIGHT / 2 - rect.Height / 2, rect.Width + 8, rect.Height + 8);
-
-	rect.X -= 4;
-	rect.Y -= 4;
+	const float span_x = MaxVoxelBounds.X - MinVoxelBounds.X;
+	const float span_y = MaxVoxelBounds.Y - MinVoxelBounds.Y;
+	const int width = span_x >= 0 && span_x < VOXEL_BITMAP_WIDTH - 8 ? int(span_x) + 8 : VOXEL_BITMAP_WIDTH;
+	const int height = span_y >= 0 && span_y < VOXEL_BITMAP_HEIGHT - 8 ? int(span_y) + 8 : VOXEL_BITMAP_HEIGHT;
+	rect.Set(VOXEL_BITMAP_WIDTH / 2 - width / 2, VOXEL_BITMAP_HEIGHT / 2 - height / 2, width, height);
 	LastRenderRect = rect;
 
 	x = (int)center.X - rect.Width / 2;
@@ -321,14 +329,14 @@ static inline void _Render(VoxelRenderStruct ** render_data, Rect & rect, int & 
 // FUNCTION: GAMEMD 0x007542F0
 void VoxelDrawSystem::Render(Rect & rect, int & x, int & y)
 {
-	static VoxelRenderStruct * render_data[64];
+	static VoxelRenderStruct * render_data[MaxVoxelSections];
 	_Render(render_data, rect, x, y);
 }
 
 // FUNCTION: GAMEMD 0x00754510
 SurfaceRegion VoxelDrawSystem::Render(void)
 {
-	static VoxelRenderStruct * render_data[64];
+	static VoxelRenderStruct * render_data[MaxVoxelSections];
 	Rect rect;
 	int x;
 	int y;
@@ -345,28 +353,29 @@ void VoxelDrawSystem::Clear_Buffer(void)
 	memset(VoxelDrawBuffer, 0, sizeof(VoxelDrawBuffer));
 }
 
+static void Clear_Voxel_Rect(unsigned char *buffer, int x, int y, int width, int height)
+{
+	if (width <= 0 || height <= 0) return;
+	if (x < 0 || y < 0 || x > VOXEL_BITMAP_WIDTH - width || y > VOXEL_BITMAP_HEIGHT - height) {
+		memset(buffer, 0, sizeof(VoxelDrawBuffer));
+		return;
+	}
+	for (int row = y; row < y + height; ++row) {
+		memset(buffer + VOXEL_BITMAP_WIDTH * row + x, 0, width);
+	}
+}
+
 // FUNCTION: GAMEMD 0x00754740
 void VoxelDrawSystem::Clear_Buffer(int x, int y, int width, int height)
 {
-	if (x >= 0 && y >= 0 && x + width <= VOXEL_BITMAP_WIDTH-1 && y + height <= VOXEL_BITMAP_HEIGHT-1) {
-		for (int i = y; i <= y + height; i++) {
-			memset(&VoxelDrawBuffer[VOXEL_BITMAP_HEIGHT * i + x], 0, width);
-		}
-	} else {
-		memset(VoxelDrawBuffer, 0, sizeof(VoxelDrawBuffer));
-	}
+	Clear_Voxel_Rect(VoxelDrawBuffer, x, y, width, height);
 }
 
 // FUNCTION: GAMEMD 0x007547C0
 void VoxelDrawSystem::Clear_Buffer(SurfaceRegion & region)
 {
-	if (region.Point.X >= 0 && region.Point.Y >= 0 && region.Point.X + region.Bounds.X <= VOXEL_BITMAP_WIDTH-1 && region.Point.Y + region.Bounds.Y <= VOXEL_BITMAP_HEIGHT-1) {
-		for (int i = region.Point.Y; i <= region.Point.Y + region.Bounds.Y; i++) {
-			memset(&VoxelDrawBuffer[VOXEL_BITMAP_HEIGHT * i + region.Point.X], 0, region.Bounds.X+1);
-		}
-	} else {
-		memset(VoxelDrawBuffer, 0, sizeof(VoxelDrawBuffer));
-	}
+	const Rect &rect = region.Bounds;
+	Clear_Buffer(rect.X, rect.Y, rect.Width, rect.Height);
 }
 
 // FUNCTION: GAMEMD 0x00754840
@@ -378,17 +387,14 @@ void VoxelDrawSystem::Clear_Z_Buffer(void)
 // FUNCTION: GAMEMD 0x00754860
 void VoxelDrawSystem::Clear_Z_Buffer(int x, int y, int width, int height)
 {
-	for (int i = y; i <= y + height; i++) {
-		memset(&VoxelDrawZBuffer[VOXEL_BITMAP_HEIGHT * i + x], 0, width);
-	}
+	Clear_Voxel_Rect(VoxelDrawZBuffer, x, y, width, height);
 }
 
 // FUNCTION: GAMEMD 0x007548B0
 void VoxelDrawSystem::Clear_Z_Buffer(SurfaceRegion & region)
 {
-	for (int i = region.Point.Y; i <= region.Point.Y + region.Bounds.Y; i++) {
-		memset(&VoxelDrawZBuffer[VOXEL_BITMAP_HEIGHT * i + region.Point.X], 0, region.Bounds.X+1);
-	}
+	const Rect &rect = region.Bounds;
+	Clear_Z_Buffer(rect.X, rect.Y, rect.Width, rect.Height);
 }
 
 // FUNCTION: GAMEMD 0x00754900

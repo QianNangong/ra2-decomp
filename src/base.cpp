@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "globals.h"
 
 #include "swizzle.h"
@@ -309,105 +310,35 @@ void BaseClass::Write_INI(CCINIClass & ini, char const * hname)
 // FUNCTION: GAMEMD 0x0042EE30
 HRESULT STDMETHODCALLTYPE BaseClass::Load(IStream *stream)
 {
-	if (SUCCEEDED(stream->Read(this, sizeof(*this), NULL))) {
-
-		new (this) BaseClass(NoInitClass());
-
-		int index;
+	auto load = [stream](auto &list) {
 		int count = 0;
-
-		if (FAILED(stream->Read(&count, sizeof(count), NULL))) {
-			return(S_OK);
+		if (FAILED(save::ReadCount(stream, count))) return false;
+		list.Clear();
+		if (count && !list.Resize(count)) return false;
+		for (int i = 0; i < count; ++i) {
+			std::remove_reference_t<decltype(list[i])> item{};
+			if (FAILED(save::Read(stream, item)) || !list.Add(item)) return false;
 		}
-
-		for (index = 0; index < count; index++) {
-			BaseNodeClass obj;
-			if (FAILED(stream->Read(&obj, sizeof(obj), NULL))) {
-				return(S_OK);
-			}
-			Nodes.Add(obj);
-		}
-
-		if (FAILED(stream->Read(&count, sizeof(count), NULL))) {
-			return(S_OK);
-		}
-
-		for (index = 0; index < count; index++) {
-			Cell obj;
-			if (FAILED(stream->Read(&obj, sizeof(obj), NULL))) {
-				return(S_OK);
-			}
-			InnerCells.Add(obj);
-		}
-
-		if (FAILED(stream->Read(&count, sizeof(count), NULL))) {
-			return(S_OK);
-		}
-
-		for (index = 0; index < count; index++) {
-			Cell obj;
-			if (FAILED(stream->Read(&obj, sizeof(obj), NULL))) {
-				return(S_OK);
-			}
-			OuterCells.Add(obj);
-		}
-
-		Swizzle_Pointer(&House);
-	}
-	return(S_OK);
+		return true;
+	};
+	if (FAILED(save::Read(stream, *this)) || !load(Nodes) || !load(InnerCells) || !load(OuterCells))
+		return save::Error(stream);
+	return S_OK;
 }
 
 // FUNCTION: GAMEMD 0x0042F070
-HRESULT STDMETHODCALLTYPE BaseClass::Save(IStream * stream)
+HRESULT STDMETHODCALLTYPE BaseClass::Save(IStream *stream)
 {
-	HRESULT hr;
-
-	if (SUCCEEDED(stream->Write(this, sizeof(*this), NULL))) {
-
-		int index;
-
-		int count = Nodes.Count();
-		hr = stream->Write(&count, sizeof(count), NULL);
-		if (FAILED(hr)) {
-			return(S_OK);
+	auto saveList = [stream](const auto &list) {
+		if (FAILED(save::WriteCount(stream, list.Count()))) return false;
+		for (int i = 0; i < list.Count(); ++i) {
+			if (FAILED(save::Write(stream, list[i]))) return false;
 		}
-
-		for (index = 0; index < count; index++) {
-			hr = stream->Write(&Nodes[index], sizeof(Nodes[index]), NULL);
-			if (FAILED(hr)) {
-				return(S_OK);
-			}
-		}
-
-		count = InnerCells.Count();
-		hr = stream->Write(&count, sizeof(count), NULL);
-		if (FAILED(hr)) {
-			return(S_OK);
-		}
-
-		for (index = 0; index < count; index++) {
-			hr = stream->Write(&InnerCells[index], sizeof(InnerCells[index]), NULL);
-			if (FAILED(hr)) {
-				return(S_OK);
-			}
-		}
-
-		count = OuterCells.Count();
-		hr = stream->Write(&count, sizeof(count), NULL);
-		if (FAILED(hr)) {
-			return(S_OK);
-		}
-
-		for (index = 0; index < count; index++) {
-			hr = stream->Write(&OuterCells[index], sizeof(OuterCells[index]), NULL);
-			if (FAILED(hr)) {
-				return(S_OK);
-			}
-		}
-
-		return(hr);
-	}
-	return(S_OK);
+		return true;
+	};
+	if (FAILED(save::Write(stream, *this)) || !saveList(Nodes) || !saveList(InnerCells) || !saveList(OuterCells))
+		return save::Error(stream, STG_E_WRITEFAULT);
+	return S_OK;
 }
 
 // FUNCTION: GAMEMD 0x0042F180

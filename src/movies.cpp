@@ -9,7 +9,9 @@
 #include "_map.h"
 #include "_surface.h"
 #include "dsaudio.h"
-#include "dsurface.h"
+#include "bsurface.h"
+#include "pixel32.h"
+#include "display_viewport.h"
 #include "surface.h"
 #include "theme.h"
 #include "vqa.h"
@@ -65,93 +67,48 @@ extern int AudioDeviceAvailable(void);
 // _$E106
 DynamicVectorClass<char const *> Movies;
 
-// FUNCTION: GAMEMD 0x005BF850
-void * Movie_Lock_Surface(void)
+static void Movie_Copy_Frame()
 {
-	Surface *surf = CurrentVQ->DrawSurface;
-	void *buffptr = surf->Lock();
-	VQAClass * vqa = CurrentVQ->VQA;
-
-	vqa->Set_Draw_Buffer(0,
-		surf->Stride() / surf->Bytes_Per_Pixel(),
-		surf->Get_Height(),
-		CurrentVQ->InitialRect.X,
-		CurrentVQ->InitialRect.Y
-	);
-
-	return(buffptr);
-}
-
-// FUNCTION: GAMEMD 0x005BF8B0
-bool Movie_Unlock_Surface(void)
-{
-	return(CurrentVQ->DrawSurface->Unlock());
+	if (!CurrentVQ) return;
+	Rect const &rect = CurrentVQ->InitialRect;
+	CurrentVQ->VQA->Copy_Frame(*CurrentVQ->DrawSurface, rect.X, rect.Y);
 }
 
 // FUNCTION: GAMEMD 0x005BF8C0
 void Movie_Blit_To_Screen(void)
 {
-	RECT rect;
-
-	if (!Get_Option(OPTION_NO_BUFFER)) {
-		GetClientRect(MainWindow, &rect);
-		ClientToScreen(MainWindow, (LPPOINT)&rect);
-
-		Rect area;
-		area.Set(rect.left + CurrentVQ->StretchRect.X, rect.top + CurrentVQ->StretchRect.Y,
-			CurrentVQ->StretchRect.Width, CurrentVQ->StretchRect.Height);
-
-		VisibleSurface->Blit_From(
-			area,
-			*CurrentVQ->DrawSurface,
-			CurrentVQ->InitialRect
-		);
+	if (CurrentVQ) {
+		VisibleSurface->Blit_From(CurrentVQ->StretchRect, *CurrentVQ->DrawSurface, CurrentVQ->InitialRect);
 	}
 }
 
 // FUNCTION: GAMEMD 0x005BF950
 void Movie_Blit_Subtitled(void)
 {
-	RECT rect;
+	Movie_Copy_Frame();
+	if (!CurrentVQ) return;
 
-	if (!Get_Option(OPTION_NO_BUFFER)) {
-		HiddenSurface->Blit_From(CurrentVQ->InitialRect, *CurrentVQ->DrawSurface, CurrentVQ->InitialRect);
-
-		if (CurrentVQ->Subtitles != NULL && CurrentVQ->Subtitles->mSubTitles != NULL) {
-			Surface *sub = CurrentVQ->Subtitles->SubSurface;
-			Rect src = sub->Get_Rect();
-			Rect dest;
-			dest.X = (HiddenSurface->Get_Width() - src.Width) / 2;
-			dest.Y = HiddenSurface->Get_Height() - src.Height;
-			dest.Width = src.Width;
-			dest.Height = src.Height;
-			HiddenSurface->Blit_From(dest, *sub, src, true, true);
-		}
-
-		GetClientRect(MainWindow, &rect);
-		ClientToScreen(MainWindow, (LPPOINT)&rect);
-
-		Rect area;
-		area.Set(rect.left + CurrentVQ->StretchRect.X, rect.top + CurrentVQ->StretchRect.Y,
-			CurrentVQ->StretchRect.Width, CurrentVQ->StretchRect.Height);
-
-		VisibleSurface->Blit_From(
-			area,
-			*HiddenSurface,
-			CurrentVQ->InitialRect
-		);
+	MovieSubtitles *subs = CurrentVQ->Subtitles;
+	if (!subs || !subs->mSubTitles || !subs->SubSurface) {
+		Movie_Blit_To_Screen();
+		return;
 	}
+
+	Rect const &area = CurrentVQ->StretchRect;
+	HiddenSurface->Blit_From(area, *CurrentVQ->DrawSurface, CurrentVQ->InitialRect);
+	Rect src = subs->SubSurface->Get_Rect();
+	Rect dest(area.X + (area.Width - src.Width) / 2, area.Y + area.Height - src.Height, src.Width, src.Height);
+	HiddenSurface->Blit_From(dest, *subs->SubSurface, src, true, true);
+	VisibleSurface->Blit_From(area, *HiddenSurface, area);
 }
 
 // FUNCTION: GAMEMD 0x005BFAA0
 VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect rect2, int volume, bool fullscreen)
 {
-	VQA_SURF_DRAW_CALLBACK callback = NULL;
+	if (!surface || surface->Bytes_Per_Pixel() != sizeof(Pixel32) || !CCFileClass(name).Is_Available()) return nullptr;
+	VQA_SURF_DRAW_CALLBACK callback = fullscreen ? Movie_Blit_Subtitled : Movie_Copy_Frame;
 	VQHandle *handle = new VQHandle;
 	if (handle != NULL) {
-		if (!CCFileClass(name).Is_Available()) {
-			return(NULL);
-		}
 		int flags = 0;
 
 		if (!AudioDeviceAvailable()) {
@@ -166,11 +123,7 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 			flags |= VQACF_2;
 		}
 
-		if (fullscreen == true) {
-			callback = Movie_Blit_Subtitled;
-		}
-
-		handle->VQA = new VQAClass(name, flags, Movie_Lock_Surface, Movie_Unlock_Surface, callback);
+		handle->VQA = new VQAClass(name, flags, callback);
 		if (handle->VQA == NULL) {
 			delete handle;
 			return(NULL);
@@ -185,32 +138,29 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 
 		int width = handle->VQA->Get_VQA_Width();
 		int height = handle->VQA->Get_VQA_Height();
-		int cmode = handle->VQA->Get_Desired_Color_Mode();
-
-		if (cmode == 4) {
-			cmode = 1;
-		}
-
-		if (rect1 == Rect(0,0,0,0)) {
-			rect1 = Rect(Point2D(0, 0), width, height);
-		}
-
-		if (rect2 == Rect(0,0,0,0)) {
-			rect2 = Rect((surface->Get_Width() - width) / 2, (surface->Get_Height() - height) / 2, width, height);
-		}
-
-		Rect irect1(0, 0, width, height);
-		Rect irect2(0, 0, surface->Get_Width(), surface->Get_Height());
-
-		handle->InitialRect = Intersect(rect1, irect1);
-		handle->StretchRect = Intersect(rect2, irect2);
-
-		if (cmode == 1 || cmode == 4) {
-			handle->VQA->Set_Primary_Color_Mode(DSurface::Get_Primary_Color_Mode());
+		if (width <= 0 || height <= 0) {
+			delete handle;
+			return nullptr;
 		}
 
 		handle->DrawSurface = surface;
-		handle->VQA->Set_Draw_Buffer(NULL, surface->Stride() / surface->Bytes_Per_Pixel(), surface->Get_Height());
+		const bool downscale = width > surface->Get_Width() || height > surface->Get_Height();
+		if (fullscreen && downscale) {
+			handle->FrameBuffer = new BSurface(width, height, sizeof(Pixel32));
+			handle->DrawSurface = handle->FrameBuffer;
+		}
+
+		if (rect1 == Rect(0, 0, 0, 0)) rect1 = Rect(0, 0, width, height);
+		if (rect2 == Rect(0, 0, 0, 0)) {
+			if (fullscreen && downscale) {
+				auto fit = Display::Viewport::Fit(surface->Get_Width(), surface->Get_Height(), width, height);
+				rect2 = Rect(fit.left, fit.top, fit.width, fit.height);
+			} else {
+				rect2 = Rect((surface->Get_Width() - width) / 2, (surface->Get_Height() - height) / 2, width, height);
+			}
+		}
+		handle->InitialRect = Intersect(rect1, Rect(0, 0, width, height));
+		handle->StretchRect = Intersect(rect2, surface->Get_Rect());
 		handle->Subtitles = Subtitles_Open(name);
 		if (handle->Subtitles != NULL) {
 			handle->VQA->Subtitles = handle->Subtitles;
@@ -340,9 +290,7 @@ void Movie_Resume(VQHandle * handle)
 void Movie_Update_Visible_Surface(void)
 {
 	if (CurrentVQ != NULL) {
-		AlternateSurface->Fill(0);
-		Update_Visible_Surface(false, AlternateSurface);
-		Movie_Blit_To_Screen();
+		Movie_Blit_Subtitled();
 	}
 }
 
@@ -368,6 +316,7 @@ VQHandle::VQHandle(void) :
 // FUNCTION: GAMEMD 0x005C01F0
 VQHandle::~VQHandle(void)
 {
+	delete FrameBuffer;
 	if (VQA != NULL) {
 		VQA->Close_And_Free_VQA();
 		VQAClass * vqa = VQA;
@@ -448,7 +397,7 @@ void VQMovieHandle::SetPosition(int x, int y)
 // FUNCTION: GAMEMD 0x005C0380
 void VQMovieHandle::InitSubtitles(void (__fastcall * callback)(void *))
 {
-	Player->Subtitles->SetCallback(callback);
+	if (Player->Subtitles) Player->Subtitles->SetCallback(callback);
 }
 
 // FUNCTION: GAMEMD 0x005C03A0
@@ -473,7 +422,7 @@ void VQMovieHandle::Blit(void)
 // FUNCTION: GAMEMD 0x005C0490
 VQMovieHandle::~VQMovieHandle(void)
 {
-	Movie_Destroy(Player);
+	delete Player;
 }
 
 // FUNCTION: GAMEMD 0x005C0510
@@ -611,6 +560,10 @@ MovieHandle * __fastcall OwnerDraw_InitMovieHandle(char const * name, Surface * 
 	if (ext != NULL && strcmpi(ext, ".bik") == 0) {
 		DebugString("Play_Movie() as Bink!\n");
 		BinkHandle * bink = new BinkHandle(buffer, surface);
+		if (!bink->Bink) {
+			delete bink;
+			return nullptr;
+		}
 		return(new BinkMovieHandle(bink));
 	}
 	VQHandle * handle = Movie_Create(buffer, surface, Rect(0, 0, 0, 0), r, 255, false);

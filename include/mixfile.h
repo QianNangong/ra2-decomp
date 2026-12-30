@@ -8,6 +8,7 @@
 #include "listnode.h"
 
 #include <cstdlib>
+#include <string>
 
 class PKey;
 
@@ -17,7 +18,10 @@ class MixFileClass : public Node<MixFileClass *>
 		char const * Filename;
 
 		MixFileClass(char const *filename, PKey const * key);
+		static MixFileClass * Open_Required(char const *filename, PKey const *key);
 		virtual ~MixFileClass(void);
+		bool Is_Valid_Archive() const {return HeaderBuffer != nullptr;}
+		const char *Storage_Name() const {return Storage.c_str();}
 
 		static bool Free(char const *filename);
 		void Free(void);
@@ -45,7 +49,10 @@ class MixFileClass : public Node<MixFileClass *>
 
 		bool IsEncrypted;
 
-		bool IsAllocated;
+		// Absolute file offsets refer to the outermost MIX even for a
+		// nested archive whose logical name has no filesystem entry.
+		std::string Storage;
+		void *MappedView = nullptr;
 
 		#pragma pack(1)
 		struct FileHeader {

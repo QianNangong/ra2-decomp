@@ -60,6 +60,7 @@ class FootClass : public TechnoClass
 		Cell LastPathingCell;
 		Cell LastAdjacencyCell;
 		Cell LastFlightMapCoords;
+		Cell LastSensorsCell;
 		Cell CurrentJumpjetMapCoords;
 
 		Coord LastTubeCoord;
@@ -198,7 +199,7 @@ class FootClass : public TechnoClass
 		virtual bool Stop_Driver(void);
 		virtual bool Is_Docked_For_Repair(void);
 		virtual bool ChronoWarpTo(Coord dest);
-		virtual void Draw_Object(ShapeSet const * shapefile, int shapenum, Point2D const & xy, Rect const & rect, Dir256 rotation=DIR_N, int scale=0x0100, int zadjust=0, ZGradientType zgrad=ZGRAD_GROUND, bool zwrite=false, int brightness=0, unsigned short tint=0, ShapeSet const * zshapefile=0, int zshapenum=0, Point2D zoff=Point2D(0,0), ShapeFlags_Type flags=SHAPE_NORMAL) const
+		virtual void Draw_Object(ShapeSet const * shapefile, int shapenum, Point2D const & xy, Rect const & rect, Dir256 rotation=DIR_N, int scale=0x0100, int zadjust=0, ZGradientType zgrad=ZGRAD_GROUND, bool zwrite=false, int brightness=0, Pixel32 tint=0, ShapeSet const * zshapefile=0, int zshapenum=0, Point2D zoff=Point2D(0,0), ShapeFlags_Type flags=SHAPE_NORMAL) const
 		{
 			Techno_Draw_Object(shapefile, shapenum, xy, rect, rotation, scale, zadjust, zgrad, zwrite, brightness, tint, zshapefile, zshapenum, zoff, flags);
 		}
@@ -213,6 +214,10 @@ class FootClass : public TechnoClass
 		virtual BuildingClass * FindNearestDockBuilding(BuildingTypeClass * type, unsigned unused, unsigned allowbusy) const;
 		virtual void Overrun_Square(Cell const & cell, bool threaten) {};
 		virtual int Current_Speed(void);
+		double Movement_Speed_Multiplier(void) const;
+		bool Is_Using_Jumpjet(void) const;
+		bool Must_Finish_Move(void) const;
+		bool Try_Exit_Transport(TechnoClass const & carrier, Cell & destination);
 		virtual AbstractClass * Approach_Target(bool force = false);
 		virtual void Fixup_Path(PathStruct *) {};
 		virtual void Set_Speed(double speed);

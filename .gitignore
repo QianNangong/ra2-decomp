@@ -1,5 +1,4 @@
-# Game binaries and the compiler are never committed: the player brings the game,
-# a setup script fetches the toolchain.
+# Local game installations, dependencies and build output.
 orig/
 toolchain/
 build/
@@ -7,6 +6,12 @@ build/
 *.dll
 *.dbg
 *.pdb
+*.obj
+*.res
+*.lib
+*.tlb
+*.nupkg
+*.ipch
 __pycache__/
 .venv/
 
@@ -26,6 +31,19 @@ __pycache__/
 *.mmx
 *.pcx
 *.fnt
+*.yro
+*.map
+*.dsk
+*.016
+*.256
+*.lcf
+
+# User settings, campaigns and local multiplayer saves.
+*.[sS][aA][vV]
+SAVEGAME.NET
+RA2.INI
+RA2MD.INI
+rmcache/
 
 # Reverse-engineering databases embed the original exe.
 *.gpr
@@ -36,6 +54,9 @@ __pycache__/
 
 # Playtest copy of the game.
 playtest/
+/Command & Conquer Red Alert II/
+/.vs/
+*.vcxproj.user
 
 # Secrets and local settings.
 .env

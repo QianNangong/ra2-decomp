@@ -6,6 +6,10 @@
 #include "always.h"
 #include "data.h"
 #include "preview.h"
+#include "preview_codec.h"
+#include "display_viewport.h"
+#include "rawfile.h"
+#include <memory>
 #include "rect.h"
 #include "overtype.h"
 #include "_map.h"
@@ -17,16 +21,12 @@
 #include "dbgprint.h"
 #include "dsurface.h"
 #include "language\language.h"
-#include "lzopipe.h"
-#include "lzostraw.h"
 #include "pcx.h"
 #include "scenario.h"
 #include "surface.h"
 #include "tactical.h"
 #include "geometry.h"
 #include "windlg.h"
-#include "xpipe.h"
-#include "xstraw.h"
 #include "dialog.h"
 #include "scheme.h"
 #include "draw.h"
@@ -89,13 +89,13 @@ static ShapeSet * Load_Shape_File(char const * name, bool & allocated)
 
 ConvertClass * Get_Shell_Converter(void);
 
-static inline int Min_Ref(int a, int b) { return (b < a) ? b : a; }
-
 #include "house.h"
 #include "lightcon.h"
 
 extern const int StandardResWidth;
-extern const int WideScreenThreshold;
+extern const int StandardResHeight;
+extern const int LowResWidth;
+extern const int LowResHeight;
 
 // FUNCTION: GAMEMD 0x00640710
 void MapPreviewClass::Blit_Preview(HWND window)
@@ -106,14 +106,9 @@ void MapPreviewClass::Blit_Preview(HWND window)
 		RECT winrect;
 		Get_Display_Rect(GetDlgItem(window, IDC_PREVIEW_FRAME), &winrect);
 		Rect framerect(winrect.left, winrect.top, winrect.right - winrect.left, winrect.bottom - winrect.top);
-		Rect destrect;
-		Rect srcrect = SurfacePtr->Get_Rect();
-		int scale = Min_Ref(1000 * framerect.Width / srcrect.Width, 1000 * framerect.Height / srcrect.Height);
-
-		destrect.X = framerect.X + framerect.Width / 2 - (scale * srcrect.Width) / 2000;
-		destrect.Y = framerect.Y + framerect.Height / 2 - (scale * srcrect.Height) / 2000;
-		destrect.Width = (scale * srcrect.Width) / 1000;
-		destrect.Height = (scale * srcrect.Height) / 1000;
+		const auto box = Display::Viewport::Fit(framerect.Width, framerect.Height, SurfacePtr->Get_Width(), SurfacePtr->Get_Height());
+		if (!box.width || !box.height) return;
+		Rect destrect(framerect.X + box.left, framerect.Y + box.top, box.width, box.height);
 		AlternateSurface->Fill_Rect(framerect, 0);
 		AlternateSurface->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
 
@@ -122,11 +117,11 @@ void MapPreviewClass::Blit_Preview(HWND window)
 		ConvertClass * convert = Get_Shell_Converter();
 		ColorScheme * scheme = Fetch_Scheme_By_Name("Yellow", 1);
 
-		if (Scen->NumberStartingPoints > 0 && Scen->NumberStartingPoints <= MAX_PLAYERS) {
+		if (Scen->Width > 0 && Scen->Height > 0 && Scen->NumberStartingPoints > 0 && Scen->NumberStartingPoints <= MAX_PLAYERS) {
 			for (int i = 0; i < Scen->NumberStartingPoints; i++) {
-				int x = ((Scen->StartingPoints[i].X - Scen->StartX) * 1000 / Scen->Width) * destrect.Width / 1000 + destrect.X;
-				int y = ((Scen->StartingPoints[i].Y - Scen->StartY) * 1000 / Scen->Height) * destrect.Height / 1000 + destrect.Y;
-				if (button != NULL) {
+				int x = int((1LL * Scen->StartingPoints[i].X - Scen->StartX) * destrect.Width / Scen->Width) + destrect.X;
+				int y = int((1LL * Scen->StartingPoints[i].Y - Scen->StartY) * destrect.Height / Scen->Height) + destrect.Y;
+				if (button && convert) {
 					Draw_Shape(*AlternateSurface, *convert, button, 0, Point2D(x - 9, y - 6), AlternateSurface->Get_Rect(), SHAPE_WIN_REL);
 				}
 				Fancy_Text_Print_Wide(L"%d", AlternateSurface, &AlternateSurface->Get_Rect(), &(Point2D const &)Point2D(x - 2, y - 6), scheme, 8, TextPrintType(TPF_EFNT|TPF_NOSHADOW), i + 1);
@@ -138,108 +133,54 @@ void MapPreviewClass::Blit_Preview(HWND window)
 #include "terrain.h"
 
 // FUNCTION: GAMEMD 0x00640A40
-void MapPreviewClass::DrawMap(XSurface & surface)
+void MapPreviewClass::DrawMap(XSurface &surface)
 {
-	if (SurfacePtr != NULL) {
-		CellClass * cptr;
+	if (!SurfacePtr) return;
+	// The loading artwork is centered at 640x480 or 800x600 even in
+	// widescreen modes. Use the same origin as LoadProgressMgr::Compute_Rects.
+	const bool low = VideoModeWidth == LowResWidth;
+	Rect frame = low ? Rect(385, 270, 200, 200) : Rect(499, 379, 216, 166);
+	frame.X += (surface.Get_Width() - (low ? LowResWidth : StandardResWidth)) / 2;
+	frame.Y += (surface.Get_Height() - (low ? LowResHeight : StandardResHeight)) / 2;
+	auto box = Display::Viewport::Fit(frame.Width, frame.Height, SurfacePtr->Get_Width(), SurfacePtr->Get_Height());
+	if (!box.width || !box.height) return;
 
+	DSurface thumbnail(frame.Width, frame.Height);
+	if (!thumbnail.Fill(0)) return;
+	Rect dest(box.left, box.top, box.width, box.height);
+	thumbnail.Blit_From(dest, *SurfacePtr, SurfacePtr->Get_Rect());
+	if (Scen->Width > 0 && Scen->Height > 0) {
+		int minx = INT_MAX;
+		int miny = INT_MAX;
 		Map.Reset_Iterator();
-
-		int minx = 10000;
-		int originx = 10000;
-		int miny = 10000;
-		int maxx = 0;
-		int maxy = 0;
-
-		cptr = Map.Iterate();
-		while (cptr != NULL) {
-			if (Map.In_Local_Radar(cptr->CellID, false)) {
-				Point2D pixel = Cell_To_Preview_Pixel(cptr->CellID);
-				if (pixel.X < minx) {
-					originx = pixel.X;
-					minx = pixel.X;
-				}
-				if (pixel.X > maxx) {
-					maxx = pixel.X;
-				}
-				if (pixel.Y < miny) {
-					miny = pixel.Y;
-				}
-				if (pixel.Y > maxy) {
-					maxy = pixel.Y;
-				}
-			}
-			cptr = Map.Iterate();
-		}
-
-		int count = 0;
-		int i;
-		for (i = 0; i < MAX_PLAYERS; i++) {
-			if (Scen->Is_Valid_Waypoint(i)) {
-				count++;
+		while (CellClass *cell = Map.Iterate()) {
+			if (Map.In_Local_Radar(cell->CellID, false)) {
+				auto pixel = Cell_To_Preview_Pixel(cell->CellID);
+				minx = MIN(minx, pixel.X);
+				miny = MIN(miny, pixel.Y);
 			}
 		}
-
-		for (int j = 0; j < count; j++) {
-			if (j == 0 || j <= i) {
-				if (Scen->Is_Valid_Waypoint(j)) {
-					Point2D pixel = Cell_To_Preview_Pixel(Scen->Get_Waypoint_Cell(j));
-					Point2D offset = pixel - Point2D(minx, miny);
-					int x = 2 * offset.X - 1;
-					int y = offset.Y - 1;
-					Rect rect(x, y, 4, 4);
-					SurfacePtr->Fill_Rect(SurfacePtr->Get_Rect(), rect, DSurface::Build_Hicolor_Pixel(0, 0, 0));
-				}
-			}
-		}
-
-		Rect framerect;
-		if (VideoModeWidth == StandardResWidth) {
-			framerect = Rect(499, 379, 216, 166);
-		} else if (VideoModeWidth == WideScreenThreshold) {
-			framerect = Rect(570, 424, 300, 260);
-		} else {
-			framerect = Rect(385, 270, 200, 200);
-		}
-
-		Rect srcrect = SurfacePtr->Get_Rect();
-		int scale = Min_Ref(1000 * framerect.Width / srcrect.Width, 1000 * framerect.Height / srcrect.Height);
-
-		int dx = (framerect.Width - (scale * srcrect.Width) / 1000) / 2;
-		int dy = (framerect.Height - (scale * srcrect.Height) / 1000) / 2;
-		Rect destrect;
-		destrect.X = dx;
-		destrect.Width = framerect.Width - 2 * dx;
-		destrect.Height = framerect.Height - 2 * dy;
-		destrect.Y = dy;
-
-		DSurface * surf = new DSurface(framerect.Width, framerect.Height, true);
-		surf->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
-
 		bool allocated = false;
-		ShapeSet * shape = Load_Shape_File("mmpb.shp", allocated);
-
-		for (int k = 0; k < count; k++) {
-			if (k == 0 || k <= i) {
-				if (Scen->Is_Valid_Waypoint(k)) {
-					Point2D pixel = Cell_To_Preview_Pixel(Scen->Get_Waypoint_Cell(k));
-					pixel = pixel - Point2D(originx, miny);
-					if (Scen->HouseIndices[k] != -1) {
-						ConvertClass * convert = ColorSchemes[Houses[Scen->HouseIndices[k]]->Scheme]->Converter;
-						if (shape != NULL && convert != NULL) {
-							int x = (pixel.X * 1000000 / Scen->Width) * destrect.Width / 1000000 + destrect.X - 3;
-							int y = (pixel.Y * 1000000 / Scen->Height) * destrect.Height / 1000000 + destrect.Y - 2;
-							Draw_Shape(*surf, *convert, shape, 0, Point2D(x, y), surf->Get_Rect(), SHAPE_WIN_REL);
-						}
-					}
-				}
+		ShapeSet *shape = Load_Shape_File("mmpb.shp", allocated);
+		for (int i = 0; shape && minx != INT_MAX && i < MAX_PLAYERS; ++i) {
+			if (!Scen->Is_Valid_Waypoint(i)) continue;
+			const auto pixel = Cell_To_Preview_Pixel(Scen->Get_Waypoint_Cell(i)) - Point2D(minx, miny);
+			const int x = int(1LL * pixel.X * dest.Width / Scen->Width) + dest.X;
+			const int y = int(1LL * pixel.Y * dest.Height / Scen->Height) + dest.Y;
+			const int index = Scen->HouseIndices[i];
+			if (index < 0 || index >= Houses.Count() || !Houses[index]) {
+				thumbnail.Fill_Rect(Rect(x - 1, y - 1, 4, 4), 0);
+				continue;
+			}
+			const int scheme = Houses[index]->Scheme;
+			if (scheme < 0 || scheme >= ColorSchemes.Count() || !ColorSchemes[scheme]) continue;
+			if (ConvertClass *convert = ColorSchemes[scheme]->Converter) {
+				Draw_Shape(thumbnail, *convert, shape, 0, Point2D(x - 3, y - 2), thumbnail.Get_Rect(), SHAPE_WIN_REL);
 			}
 		}
-
-		surface.Fill_Rect(framerect, 0);
-		surface.Blit_From(framerect, *surf, surf->Get_Rect(), false, false);
-		delete surf;
+		if (allocated) delete[] reinterpret_cast<char const *>(shape);
 	}
+	surface.Blit_From(frame, thumbnail, thumbnail.Get_Rect());
 }
 
 // FUNCTION: GAMEMD 0x006410C0
@@ -285,15 +226,21 @@ void MapPreviewClass::Create_Preview(void)
 		cptr = Map.Iterate();
 	}
 
-	int width = 2 * (maxx - minx);
-	int height = maxy - miny;
+	int width = 2 * (maxx - minx + 1);
+	int height = maxy - miny + 1;
 
 	if (SurfacePtr != NULL) {
 		delete SurfacePtr;
 	}
 
-	SurfacePtr = new DSurface(width, height, true);
-	SurfacePtr->Fill(0);
+	SurfacePtr = nullptr;
+	if (!PreviewCodec::Capacity(width, height)) return;
+	SurfacePtr = new DSurface(width, height);
+	if (!SurfacePtr->Fill(0)) {
+		delete SurfacePtr;
+		SurfacePtr = nullptr;
+		return;
+	}
 
 	Map.Reset_Iterator();
 
@@ -303,9 +250,8 @@ void MapPreviewClass::Create_Preview(void)
 	while (cptr != NULL) {
 		Cell cell = cptr->Fetch_CellID();
 		if (Map.In_Local_Radar(cell, false)) {
-			unsigned char unknown = 0;
-			unsigned int packedcolor =
-				Map[cell].Preview_Cell_Color(unknown, false);
+			Pixel32 lowcolor, highcolor;
+			Map[cell].Preview_Cell_Color(lowcolor, highcolor, false);
 			Point2D pixel = Cell_To_Preview_Pixel(cell);
 
 			Point2D offset = pixel - Point2D(minx, miny);
@@ -336,8 +282,6 @@ void MapPreviewClass::Create_Preview(void)
 					} else if (cptr->OverlayData < 5) {
 						level = 50;
 					}
-					packedcolor =
-						DSurface::Blend_Pixel(radarcolor, packedcolor, level);
 				} else {
 					radarcolor = DSurface::Build_Hicolor_Pixel(
 						rgb.Get_Red(),
@@ -355,7 +299,7 @@ void MapPreviewClass::Create_Preview(void)
 				}
 			} else {
 				TerrainClass *optr = (TerrainClass *)cptr->Cell_Occupier();
-				if (optr != NULL && optr->What_Am_I() == RTTI_TERRAIN) {
+				if (optr != NULL && optr->What_Am_I() == RTTI_TERRAIN && !optr->Class->IsStealthy) {
 					hasradarcolor = true;
 					level = 75;
 					radarcolor = DSurface::Build_Hicolor_Pixel(
@@ -365,8 +309,6 @@ void MapPreviewClass::Create_Preview(void)
 				}
 			}
 
-			int highcolor = packedcolor & 0x0000FFFF;
-			unsigned int lowcolor = packedcolor >> 16;
 			if (hasradarcolor) {
 				if (level == 100) {
 					highcolor = radarcolor;
@@ -416,302 +358,91 @@ void MapPreviewClass::Create_Preview(void)
 }
 
 // FUNCTION: GAMEMD 0x006418B0
-bool MapPreviewClass::Write_INI(CCINIClass & ini)
+bool MapPreviewClass::Write_INI(CCINIClass &ini)
 {
-	static char const * const PREVIEW = "Preview";
-	static char const * const PREVIEWPACK = "PreviewPack";
-
-	bool created = false;
-	if (SurfacePtr == NULL) {
-		Create_Preview();
-		created = true;
-	}
-
-	ini.Clear(PREVIEW);
-
-	ini.Put_Rect(PREVIEW, "Size", SurfacePtr->Get_Rect());
-
-	BufferPipe bpipe(AlternateSurface->Lock(), AlternateSurface->Get_Width() * AlternateSurface->Get_Height() * AlternateSurface->Bytes_Per_Pixel());
-	LZOPipe comp(LZOPipe::COMPRESS);
-	comp.Put_To(&bpipe);
-
-	int total = 0;
-	RGBClass rgb(0,0,0);
-
-	SurfacePtr->Lock();
-	for (int y = 0; y < SurfacePtr->Get_Height(); y++) {
-		for (int x = 0; x < SurfacePtr->Get_Width(); x++) {
-			int pixel = SurfacePtr->Get_Pixel(Point2D(x,y));
-			rgb = DSurface::Deconstruct_Hicolor_Pixel(pixel);
-
-			total += comp.Put(&rgb, sizeof(rgb));
-		}
-	}
-	SurfacePtr->Unlock();
-
-	total += comp.End();
-	ini.Clear(PREVIEWPACK);
-	if (total > 0) {
-		ini.Put_UUBlock(PREVIEWPACK, AlternateSurface->Lock(), total);
-		AlternateSurface->Unlock();
-	}
-
-	AlternateSurface->Unlock();
-
-	if (created) {
+	const bool temporary = !SurfacePtr;
+	if (temporary) Create_Preview();
+	if (!SurfacePtr) return false;
+	std::vector<unsigned char> packed;
+	const bool success = PreviewCodec::EncodeMap(*SurfacePtr, packed)
+		&& ini.Put_Rect("Preview", "Size", SurfacePtr->Get_Rect())
+		&& ini.Put_UUBlock("PreviewPack", packed.data(), int(packed.size()));
+	if (temporary) {
 		delete SurfacePtr;
-		SurfacePtr = NULL;
+		SurfacePtr = nullptr;
 	}
-	return(total > 0);
+	return success;
 }
 
 // FUNCTION: GAMEMD 0x00641B00
-bool MapPreviewClass::Read_INI(CCINIClass const & ini)
+bool MapPreviewClass::Read_INI(CCINIClass const &ini)
 {
-	static char const * const PREVIEW = "Preview";
-	static char const * const PREVIEWPACK = "PreviewPack";
-
 	const_cast<CCINIClass &>(ini).Reset();
+	delete SurfacePtr;
+	SurfacePtr = nullptr;
 
-	if (SurfacePtr != NULL) {
-		delete SurfacePtr;
-		SurfacePtr = NULL;
-	}
-
-	Rect rect = ini.Get_Rect(PREVIEW, "Size", Map.LocalRect);
-
-	SurfacePtr = new DSurface(rect.Width, rect.Height, true);
-	SurfacePtr->Fill(0);
-
-	int size = AlternateSurface->Get_Width() * AlternateSurface->Get_Height() * AlternateSurface->Bytes_Per_Pixel();
-	void * block = AlternateSurface->Lock();
-	if (block != NULL) {
-		int length = ini.Get_UUBlock(PREVIEWPACK, block, size);
-
-		if (length > 0) {
-			unsigned char *buffer = (unsigned char *)AlternateSurface->Lock();
-			BufferStraw bstraw(buffer, length);
-			LZOStraw uncomp(LZOStraw::DECOMPRESS);
-			uncomp.Get_From(&bstraw);
-			unsigned char rgb[3] = {0,0,0};
-			SurfacePtr->Lock();
-
-			for (int y = 0; y < SurfacePtr->Get_Height(); y++) {
-				for (int x = 0; x < SurfacePtr->Get_Width(); x++) {
-					if (uncomp.Get(rgb, sizeof(rgb)) != sizeof(rgb)) {
-						SurfacePtr->Unlock();
-						AlternateSurface->Unlock();
-						AlternateSurface->Unlock();
-						return(false);
-					}
-					SurfacePtr->Put_Pixel(Point2D(x,y), DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
-				}
-			}
-
-			SurfacePtr->Unlock();
-			AlternateSurface->Unlock();
-		}
-		AlternateSurface->Unlock();
-	}
-	return(true);
+	const Rect rect = ini.Get_Rect("Preview", "Size", RECT_NONE);
+	const int capacity = PreviewCodec::Capacity(rect.Width, rect.Height);
+	if (!capacity || !ini.Entry_Count("PreviewPack")) return false;
+	std::vector<unsigned char> packed(capacity);
+	const int length = ini.Get_UUBlock("PreviewPack", packed.data(), capacity);
+	SurfacePtr = PreviewCodec::DecodeMap(packed.data(), length, rect.Width, rect.Height);
+	return SurfacePtr != nullptr;
 }
 
 // FUNCTION: GAMEMD 0x00641DB0
-bool MapPreviewClass::Read_PCX_Preview(char const * filename)
+bool MapPreviewClass::Read_PCX_Preview(char const *filename)
 {
+	delete SurfacePtr;
+	SurfacePtr = nullptr;
 	CCFileClass file(filename);
-
-	if (file.Is_Available()) {
-		if (SurfacePtr != NULL) {
-			delete SurfacePtr;
-			SurfacePtr = NULL;
-		}
-		Surface *surf = Read_PCX_File(file);
-
-		if (surf != NULL && surf->Get_Width() && surf->Get_Height()) {
-			SurfacePtr = new DSurface(surf->Get_Width(), surf->Get_Height(), true);
-			SurfacePtr->Fill(TBLACK);
-			SurfacePtr->Blit_From(*surf);
-			delete surf;
-			return(true);
-		}
-	}
-
-	return(false);
+	if (!file.Is_Available(true)) return false;
+	std::unique_ptr<Surface> source(Read_PCX_File(file));
+	if (!source || !PreviewCodec::Capacity(source->Get_Width(), source->Get_Height())) return false;
+	auto image = std::make_unique<DSurface>(source->Get_Width(), source->Get_Height());
+	if (!image->Blit_From(*source)) return false;
+	SurfacePtr = image.release();
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x00641EE0
-bool MapPreviewClass::Read_INI_Preview(char const * filename)
+bool MapPreviewClass::Read_INI_Preview(char const *filename)
 {
+	delete SurfacePtr;
+	SurfacePtr = nullptr;
 	CCFileClass file(filename);
-	if (file.Is_Available() && file.Open(FileClass::READ)) {
-		CCINIClass fullini;
-		fullini.Load(file, true, false);
-		fullini.Reset();
-		Scen->ReadStartPoints(fullini);
-
-		int percent_load = 0;
-		char * buffer = NULL;
-
-		while (percent_load < 100) {
-			percent_load += 25;
-
-			int length = percent_load * file.Size() / 100;
-			if (buffer != NULL) {
-				delete [] buffer;
-			}
-			buffer = new char[length + 1];
-			if (buffer == NULL) {
-				return(false);
-			}
-
-			file.Seek(0, 0);
-			file.Read(buffer, length);
-			buffer[length] = '\0';
-
-			char * section = strstr(buffer, "[Map]");
-			if (section != NULL) {
-				section[0] = '\0';
-				CCINIClass ini;
-				BufferStraw straw(buffer, section - buffer - 1);
-				ini.Load(straw, false);
-				bool result = Read_INI(ini);
-				delete [] buffer;
-				return(result);
-			}
-		}
-		delete [] buffer;
-	}
-	return(false);
+	if (!file.Open(FileClass::READ)) return false;
+	CCINIClass ini;
+	if (!ini.Load(file, true, false)) return false;
+	// Section order is not significant. Read the preview and start points
+	// from the same complete INI, including PreviewPack after the Map section.
+	ini.Reset();
+	Scen->ReadStartPoints(ini);
+	return Read_INI(ini);
 }
 
-// FUNCTION: GAMEMD 0x00642130
-unsigned * MapPreviewClass::Create_Paletted_Preview(int colorcount, int & size)
+bool MapPreviewClass::Write_Network_Preview(char const *filename) const
 {
-	int i;
-	int k;
-	int x;
-	int y;
-
-	if (SurfacePtr == NULL) {
-		return(NULL);
-	}
-
-	DSurface surf(SurfacePtr->Get_Width() / 2, SurfacePtr->Get_Height() / 2);
-	surf.Blit_From(surf.Get_Rect(), *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
-
-	int *counts = new int[4096];
-	memset(counts, 0, 4096 * sizeof(int));
-	int colorsused = 0;
-
-	surf.Lock();
-	for (y = 0; y < surf.Get_Height(); y++) {
-		for (x = 0; x < surf.Get_Width(); x++) {
-			int pixel = surf.Get_Pixel(Point2D(x,y));
-			RGBClass color = DSurface::Deconstruct_Hicolor_Pixel(pixel);
-			int red = color.Get_Red() & 0xF0;
-			int green = color.Get_Green() & 0xF0;
-			int blue = color.Get_Blue() & 0xF0;
-			surf.Put_Pixel(Point2D(x,y), DSurface::Build_Hicolor_Pixel(red, green, blue));
-			int colorindex = (red << 4) | green | (blue >> 4);
-			int count = counts[colorindex];
-			if (count == 0) {
-				colorsused++;
-			}
-			counts[colorindex] = count + 1;
-		}
-	}
-	surf.Unlock();
-
-	unsigned short *palette = new unsigned short[colorcount];
-	for (i = 0; i < colorcount; i++) {
-		int bestcolor = -1;
-		int bestcount = 0;
-		for (k = 0; k < 4096; k++) {
-			if (counts[k] > bestcount) {
-				bestcount = counts[k];
-				bestcolor = k;
-			}
-		}
-		if (bestcolor == -1) {
-			break;
-		}
-		counts[bestcolor] = 0;
-		palette[i] = bestcolor;
-	}
-
-	unsigned char *indexbuf = new unsigned char[surf.Get_Width() * surf.Get_Height()];
-	unsigned char *indexptr = indexbuf;
-
-	surf.Lock();
-	for (y = 0; y < surf.Get_Height(); y++) {
-		for (x = 0; x < surf.Get_Width(); x++) {
-			int pixel = surf.Get_Pixel(Point2D(x,y));
-			RGBClass color = DSurface::Deconstruct_Hicolor_Pixel(pixel);
-
-			int bestindex = -1;
-			int bestdist = 0xFFFF;
-			for (k = 0; k < colorcount; k++) {
-				unsigned short entry = palette[k];
-				int dist = abs(((entry >> 4) & 0xF0) - color.Get_Red()) + abs((16 * (entry & 0x000F)) - color.Get_Blue()) + abs((entry & 0x00F0) - color.Get_Green());
-				if (dist == 0) {
-					bestindex = k;
-					break;
-				}
-				if (dist < bestdist) {
-					bestdist = dist;
-					bestindex = k;
-				}
-			}
-			if (bestindex == -1 || bestindex >= 256) {
-				bestindex = 0;
-			}
-			*indexptr++ = (unsigned char)bestindex;
-		}
-	}
-	surf.Unlock();
-
-	int offset = (colorcount * sizeof(unsigned short)) + sizeof(Header) + sizeof(int);
-	int bytes = offset + surf.Get_Width() * surf.Get_Height();
-	Header *block = (Header *)new unsigned char[bytes];
-	block->Width = surf.Get_Width();
-	block->Height = surf.Get_Height();
-	*(int *)(block + 1) = colorcount;
-	memcpy((unsigned char *)block + sizeof(Header) + sizeof(int), palette, colorcount << 1);
-	memcpy(((unsigned char *)block) + offset, indexbuf, surf.Get_Width() * surf.Get_Height());
-	delete [] palette;
-	delete [] indexbuf;
-	delete [] counts;
-	size = bytes;
-	DebugString("Created paletted preview of size %d bytes\n", bytes);
-
-	return((unsigned *)block);
+	if (!SurfacePtr) return false;
+	std::vector<unsigned char> packed;
+	if (!PreviewCodec::EncodeNetwork(*SurfacePtr, packed)) return false;
+	RawFileClass file(filename);
+	if (!file.Open(FileClass::WRITE)) return false;
+	const int size = int(packed.size());
+	return file.Write(packed.data(), size) == size;
 }
 
-// FUNCTION: GAMEMD 0x006425F0
-void MapPreviewClass::Create_Preview_Surface(char * buffer)
+bool MapPreviewClass::Read_Network_Preview(char const *filename)
 {
-	int * header = (int *)buffer;
-
-	int width = *header++;
-	int height = *header++;
-	int colorcount = *header;
-	unsigned short *palette = (unsigned short *)header;
-
-	if (SurfacePtr != NULL) {
-		delete SurfacePtr;
-	}
-	SurfacePtr = new DSurface(width, height, true);
-	SurfacePtr->Fill(TBLACK);
-
-	int offset = (colorcount * sizeof(unsigned short)) + sizeof(Header) + sizeof(int);
-	unsigned char * indexptr = (unsigned char *)buffer + offset;
-	for (int y = 0; y < height; ++y) {
-		for (int x = 0; x < width; ++x) {
-			unsigned short entry = palette[*indexptr++ + 2];
-			int color = DSurface::Build_Hicolor_Pixel((entry >> 4) & 0x00F0, entry & 0x00F0, 16 * (entry & 0x000F));
-
-			SurfacePtr->Put_Pixel_Clip(Point2D(x, y), color, SurfacePtr->Get_Rect());
-		}
-	}
+	RawFileClass file(filename);
+	if (!file.Open(FileClass::READ)) return false;
+	const int size = file.Size();
+	if (size <= 0 || size > PreviewCodec::Capacity(PreviewCodec::NetworkLimit, PreviewCodec::NetworkLimit)) return false;
+	std::vector<unsigned char> packed(size);
+	if (file.Read(packed.data(), size) != size) return false;
+	DSurface *image = PreviewCodec::DecodeNetwork(packed.data(), size);
+	if (!image) return false;
+	delete SurfacePtr;
+	SurfacePtr = image;
+	return true;
 }

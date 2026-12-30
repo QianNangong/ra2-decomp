@@ -25,7 +25,7 @@ class TiberiumClass : public AbstractTypeClass
 	public:
 
 		TiberiumClass(char const * ininame = NULL);
-		TiberiumClass(NoInitClass const & x) : BASECLASS(x) {};
+		TiberiumClass(NoInitClass const & x) : BASECLASS(x), SpreadTimer(x), GrowthTimer(x) {};
 		virtual ~TiberiumClass() override;
 
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;

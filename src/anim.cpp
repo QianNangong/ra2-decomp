@@ -53,11 +53,11 @@
 #include "coord.h"
 #include <math.h>
 #include "geometry.h"
-#include <d3d.h>
 #include "bound.h"
 #include "zbuffer.h"
 #include "dsurface.h"
 #include "building.h"
+#include "unit.h"
 
 inline int AnimClass::Fetch_Object_Size(void) const
 {
@@ -81,7 +81,6 @@ inline AnimClass::AnimClass(NoInitClass const & x) : BASECLASS(x), StageClass(x)
 // SYNTHETIC: GAMEMD 0x00421C90 SYMBOL
 // _$E2
 extern DynamicVectorClass<AnimClass *> MoveFlashes;
-namespace Game { extern bool bDirect3DIsUseable; }
 void __fastcall Set_Palette(PaletteClass const & palette, int rate, void (* callback)(void));
 
 class AudioEvent;
@@ -91,9 +90,7 @@ bool __fastcall Psychic_Detector_Covers_Cell(HouseClass * house, CellClass * cel
 
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
 namespace Detail { unsigned GetMinFrameRate(void); }
-#include "texture3d.h"
 
-extern Texture3DCache * TextureCache;
 
 // SYNTHETIC: GAMEMD 0x00421CB0 SYMBOL
 // _$E10
@@ -379,10 +376,19 @@ void Shorten_Attached_Anims(ObjectClass * obj)
 	}
 }
 
+static bool Follows_Mobile_Parent(const ObjectClass *object)
+{
+	if (!object) return false;
+	const auto rtti = object->Fetch_RTTI();
+	return rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY;
+}
+
 // FUNCTION: GAMEMD 0x00422BC0
 int AnimClass::Sort_Y(void) const
 {
-	return(BASECLASS::Sort_Y() + YSortAdjust);
+	const int y = BASECLASS::Sort_Y() + YSortAdjust;
+	if (Follows_Mobile_Parent(OwnerObject)) return MAX(y, OwnerObject->Sort_Y() + 1);
+	return y;
 }
 
 // FUNCTION: GAMEMD 0x00422BE0
@@ -406,41 +412,6 @@ bool AnimClass::Render(Rect & rect, bool forced, bool extras_only) const
 // FUNCTION: GAMEMD 0x00422CA0
 void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
-	if (Game::bDirect3DIsUseable && DepthBuffer != NULL && Is_Type_Named("RING1")) {
-		int elapsed = Fetch_Stage() * Fetch_Rate() - Timer.Value();
-		int rate = Fetch_Rate();
-		elapsed += rate;
-		int duration = Stage_Count() * rate;
-		int radius = elapsed + 8;
-		Point2D top_left(point.X - (radius << 1), point.Y - radius);
-		Point2D bottom_right(point.X + (radius << 1), point.Y + radius);
-		int remaining = (duration - elapsed) << 8;
-		int red = remaining / duration;
-		red = Bound(red, 0, 255);
-		int first_third = duration / 3;
-		int green = elapsed < first_third ? (elapsed << 8) / first_third : remaining / (duration - first_third);
-		green = Bound(green, 0, 255) * 2 / 3;
-		int last_third = duration * 2 / 3;
-		int blue = elapsed < last_third ? (elapsed << 8) / last_third : remaining / (duration - last_third);
-		blue = Bound(blue, 0, 255);
-		int zadjust = ZAdjust + Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2;
-		unsigned depth = (unsigned short)(DepthBuffer->Get_Scroll() + DepthBuffer->Bounds.Y - point.Y - TacticalRect.Y);
-		zadjust += depth;
-		float upper_z = (float)((zadjust + radius) & 0xFFFF) / 65535.0f;
-		float lower_z = (float)((zadjust - radius) & 0xFFFF) / 65535.0f;
-		Triangle3D tri[2];
-		tri[0].Set_Color(red, green, blue);
-		tri[1].Set_Color(red, green, blue);
-		tri[0].Set_Vertex(0, top_left.X, top_left.Y, upper_z, 0.0f, 0.0f);
-		tri[0].Set_Vertex(1, top_left.X, bottom_right.Y, lower_z, 0.0f, 1.0f);
-		tri[0].Set_Vertex(2, bottom_right.X, bottom_right.Y, lower_z, 1.0f, 1.0f);
-		tri[1].Set_Vertex(0, top_left.X, top_left.Y, upper_z, 0.0f, 0.0f);
-		tri[1].Set_Vertex(1, bottom_right.X, bottom_right.Y, lower_z, 1.0f, 1.0f);
-		tri[1].Set_Vertex(2, bottom_right.X, top_left.Y, upper_z, 1.0f, 0.0f);
-		TextureCache->Add(tri[0]);
-		TextureCache->Add(tri[1]);
-		return;
-	}
 	if (FPSCounter::CurrentFrameRate < Detail::GetMinFrameRate() && Type->DetailLevel > 1) {
 		return;
 	}
@@ -520,7 +491,7 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			} else if (AlternativeDrawer != NULL) {
 				convert = AlternativeDrawer;
 				if (!Type->UseNormalLight) {
-					brightness = TintColor;
+					brightness = Type->MakeInfantry >= 0 ? Map[Render_Coord()].Brightness : TintColor;
 				}
 			} else {
 				convert = AnimDrawer;
@@ -536,48 +507,32 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, point + Point2D(0, Type->YDrawOffset + TacticalMap->Z_Lepton_To_Pixel(height)), cliprect, ShapeFlags_Type(SHAPE_ZGRAD | SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN), NULL, Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, NORMAL_LIGHT, 0, NULL, 0, Point2D(0, 0));
 			}
 
-			WORD tint = 0;
-			if (IsBuildingAnim) {
-				BuildingClass * building = Map[Center_Coord()].Cell_Building();
-				if (building != NULL) {
-					if (building->Airstrike != NULL) {
-						BYTE red = Rule->ColorAdd[Rule->LaserTargetColor].Get_Red();
-						BYTE green = Rule->ColorAdd[Rule->LaserTargetColor].Get_Green();
-						BYTE blue = Rule->ColorAdd[Rule->LaserTargetColor].Get_Blue();
-						switch (DSurface::Get_Primary_Color_Mode()) {
-						case COLORMODE_565: tint = (((red << 6) | green) << 5) | blue;
-							// Fall through to accumulate the packed colors.
-						case COLORMODE_556: tint |= (((green >> 1) | (red << 5)) << 6) | blue;
-							// Fall through.
-						default: tint |= (((green >> 1) | (red << 5)) << 5) | blue;
-						}
-					}
-					if (building->IsIronCurtained() && building->ForceShielded == 1) {
-						BYTE red = Rule->ColorAdd[Rule->ForceShieldColor].Get_Red();
-						BYTE green = Rule->ColorAdd[Rule->ForceShieldColor].Get_Green();
-						BYTE blue = Rule->ColorAdd[Rule->ForceShieldColor].Get_Blue();
-						switch (DSurface::Get_Primary_Color_Mode()) {
-						case COLORMODE_565: tint |= (((red << 6) | green) << 5) | blue;
-							// Fall through to accumulate the packed colors.
-						case COLORMODE_556: tint |= (((green >> 1) | (red << 5)) << 6) | blue;
-							// Fall through.
-						default: tint |= (((green >> 1) | (red << 5)) << 5) | blue;
-						}
+			Pixel32 tint = 0;
+			TechnoClass *parent = nullptr;
+			bool deploying = false;
+			if (OwnerObject && OwnerObject->Fetch_RTTI() == RTTI_UNIT) {
+				auto *unit = static_cast<UnitClass *>(OwnerObject);
+				if (unit->DeployAnim == this) {
+					parent = unit;
+					deploying = true;
+					if (!Type->UseNormalLight) {
+						brightness = unit->GetEffectTintIntensity(unit->Apparent_Brightness(Map[unit->Center_Coord()].Brightness));
 					}
 				}
 			}
-			if (Map[Cell(Center_Coord())].Is_Shrouded()) {
-				tint = 0;
-			}
+			if (IsBuildingAnim) parent = ParentBuilding ? ParentBuilding : Map[Center_Coord()].Cell_Building();
+			if (parent && !Map[parent->Center_Coord()].Is_Shrouded()) tint = parent->GetEffectTintColor(deploying);
+			if (!convert) return;
 
 			if (Type->Tiled) {
 				int frameheight = ((SHPStruct const *)shapefile)->Get_Rect(0).Height;
+				if (frameheight <= 0) return;
 				Point2D origin = point;
 				Point2D drawpoint = origin - Point2D(0, frameheight / 2);
 				bool done = false;
 				int height_offset = ZAdjust + Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 50;
 				while (!done) {
-					Draw_Shape(*LogicalSurface, *AnimDrawer, shapefile, shapenum, Point2D(origin.X, drawpoint.Y + Type->YDrawOffset), TacticalRect, ShapeFlags_Type(flags | SHAPE_ZGRAD), NULL, height_offset, ZGRAD_90DEG, brightness, tint, NULL, 0, Point2D(0, 0));
+					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(origin.X, drawpoint.Y + Type->YDrawOffset), TacticalRect, ShapeFlags_Type(flags | SHAPE_ZGRAD), NULL, height_offset, ZGRAD_90DEG, brightness, tint, NULL, 0, Point2D(0, 0));
 					if (drawpoint.Y < 0) {
 						done = true;
 					}
@@ -589,7 +544,9 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			} else {
 				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, point + Point2D(0, Type->YDrawOffset), cliprect, ShapeFlags_Type(flags | SHAPE_ZGRAD), NULL, ZAdjust + Type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_90DEG, brightness, tint, NULL, 0, Point2D(0, 0));
 				if (Type->Shadow) {
-					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum + shapefile->Get_Count() / 2, point, cliprect, ShapeFlags_Type((flags & ~SHAPE_TRANSLUCENT75) | SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN), NULL, -2 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, NORMAL_LIGHT, 0, NULL, 0, Point2D(0, 0));
+					const int altitude = deploying ? MAX(0, parent->Get_Height_AGL()) : 0;
+					const Point2D ground = point + Point2D(0, TacticalMap->Z_Lepton_To_Pixel(altitude));
+					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum + shapefile->Get_Count() / 2, ground, cliprect, ShapeFlags_Type((flags & ~SHAPE_TRANSLUCENT75) | SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN), NULL, -2 - TacticalMap->Z_Lepton_To_Pixel(Height - altitude), ZGRAD_GROUND, NORMAL_LIGHT, 0, NULL, 0, Point2D(0, 0));
 				}
 			}
 		}
@@ -754,8 +711,8 @@ void AnimClass::AI(void)
 	}
 
 	if (IsActive && !IsToDelete) {
-		if (Type->TrailerAnim != NULL && (Type->TrailerSeperation == 1 || (Frame % Type->TrailerSeperation == 0))) {
-			new AnimClass(Type->TrailerAnim, Center_Coord(), 1);
+		if (Type->TrailerAnim != NULL && Type->TrailerSeperation > 0 && Frame % Type->TrailerSeperation == 0) {
+			Create_Trailer(Type->TrailerAnim, Center_Coord(), Owner);
 		}
 	}
 
@@ -874,7 +831,7 @@ void AnimClass::AI(void)
 						Start();
 					} else if (Type->MakeInfantry != -1) {
 						Clear_Occupy_Bit(PositionCoord);
-						if (Type->MakeInfantry <= Rule->AnimToInfantry.Count()) {
+						if (unsigned(Type->MakeInfantry) < unsigned(Rule->AnimToInfantry.Count()) && Rule->AnimToInfantry[Type->MakeInfantry]) {
 							if (Owner == NULL || Owner->IsDefeated) {
 								int count = Houses.Count();
 								SideType side = SideClass::From_Name("Civilian");
@@ -887,7 +844,7 @@ void AnimClass::AI(void)
 							}
 							if (Owner != NULL) {
 								InfantryClass * infantry = (InfantryClass *)InfantryTypes[Rule->AnimToInfantry[Type->MakeInfantry]->HeapID]->Create_One_Of(Owner);
-								if (infantry->Unlimbo(PositionCoord, DIR_SE)) {
+								if (infantry && infantry->Unlimbo(PositionCoord, DIR_SE)) {
 									Cell cell = Center_Coord().As_Cell();
 									CellClass * cellptr = &Map[cell];
 									if (cellptr != NULL && cellptr->IsUnderBridge && PositionCoord.Z > cellptr->Center_Coord().Z) {
@@ -898,9 +855,10 @@ void AnimClass::AI(void)
 									if (!Owner->IsHuman) {
 										infantry->QueueMission(MISSION_HUNT, false);
 									}
-								} else {
-									Set_Stage(Fetch_Stage() - 1);
-									return;
+								} else if (infantry) {
+									// A blocked cell cannot place this zombie. Release both
+									// objects instead of creating another unit every tick.
+									infantry->Delete_Me();
 								}
 							}
 						}
@@ -963,6 +921,14 @@ void AnimClass::Set_Attached_Bullet(BulletClass * bullet)
 	AttachedBullet = bullet;
 }
 
+void AnimClass::Create_Trailer(AnimTypeClass const *type, Coord const &where, HouseClass *owner)
+{
+	if (type) {
+		auto *trailer = new AnimClass(type, where, 1, 1);
+		if (trailer) trailer->Set_Owner_House(owner);
+	}
+}
+
 // FUNCTION: GAMEMD 0x00424CA0
 void AnimClass::Set_Owner_House(HouseClass * house)
 {
@@ -973,7 +939,8 @@ void AnimClass::Set_Owner_House(HouseClass * house)
 LayerType AnimClass::In_Which_Layer(void) const
 {
 	if (OwnerObject != NULL) {
-		return(LAYER_GROUND);
+		if (Follows_Mobile_Parent(OwnerObject)) return OwnerObject->In_Which_Layer();
+		return LAYER_GROUND;
 	}
 	if (Type != NULL) {
 		return(Type->Layer);
@@ -1041,7 +1008,7 @@ void AnimClass::Middle(void)
 		height = Type->MiddleFrameHeight;
 	}
 
-	if (Type->SpawnsParticle != -1) {
+	if (GasSystem && Type->SpawnsParticle >= 0 && Type->SpawnsParticle < ParticleTypes.Count() && ParticleTypes[Type->SpawnsParticle]) {
 		for (int i = 0; i < Type->NumParticles; i++) {
 			Coord pos = PositionCoord;
 			GasSystem->Spawn_Particle(ParticleTypes[Type->SpawnsParticle], pos);
@@ -1066,6 +1033,7 @@ void AnimClass::Middle(void)
 void AnimClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
+	if (ParentBuilding == target) ParentBuilding = nullptr;
 	if (OwnerObject == target && target != NULL) {
 		Map.Remove(this);
 		OwnerObject->AnimPointerExpired(this);
@@ -1081,7 +1049,7 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 		Delete_Me();
 	}
 	if (Owner == target) {
-		AttachedBullet = NULL;
+		Owner = NULL;
 		Delete_Me();
 	}
 }
@@ -1113,7 +1081,6 @@ HRESULT STDMETHODCALLTYPE AnimClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) AnimClass(NoInitClass());
 		StartSoundAudioController.Init();
 		StopSoundAudioController.Init();
 

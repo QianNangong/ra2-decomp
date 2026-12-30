@@ -4,132 +4,96 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
-#include <stdlib.h>
-#include "iswizzle.h"
+#include "savearchive.h"
 #include "swizzle.h"
+
+#include <cstring>
+#include <typeinfo>
 
 SwizzleManagerClass Swizzler;
 
-// SYNTHETIC: GAMEMD 0x006CF070 SYMBOL
-// _$E4
+SwizzleManagerClass::SwizzleManagerClass() = default;
+SwizzleManagerClass::~SwizzleManagerClass() = default;
 
-// SYNTHETIC: GAMEMD 0x006CF0F0 SYMBOL
-// _$E2
-
-// FUNCTION: GAMEMD 0x006CF180
-SwizzleManagerClass::SwizzleManagerClass(void)
+void SwizzleManagerClass::Discard()
 {
-	RequestTable.Set_Growth_Step(1000);
-	PointerTable.Set_Growth_Step(1000);
+	requests.clear();
+	objects.clear();
+	status = S_OK;
 }
 
-// FUNCTION: GAMEMD 0x006CF1D0
-SwizzleManagerClass::~SwizzleManagerClass(void)
+HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Reset()
 {
-	Process_Tables();
+	// Check the complete graph before updating any destination.
+	if (SUCCEEDED(status)) {
+		for (const auto &request : requests) {
+			if (request.id >= objects.size() || !objects[request.id].address) {
+#ifdef RA2_GAME_TESTS
+				save::Trace("SAVE unresolved id=%u slot=%p\n", request.id, request.slot);
+#endif
+				status = STG_E_READFAULT;
+				break;
+			}
+			// A valid numeric ID can still identify an object of the wrong
+			// class. Reject incompatible targets before committing *any* slot.
+			const auto &binding = objects[request.id];
+			if (request.resolve && request.resolve(binding.object) != binding.address) {
+#ifdef RA2_GAME_TESTS
+				save::Trace("SAVE incompatible id=%u slot=%p target=%p type=%s\n", request.id, request.slot,
+					binding.address, binding.object ? typeid(*binding.object).name() : "unregistered");
+#endif
+				status = STG_E_READFAULT;
+				break;
+			}
+		}
+	}
+	if (SUCCEEDED(status)) {
+		for (const auto &request : requests) {
+			void *target = objects[request.id].address;
+			memcpy(request.slot, &target, sizeof(target));
+		}
+	}
+	HRESULT result = status;
+	Discard();
+	return result;
 }
 
-// FUNCTION: GAMEMD 0x006CF230
-HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Reset(void)
+HRESULT SwizzleManagerClass::Request(unsigned id, void *slot)
 {
-	Process_Tables();
-
-	return(S_OK);
+	return RequestValidated(id, slot, nullptr);
 }
 
-// FUNCTION: GAMEMD 0x006CF240
+HRESULT SwizzleManagerClass::RequestValidated(unsigned id, void *slot, Resolve resolve)
+{
+	if (FAILED(status)) return status;
+	if (!slot || id > save::MaxEntries) return status = STG_E_READFAULT;
+	if (id) requests.push_back({id, slot, resolve});
+	return S_OK;
+}
+
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Swizzle(void **pointer)
 {
-	if (pointer == NULL) {
-		return(E_POINTER);
-	}
-
-	LONG id = LONG(*pointer);
-	if (!id) {
-		return(S_OK);
-	}
-
-	SwizzlePointerClass pair(id, pointer);
-	RequestTable.Add(pair);
-
-	*pointer = NULL;
-
-	return(S_OK);
+	if (!pointer) return status = E_POINTER;
+	uintptr_t id = reinterpret_cast<uintptr_t>(*pointer);
+	*pointer = nullptr;
+	return Request(static_cast<unsigned>(id), pointer);
 }
 
-// FUNCTION: GAMEMD 0x006CF2C0
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Here_I_Am(LONG id, void *pointer)
 {
-	SwizzlePointerClass pair;
-	pair.Pointer = pointer;
-	pair.ID = id;
-	PointerTable.Add(pair);
-
-	return(S_OK);
+	if (FAILED(status)) return status;
+	if (!pointer || id <= 0 || id > save::MaxEntries) return status = STG_E_READFAULT;
+	if (objects.size() <= unsigned(id)) objects.resize(unsigned(id) + 1);
+	if (objects[id].address) return status = STG_E_READFAULT;
+	objects[id].address = pointer;
+	return S_OK;
 }
 
-// FUNCTION: GAMEMD 0x006CF320
-int __cdecl ptr_compare_func(const void *ptr1, const void *ptr2)
+HRESULT SwizzleManagerClass::RegisterObject(unsigned id, IPersistStream *object)
 {
-	const SwizzlePointerClass *p1 = static_cast<const SwizzlePointerClass *>(ptr1);
-	const SwizzlePointerClass *p2 = static_cast<const SwizzlePointerClass *>(ptr2);
-
-	if (p1->ID == p2->ID) {
-		return(0);
-	}
-	if (p1->ID < p2->ID) {
-		return(-1);
-	}
-	return(1);
-}
-
-// FUNCTION: GAMEMD 0x006CF350
-void SwizzleManagerClass::Process_Tables(void)
-{
-	if (RequestTable.Count() != 0) {
-		if (PointerTable.Count() > 0) {
-			qsort(&PointerTable[0], PointerTable.Count(), sizeof(SwizzlePointerClass), ptr_compare_func);
-		}
-		if (RequestTable.Count() > 0) {
-			qsort(&RequestTable[0], RequestTable.Count(), sizeof(SwizzlePointerClass), ptr_compare_func);
-		}
-
-		int pointer_count = PointerTable.Count();
-		SwizzlePointerClass *pointer_entry = &PointerTable[0];
-
-		int request_count = RequestTable.Count();
-		SwizzlePointerClass *request_entry = &RequestTable[0];
-
-		while (request_count > 0) {
-			LONG req_id = request_entry->ID;
-			LONG ptr_id = pointer_entry->ID;
-
-			if (req_id == ptr_id) {
-				LONG *ptr = (LONG *)request_entry->Pointer;
-				*ptr = (LONG)pointer_entry->Pointer;
-
-				request_entry++;
-				request_count--;
-				continue;
-			}
-
-			while (req_id > ptr_id) {
-				pointer_entry++;
-				pointer_count--;
-				ptr_id = pointer_entry->ID;
-			}
-
-			ptr_id = pointer_entry->ID;
-
-			if (req_id != ptr_id) {
-				volatile int div_zero = 0;
-				div_zero = 1 / div_zero;
-			}
-		}
-
-		RequestTable.Clear();
-		PointerTable.Clear();
-	}
+	HRESULT result = Here_I_Am(id, object);
+	if (SUCCEEDED(result)) objects[id].object = object;
+	return result;
 }
 
 // FUNCTION: GAMEMD 0x006CF410
@@ -160,50 +124,14 @@ LONG STDMETHODCALLTYPE SwizzleManagerClass::QueryInterface(REFIID riid, LPVOID *
 	return(S_OK);
 }
 
-// FUNCTION: GAMEMD 0x006CF490
 HRESULT STDMETHODCALLTYPE SwizzleManagerClass::Fetch_Swizzle_ID(void *pointer, LONG *id)
 {
-	if (pointer != NULL && id != 0) {
-		*id = (LONG)pointer;
-		return(S_OK);
+	if (!pointer || !id) return E_POINTER;
+	for (unsigned i = 1; i < objects.size(); ++i) {
+		if (objects[i].address == pointer) {
+			*id = static_cast<LONG>(i);
+			return S_OK;
+		}
 	}
-
-	return(E_POINTER);
+	return E_INVALIDARG;
 }
-
-// FUNCTION: GAMEMD 0x006CF4B0
-// SwizzleManagerClass::AddRef
-// FUNCTION: GAMEMD 0x006CF4C0
-// SwizzleManagerClass::Release
-// FUNCTION: GAMEMD 0x006CF4D0
-// SwizzleManagerClass::Save_Interface
-// FUNCTION: GAMEMD 0x006CF4E0
-// SwizzleManagerClass::Load_Interface
-
-// TEMPLATE: GAMEMD 0x006CF4F0
-// ?Clear@?$DynamicVectorClass@VSwizzlePointerClass@@@@UAEXXZ
-// TEMPLATE: GAMEMD 0x006CF520
-// ?ID@?$DynamicVectorClass@VSwizzlePointerClass@@@@UAEHPBVSwizzlePointerClass@@@Z
-// TEMPLATE: GAMEMD 0x006CF540
-// ?GetItem@?$VectorClass@VSwizzlePointerClass@@@@UBE?AVSwizzlePointerClass@@H@Z
-// TEMPLATE: GAMEMD 0x006CF720
-// ?Resize@?$DynamicVectorClass@VSwizzlePointerClass@@@@UAE_NHPBVSwizzlePointerClass@@@Z
-// TEMPLATE: GAMEMD 0x006CF820
-// ?ID@?$DynamicVectorClass@VSwizzlePointerClass@@@@UAEHABVSwizzlePointerClass@@@Z
-// SYNTHETIC: GAMEMD 0x006CF8A0
-// ??_G?$DynamicVectorClass@VSwizzlePointerClass@@@@UAEPAXI@Z
-
-// TEMPLATE: GAMEMD 0x006CF560
-// ??8?$VectorClass@VSwizzlePointerClass@@@@UBE_NABV0@@Z
-// TEMPLATE: GAMEMD 0x006CF5A0
-// ?Resize@?$VectorClass@VSwizzlePointerClass@@@@UAE_NHPBVSwizzlePointerClass@@@Z
-// TEMPLATE: GAMEMD 0x006CF690
-// ?Clear@?$VectorClass@VSwizzlePointerClass@@@@UAEXXZ
-// TEMPLATE: GAMEMD 0x006CF6C0
-// ?ID@?$VectorClass@VSwizzlePointerClass@@@@UAEHABVSwizzlePointerClass@@@Z
-// TEMPLATE: GAMEMD 0x006CF700
-// ?ID@?$VectorClass@VSwizzlePointerClass@@@@UAEHPBVSwizzlePointerClass@@@Z
-// SYNTHETIC: GAMEMD 0x006CF850
-// ??_G?$VectorClass@VSwizzlePointerClass@@@@UAEPAXI@Z
-// TEMPLATE: GAMEMD 0x006CF8F0
-// ??0?$VectorClass@VSwizzlePointerClass@@@@QAE@HPBVSwizzlePointerClass@@@Z

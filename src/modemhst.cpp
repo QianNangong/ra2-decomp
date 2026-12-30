@@ -56,7 +56,6 @@ namespace OwnerDraw { HWND __fastcall Begin_Dialog(int resource, DLGPROC proc, i
 
 char * __fastcall Wide_To_Narrow(wchar_t const * text);
 wchar_t * __fastcall Narrow_To_Wide(char const * narrow);
-bool Send_Remote_File(char const * file_name, int gametype, bool send_to_all, bool show_progress);
 wchar_t * __fastcall wcstrim(wchar_t * buffer);
 extern char ModemRXString[];
 extern Random2Class NonCriticalRandomNumber;
@@ -1246,13 +1245,13 @@ void ModemHost::SendGameOptions(void)
 	sendpacket.ScenarioInfo.BuildLevel = BuildLevel;
 	sendpacket.ScenarioInfo.UnitCount = Session.Options.UnitCount;
 
-	wcscpy(sendpacket.ScenarioInfo.Scenario, Session.Scenarios[Session.Options.ScenarioIndex]->Description());
+	wcsncpy_s(sendpacket.ScenarioInfo.Scenario, Session.Scenarios[Session.Options.ScenarioIndex]->Description(), _TRUNCATE);
 	CCFileClass file(Session.Scenarios[Session.Options.ScenarioIndex]->Get_Filename());
 
 	sendpacket.ScenarioInfo.FileLength = file.Size();
 
-	strncpy(sendpacket.ScenarioInfo.ShortFileName, Session.Scenarios[Session.Options.ScenarioIndex]->Get_Filename(), sizeof(sendpacket.ScenarioInfo.ShortFileName));
-	strncpy((char *)sendpacket.ScenarioInfo.FileDigest, Session.Scenarios[Session.Options.ScenarioIndex]->Get_Digest(), sizeof sendpacket.ScenarioInfo.FileDigest);
+	strncpy_s(sendpacket.ScenarioInfo.ShortFileName, Session.Scenarios[Session.Options.ScenarioIndex]->Get_Filename(), _TRUNCATE);
+	strncpy_s((char *)sendpacket.ScenarioInfo.FileDigest, sizeof(sendpacket.ScenarioInfo.FileDigest), Session.Scenarios[Session.Options.ScenarioIndex]->Get_Digest(), _TRUNCATE);
 	sendpacket.ScenarioInfo.OfficialScenario = Session.Scenarios[Session.Options.ScenarioIndex]->Get_Official();
 	NullModem.Send_Message(&sendpacket, sizeof(sendpacket), 1);
 }
@@ -1513,33 +1512,9 @@ void ModemHost::SendPreview(void)
 			}
 		}
 
-		int size = 0;
-		unsigned * preview = MultiplayerMapPreview->Create_Paletted_Preview(64, size);
-		DebugString("Preview size is %d bytes\n", size);
-
-		unsigned * buffer = new unsigned[size];
-		BufferPipe bpipe(buffer, size * sizeof(unsigned));
-
-		LZOPipe lzopipe(LZOPipe::COMPRESS);
-		lzopipe.Put_To(&bpipe);
-		int comp_size = lzopipe.Put(preview, size);
-		comp_size += lzopipe.End();
-
-		DebugString("Compressed preview image is %d bytes\n", comp_size);
-
-		RawFileClass file("Preview.bin");
-		if (file.Is_Available()) {
-			file.Delete();
+		if (MultiplayerMapPreview && MultiplayerMapPreview->Write_Network_Preview("Preview.bin")) {
+			Send_Remote_File("Preview.bin", GAME_MODEM, false, false);
 		}
-
-		file.Open(RawFileClass::WRITE);
-		file.Write(&size, sizeof(size));
-		file.Write(buffer, comp_size);
-		file.Close();
-		delete [] buffer;
-
-		DebugString("Calling Send_Remote_File to send the preview\n");
-		Send_Remote_File("Preview.bin", GAME_MODEM, false, false);
 	}
 }
 

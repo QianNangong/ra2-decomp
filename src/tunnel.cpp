@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "movement.h"
 #include "geometry.h"
 #include "_tactica.h"
 #include "tunnel.h"
@@ -310,7 +311,9 @@ void TunnelLocomotionClass::Process_Descending(void)
 void TunnelLocomotionClass::Process_Tunneling(void)
 {
 	Coord coord = LinkedTo->PositionCoord;
-	if (Point2D(DestinationCoord.X, DestinationCoord.Y).Distance_To(Point2D(coord.X, coord.Y)) < 20) {
+	const int speed = Movement::Step(19, LinkedTo->Movement_Speed_Multiplier());
+	const int distance = Point2D(DestinationCoord.X, DestinationCoord.Y).Distance_To(Point2D(coord.X, coord.Y));
+	if (Movement::Reached(distance, speed, 20)) {
 		coord = DestinationCoord;
 		coord.Z = -CELL_LEPTON;
 		if (LinkedTo->Can_Enter_Cell(&Map[Coord(LinkedTo->PositionCoord)]) &&
@@ -339,7 +342,7 @@ void TunnelLocomotionClass::Process_Tunneling(void)
 		Point2D delta(DestinationCoord.X - coord.X, DestinationCoord.Y - coord.Y);
 		DirType dir = DirType(fastmath::atan2((double)-delta.Y, (double)delta.X));
 		int z = coord.Z;
-		Point2D next = Move_Point(Point2D(coord.X, coord.Y), dir, 19);
+		Point2D next = Move_Point(Point2D(coord.X, coord.Y), dir, speed);
 		coord = Coord(next, z);
 	}
 	LinkedTo->PositionCoord = coord;
@@ -547,11 +550,7 @@ HRESULT STDMETHODCALLTYPE TunnelLocomotionClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x0072A150
 HRESULT STDMETHODCALLTYPE TunnelLocomotionClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) TunnelLocomotionClass(NoInitClass());
-	}
-	return(result);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x0072A1A0

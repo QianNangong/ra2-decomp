@@ -92,23 +92,13 @@ inline TubeClass::TubeClass(NoInitClass const & x)
 // FUNCTION: GAMEMD 0x007281A0
 HRESULT STDMETHODCALLTYPE TubeClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) TubeClass(NoInitClass());
-
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x007281E0
 HRESULT STDMETHODCALLTYPE TubeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x00728200

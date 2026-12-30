@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include	"vqaplayp.h"
+#include "vqadim.h"
 #include	<stdio.h>
 #include	<stdlib.h>
 #include	<string.h>
@@ -94,6 +95,13 @@ STATIC long AllocBuffers(VQAHandleP *vqap)
 
 	if (config->NumFrameBufs == 0) {
 		return(VQAERR_NOMEM);
+	}
+
+	if (!header->BlockWidth || !header->BlockHeight
+		|| !VQA_Image_Bytes(header->ImageWidth, header->ImageHeight, header->ColorMode)
+		|| header->ImageWidth < header->BlockWidth || header->ImageHeight < header->BlockHeight
+		|| header->CBentries > (INT_MAX / 2 - 4) / header->BlockWidth / header->BlockHeight) {
+		return VQAERR_OPEN;
 	}
 
 	vqap->CBBufferSize = ALIGNUP(header->CBentries * header->BlockWidth * header->BlockHeight + 1, 4);
@@ -609,12 +617,10 @@ long VQA_Configure_Buffer(VQAHandleP *vqap)
 		h = config->ImageHeight;
 	}
 
+	const int size = VQA_Image_Bytes(w, h, header->ColorMode);
+	if (!size) return VQAERR_SETBUFFR;
 	if (config->DrawFlags & VQACFGF_BUFFER) {
 		if (config->ImageBuf == NULL) {
-			int size = w * h;
-			if (header->ColorMode == 1 || header->ColorMode == 4) {
-				size *= 2;
-			}
 			buf = (unsigned char *)config->MemoryHandler(((VQAHandle *)vqap), VQAMEM_ALLOC, NULL, size);
 			if (buf == NULL) {
 				return(VQAERR_NOMEM);
@@ -639,9 +645,7 @@ long VQA_Configure_Buffer(VQAHandleP *vqap)
 		}
 	}
 
-	VQA_Set_DrawBuffer((VQAHandle *)vqap, buf, w, h, config->X1, config->Y1);
-	vqap->Flags |= VQADATF_BUFCONFIG;
-	return(VQAERR_NONE);
+	return VQA_Set_DrawBuffer((VQAHandle *)vqap, buf, w, h, config->X1, config->Y1);
 }
 
 // FUNCTION: GAMEMD 0x007BE5D0

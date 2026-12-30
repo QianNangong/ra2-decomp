@@ -15,9 +15,9 @@ LZOPipe::LZOPipe(CompControl control, int blocksize) :
 		Counter(0),
 		Buffer(NULL),
 		Buffer2(NULL),
-		BlockSize(blocksize)
+		BlockSize(blocksize > 0 && blocksize <= 61440 ? blocksize : 8192)
 {
-	SafetyMargin = BlockSize;
+	SafetyMargin = BlockSize < 256 ? 256 : BlockSize;
 	Buffer = new char[BlockSize+SafetyMargin];
 	Buffer2 = new char[BlockSize+SafetyMargin];
 	BlockHeader.CompCount = 0xFFFF;
@@ -36,6 +36,7 @@ LZOPipe::~LZOPipe(void)
 // FUNCTION: GAMEMD 0x0055C350
 int LZOPipe::Put(void const * source, int slen)
 {
+	if (Counter < 0) return 0;
 	if (source == NULL || slen < 1) {
 		return(BASECLASS::Put(source, slen));
 	}
@@ -50,6 +51,12 @@ int LZOPipe::Put(void const * source, int slen)
 				Counter += len;
 				if (Counter == sizeof(BlockHeader)) {
 					memmove(&BlockHeader, Buffer, sizeof(BlockHeader));
+					if (BlockHeader.CompCount < 3 || BlockHeader.CompCount == 0xffff
+							|| BlockHeader.CompCount > BlockSize + SafetyMargin
+							|| !BlockHeader.UncompCount || BlockHeader.UncompCount > BlockSize) {
+						Counter = -1;
+						return total;
+					}
 					Counter = 0;
 				}
 			}
@@ -60,8 +67,12 @@ int LZOPipe::Put(void const * source, int slen)
 				source = ((char *)source) + len;
 				Counter += len;
 				if (Counter == BlockHeader.CompCount) {
-					unsigned int length = sizeof (Buffer2);
-					lzo1x_decompress ((unsigned char*)Buffer, BlockHeader.CompCount, (unsigned char*)Buffer2, &length, NULL);
+					unsigned length = BlockHeader.UncompCount;
+					if (lzo1x_decompress((unsigned char *)Buffer, BlockHeader.CompCount,
+							(unsigned char *)Buffer2, &length, nullptr) != LZO_E_OK || length != BlockHeader.UncompCount) {
+						Counter = -1;
+						return total;
+					}
 					total += BASECLASS::Put(Buffer2, BlockHeader.UncompCount);
 					Counter = 0;
 					BlockHeader.CompCount = 0xFFFF;
@@ -76,8 +87,8 @@ int LZOPipe::Put(void const * source, int slen)
 			slen -= tocopy;
 			Counter += tocopy;
 			if (Counter == BlockSize) {
-				unsigned int len = sizeof (Buffer2);
-				char *dictionary = new char [64*1024];
+				unsigned int len = BlockSize + SafetyMargin;
+				char *dictionary = new char [64*1024]();
 				lzo1x_1_compress ((unsigned char*)Buffer, BlockSize, (unsigned char*)Buffer2, &len, dictionary);
 				delete [] dictionary;
 				BlockHeader.CompCount = (unsigned short)len;
@@ -88,8 +99,8 @@ int LZOPipe::Put(void const * source, int slen)
 			}
 		}
 		while (slen >= BlockSize) {
-			unsigned int len = 0;
-			char *dictionary = new char [64*1024];
+			unsigned int len = BlockSize + SafetyMargin;
+			char *dictionary = new char [64*1024]();
 			lzo1x_1_compress ((unsigned char*)source, BlockSize, (unsigned char*)Buffer2, &len, dictionary);
 			delete [] dictionary;
 			source = ((char *)source) + BlockSize;
@@ -110,29 +121,21 @@ int LZOPipe::Put(void const * source, int slen)
 int LZOPipe::Flush(void)
 {
 	int total = 0;
+	if (Control == DECOMPRESS && (Counter != 0 || BlockHeader.CompCount != 0xffff)) {
+		// Discard incomplete blocks instead of forwarding their encoded bytes.
+		Counter = -1;
+		return 0;
+	}
 	if (Counter > 0) {
-		if (Control == DECOMPRESS) {
-			if (BlockHeader.CompCount == 0xFFFF) {
-				total += BASECLASS::Put(Buffer, Counter);
-				Counter = 0;
-			}
-			if (Counter > 0) {
-				total += BASECLASS::Put(&BlockHeader, sizeof(BlockHeader));
-				total += BASECLASS::Put(Buffer, Counter);
-				Counter = 0;
-				BlockHeader.CompCount = 0xFFFF;
-			}
-		} else {
-			unsigned int len = 0;
-			char *dictionary = new char [64*1024];
-			lzo1x_1_compress ((unsigned char*)Buffer, Counter, (unsigned char *)Buffer2, &len, dictionary);
-			delete [] dictionary;
-			BlockHeader.CompCount = (unsigned short)len;
-			BlockHeader.UncompCount = (unsigned short)Counter;
-			total += BASECLASS::Put(&BlockHeader, sizeof(BlockHeader));
-			total += BASECLASS::Put(Buffer2, len);
-			Counter = 0;
-		}
+		unsigned int len = BlockSize + SafetyMargin;
+		char *dictionary = new char [64*1024]();
+		lzo1x_1_compress ((unsigned char*)Buffer, Counter, (unsigned char *)Buffer2, &len, dictionary);
+		delete [] dictionary;
+		BlockHeader.CompCount = (unsigned short)len;
+		BlockHeader.UncompCount = (unsigned short)Counter;
+		total += BASECLASS::Put(&BlockHeader, sizeof(BlockHeader));
+		total += BASECLASS::Put(Buffer2, len);
+		Counter = 0;
 	}
 	total += BASECLASS::Flush();
 	return(total);

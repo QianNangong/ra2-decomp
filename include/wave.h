@@ -3,6 +3,7 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
+#include "pixel32.h"
 
 #include "facing.h"
 #include "object.h"
@@ -13,6 +14,7 @@
 
 class WaveClass : public ObjectClass
 {
+	friend struct SaveFields;
 		typedef ObjectClass BASECLASS;
 
 	public:
@@ -47,9 +49,9 @@ class WaveClass : public ObjectClass
 		static DynamicVectorClass<WaveClass *> Array;
 
 	private:
-		void Set_Sonic_Pixel(int x, int xoff, int y, unsigned short * buffer) const;
-		void Set_Laser_Pixel(unsigned short * buffer, int mult) const;
-		void Set_Magnetic_Pixel(int x, int xoff, int y, unsigned short * buffer) const;
+		void Set_Sonic_Pixel(int x, int xoff, int y, Pixel32 * buffer) const;
+		void Set_Laser_Pixel(Pixel32 * buffer, int mult) const;
+		void Set_Magnetic_Pixel(int x, int xoff, int y, Pixel32 * buffer) const;
 
 		void Laser_AI(void);
 		void Magnetic_AI(void);
@@ -63,6 +65,7 @@ class WaveClass : public ObjectClass
 		void Sonic_Damage(Coord const & coord);
 		void Sonic_Add_Cell(Cell const & cell);
 
+		void Draw_Spans(Point2D const &point, Rect const &cliprect);
 		void Init_Offset_Tables(void);
 
 	private:

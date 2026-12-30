@@ -195,7 +195,6 @@ extern Wstring g_NickName;
 extern bool GameStatisticsPacketSent;
 extern char g_OnlineAltScoresHostName[];
 extern int g_OnlineAltScoresPortNumber;
-extern LPDIRECTDRAW DirectDrawObject;
 #include "dbgprint.h"
 rc_ptr<PlayerProfile> __fastcall Load_Profile(Wstring const & name);
 
@@ -582,18 +581,7 @@ void __fastcall Send_Statistics_Packet(bool wdt)
 		}
 
 		field_player_video_memory[3] = digit;
-		if (statsid == house && DirectDrawObject != NULL) {
-			DDCAPS video_capabilities;
-			video_capabilities.dwSize = sizeof(video_capabilities);
-			if (DD_OK == DirectDrawObject->GetCaps(&video_capabilities, NULL)) {
-				int video_memory = video_capabilities.dwVidMemTotal;
-				video_memory += 1024*1024 - 1;
-				video_memory &= 0xfff00000;
-				stats.Add_Field(field_player_video_memory, (int)video_memory);
-			}
-		} else {
-			stats.Add_Field(field_player_video_memory, -1);
-		}
+		stats.Add_Field(field_player_video_memory, -1);
 	}
 
 	packet = stats.Create_Comms_Packet(packet_size);

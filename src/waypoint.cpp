@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "savefields.h"
 #include "geometry.h"
 #include "rect.h"
 #include "waypoint.h"
@@ -228,20 +229,18 @@ HRESULT STDMETHODCALLTYPE WaypointPathClass::Load(IStream *stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) WaypointPathClass(NoInitClass());
-
 		int count;
 
-		result = stream->Read(&count, sizeof(count), NULL);
+		result = save::ReadCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
-		new (&Waypoints) DynamicVectorClass<WaypointClass>;
+		Waypoints.Clear();
 
 		for (int index = 0; index < count; index++) {
 			WaypointClass obj;
-			result = stream->Read(&obj, sizeof(obj), NULL);
+			result = save::Read(stream, obj);
 			if (FAILED(result)) {
 				return(result);
 			}
@@ -261,13 +260,13 @@ HRESULT STDMETHODCALLTYPE WaypointPathClass::Save(IStream *stream, BOOL cleardir
 		int index;
 
 		int count = Waypoints.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&Waypoints[index], sizeof(Waypoints[index]), NULL);
+			result = save::Write(stream, Waypoints[index]);
 			if (FAILED(result)) {
 				return(result);
 			}

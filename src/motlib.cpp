@@ -11,6 +11,7 @@
 #include "debugpage.h"
 #include "wwfile.h"
 #include "voxel.hh"
+#include <cmath>
 #include "voc.h"
 #include "audioctl.h"
 #include <windows.h>
@@ -763,6 +764,7 @@ MotionLibrary::~MotionLibrary()
 BOOL MotionLibrary::Read_File(FileClass & file)
 {
 	Clear();
+	LoadFailed = true;
 
 	bool result = file.Open(FileClass::READ) != 0;
 	if (!result) {
@@ -771,18 +773,23 @@ BOOL MotionLibrary::Read_File(FileClass & file)
 
 	VoxelAnimFileHeaderStruct header;
 
-	file.Read(&header, sizeof(header));
+	if (file.Read(&header, sizeof(header)) != sizeof(header) ||
+		header.LayerCount <= 0 || header.FrameCount <= 0) {
+		file.Close();
+		return false;
+	}
+	const long long count = 1LL * header.LayerCount * header.FrameCount;
+	if (count > INT_MAX / sizeof(Matrix3D) || sizeof(header) +
+		1LL * header.LayerCount * MAX_VOXEL_NAME_LENGTH + count * 12 * sizeof(float) > file.Size()) {
+		file.Close();
+		return false;
+	}
 	LayerCount = header.LayerCount;
 	FrameCount = header.FrameCount;
-	if (LayerMatrices != NULL) {
-		delete [] LayerMatrices;
-	}
-
-	int count = LayerCount * FrameCount;
-	LayerMatrices = new Matrix3D[count];
+	LayerMatrices = new Matrix3D[static_cast<size_t>(count)];
 
 	if (LayerMatrices == NULL) {
-		LayerMatrices = NULL;
+		Clear();
 		file.Close();
 		return(false);
 	}
@@ -792,17 +799,24 @@ BOOL MotionLibrary::Read_File(FileClass & file)
 	for (unsigned frame = 0; frame < FrameCount; frame++) {
 		for (unsigned layer = 0; layer < LayerCount; layer++) {
 			float m[12];
-			if (file.Read(&m, sizeof(m)) == sizeof(m)) {
-				LayerMatrices[layer + frame * LayerCount] = Matrix3D(m);
-			} else {
+			if (file.Read(&m, sizeof(m)) != sizeof(m)) {
 				file.Close();
 				Clear();
 				return(false);
 			}
+			for (float component : m) {
+				if (!std::isfinite(component)) {
+					file.Close();
+					Clear();
+					return false;
+				}
+			}
+			LayerMatrices[layer + frame * LayerCount] = Matrix3D(m);
 		}
 	}
 
 	file.Close();
+	LoadFailed = false;
 	return(true);
 }
 
@@ -825,4 +839,5 @@ void MotionLibrary::Clear()
 		delete [] LayerMatrices;
 	}
 	LayerMatrices = NULL;
+	LayerCount = FrameCount = 0;
 }

@@ -366,8 +366,6 @@ HRESULT STDMETHODCALLTYPE TagClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TagClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&Trigger);
 
@@ -379,11 +377,7 @@ HRESULT STDMETHODCALLTYPE TagClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x006E57A0
 HRESULT STDMETHODCALLTYPE TagClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x006E57C0

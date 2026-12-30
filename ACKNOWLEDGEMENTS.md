@@ -96,3 +96,10 @@ the work of the people below. Thank you.
   [mischa85/RedAlert2](https://github.com/mischa85/RedAlert2),
   [RobinDigitalPro/ra2-1001-decomp](https://github.com/RobinDigitalPro/ra2-1001-decomp) and
   [r-melvin/gagarin](https://github.com/r-melvin/gagarin).
+
+## Windows port
+
+- [The original ra2-decomp contributors](https://github.com/gibbo101/ra2-decomp/tree/0a083716e9b68eeb72e203baa6ed2f28aae4c87f) reconstructed the 1.001 executable and documented its behaviour. The Windows port builds on that work.
+- [Antares](https://github.com/Phobos-developers/Antares/tree/9ae89e3296ac726b48863c634ea331e19eccf405), [Phobos](https://github.com/Phobos-developers/Phobos/tree/34989b89e98b7f20b80d896488457899657335cf) and the Ares community documented and diagnosed gameplay, interface and persistence bugs. See [the port notes](PORT-FIXES.md) for selected fixes and test coverage.
+- Joe L. Bostic wrote the Westwood Blowfish engine. The in-process MIX reader adapts the [Phobos version](https://github.com/Phobos-developers/Phobos/tree/34989b89e98b7f20b80d896488457899657335cf/src/Blowfish). Source notices and EA's additional terms are retained.
+- [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) supplies Windows API compatibility for the Windows 7 target through its [NuGet package](https://www.nuget.org/packages/YY-Thunks/1.2.3).

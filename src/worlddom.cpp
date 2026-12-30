@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "d2d_display.h"
 #include "misc.h"
 
 #include "worlddom.h"
@@ -208,9 +209,7 @@ BOOL CALLBACK Faction_Select_Dialog_Proc(HWND window, UINT message, WPARAM wpara
 
 		switch (message) {
 			case WM_NCHITTEST: {
-				POINT point;
-				point.x = LOWORD(lparam);
-				point.y = HIWORD(lparam);
+				POINT point = Display::LogicalScreenPoint(lparam);
 				control->Update_Hover(window, &point);
 				return FALSE;
 			}

@@ -32,6 +32,7 @@ class HashTableClass;
 
 class MapClass: public GScreenClass
 {
+	friend struct SaveFields;
 		typedef GScreenClass BASECLASS;
 
 	public:
@@ -92,6 +93,7 @@ class MapClass: public GScreenClass
 		void Shroud_The_Map(HouseClass * house);
 		void Reset_Shroud_All(HouseClass * house);
 		void Refresh_Shroud(void);
+		bool Excluded_Shroud_Cell(Cell const &cell) const;
 		void Reshroud(HouseClass * house);
 		void Reveal(HouseClass * house);
 		void Reveal_The_Map(HouseClass * house);

@@ -7,6 +7,7 @@
 #include "lcwstraw.h"
 #include "assert.h"
 #include "lcw.h"
+#include "lcwblock.h"
 #include <cstring>
 
 // FUNCTION: GAMEMD 0x005523E0
@@ -17,11 +18,9 @@ LCWStraw::LCWStraw(CompControl control, int blocksize) :
 		Buffer2(NULL),
 		BlockSize(blocksize)
 {
-	SafetyMargin = BlockSize/128+1;
-	Buffer = new char[BlockSize+SafetyMargin];
-	if (control == COMPRESS) {
-		Buffer2 = new char[BlockSize+SafetyMargin];
-	}
+	SafetyMargin = LCW_Block_Margin(BlockSize);
+	Buffer = new char[BlockSize];
+	Buffer2 = new char[BlockSize + SafetyMargin + sizeof(BlockHeader)];
 }
 
 // FUNCTION: GAMEMD 0x00552450
@@ -63,11 +62,12 @@ int LCWStraw::Get(void * destbuf, int slen)
 			int incount = BASECLASS::Get(&BlockHeader, sizeof(BlockHeader));
 			if (incount != sizeof(BlockHeader)) break;
 
-			void * ptr = &Buffer[(BlockSize+SafetyMargin) - BlockHeader.CompCount];
-			incount = BASECLASS::Get(ptr, BlockHeader.CompCount);
+			if (!BlockHeader.CompCount || BlockHeader.CompCount > BlockSize + SafetyMargin ||
+				BlockHeader.UncompCount > BlockSize) break;
+			incount = BASECLASS::Get(Buffer2, BlockHeader.CompCount);
 			if (incount != BlockHeader.CompCount) break;
 
-			LCW_Uncomp(ptr, Buffer);
+			if (!LCW_Decode_Block(Buffer2, BlockHeader.CompCount, Buffer, BlockHeader.UncompCount)) break;
 			Counter = BlockHeader.UncompCount;
 		} else {
 			BlockHeader.UncompCount = (unsigned short)BASECLASS::Get(Buffer, BlockSize);

@@ -52,6 +52,7 @@
 #include "timer.h"
 #include "tracker.h"
 #include "wonline.h"
+#include "windlg.h"
 #include "multiplayer.h"
 #include "wsproto.h"
 #include "bench.hh"
@@ -147,26 +148,7 @@ void Motion_Capture(void)
 			Debug_MotionCapture = false;
 		}
 
-		RECT client_rect;
-
-		GetClientRect(MainWindow, &client_rect);
-
-		POINT screen_pt;
-
-		screen_pt.x = client_rect.left;
-		screen_pt.y = client_rect.top;
-		if (!ClientToScreen(MainWindow, &screen_pt)) {
-			return;
-		}
-
-		POINT screen_pt2;
-		screen_pt2.x = client_rect.right;
-		screen_pt2.y = client_rect.bottom;
-		if (!ClientToScreen(MainWindow, &screen_pt2)) {
-			return;
-		}
-
-		Rect rect(screen_pt.x, screen_pt.y, client_rect.right, client_rect.bottom);
+		Rect rect = VisibleSurface->Get_Rect();
 
 		if (Map.ScreenX != 0 || Map.ScreenY != 0) {
 			if (Map.ScreenX > 0) {
@@ -185,7 +167,7 @@ void Motion_Capture(void)
 
 		if (_sequence < _seqsize) {
 			if (_array[_sequence] == NULL) {
-				_array[_sequence] = new BSurface(rect.Width, rect.Height, 2);
+				_array[_sequence] = new BSurface(rect.Width, rect.Height, sizeof(Pixel32));
 			}
 
 			if (_array[_sequence] != NULL) {
@@ -254,9 +236,11 @@ static inline void Report_End_Game_Statistics(void)
 // FUNCTION: GAMEMD 0x0055CFD0
 bool __fastcall Main_Loop_End(void)
 {
+#if RA2_REQUIRE_LAUNCHER
 	if ((Frame & 1023) == 0 && !CopyProtection::CheckProtectedData()) {
 		OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::DESTRUCT));
 	}
+#endif
 
 	if (PlayerWins || PlayerLoses || PlayerRestarts || PlayerAborts) {
 		++Session.Suspended;
@@ -345,6 +329,7 @@ extern unsigned TotalTimeElapsed;
 }
 
 #include "saveload.h"
+#include "stringtable.h"
 #include "cell.h"
 #include "object.h"
 #include "target.h"
@@ -438,6 +423,25 @@ static inline void Do_Record_Playback()
 	}
 }
 
+static bool Local_Game()
+{
+	return Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH;
+}
+
+void Pause_On_Focus_Loss()
+{
+	// Key-up messages may go to the new foreground application.
+	ScrollKeys = 0;
+	if (!Local_Game() || Session.Play || !GameActive || !ScenarioActive || !TacticalActive ||
+		!Session.Is_In_Game() || SpecialDialog != SDLG_NONE || WS_Top_Window() || !PlayerPtr ||
+		PlayerPtr->IsToWin || PlayerPtr->IsToLose || PlayerPtr->IsToDie ||
+		PlayerWins || PlayerLoses || PlayerRestarts || PlayerAborts) return;
+
+	// Request the same dialog as the options button. The outer game loop
+	// owns Pause_Scenario/Resume_Scenario, never run them from a window proc.
+	SpecialDialog = SDLG_OPTIONS;
+}
+
 // FUNCTION: GAMEMD 0x0055D360
 bool Main_Loop(void)
 {
@@ -451,15 +455,20 @@ bool Main_Loop(void)
 
 	InMainLoop = true;
 
-	while (!GameInFocus) {
-		if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
-			Sleep(500);
-			Windows_Message_Handler();
-		} else {
-			Sleep(10);
-			Windows_Message_Handler();
-			break;
+	if (!GameInFocus) {
+		// Network peers must continue servicing commands and advancing frames.
+		// A local game that finished loading in the background may not have
+		// received a focus transition after the tactical map became active.
+		if (Local_Game()) {
+			Pause_On_Focus_Loss();
+			if (SpecialDialog == SDLG_NONE) {
+				MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+				Windows_Message_Handler();
+			}
+			InMainLoop = false;
+			return !GameActive;
 		}
+		Windows_Message_Handler();
 	}
 
 	if (Frame >= Session.TrapFrame) {
@@ -568,18 +577,18 @@ bool Main_Loop(void)
 	DisplayClass::Layer[LAYER_GROUND].Sort();
 
 	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved) {
-		wchar_t description[56];
-		char name[_MAX_PATH + 1];
+		wchar_t description[128];
+		char name[sizeof(Scen->ScenarioName) + 5];
+		// One attempt per mission, including when the directory is read-only.
 		ScenarioClass::WasGameSaved = true;
-		strcpy(name, Scen->ScenarioName);
-		name[sizeof(name) - 1] = '\0';
+		strncpy_s(name, Scen->ScenarioName, sizeof(Scen->ScenarioName));
 		char *dot = strrchr(name, '.');
 		if (dot != NULL) {
 			*dot = '\0';
 		}
-		strcat(name, ".sav");
-		swprintf(description, L"[%s]", Scen->UINameLoaded);
-		Save_Game(name, description, false);
+		strcat_s(name, ".sav");
+		swprintf_s(description, L"[%.125ls]", Scen->UINameLoaded);
+		if (!Save_Game(name, description, false)) Report_Save_Failure();
 	}
 
 	Logic.AI();
@@ -618,6 +627,7 @@ bool Main_Loop(void)
 	Session.ProcessTicks += min<int>(1000, timeGetTime() - Session.ProcessTimer);
 	Session.ProcessFrames++;
 
+	PendingLanSave = false;
 	Queue_AI();
 	Planning_Free_Nodes();
 	Call_Back();
@@ -631,6 +641,10 @@ bool Main_Loop(void)
 		Sync_Delay();
 		Process_Deferred_Deletion();
 		Planning_Update();
+		if (PendingLanSave && GameActive && Session.Type == GAME_IPX) {
+			const auto *title = StringTable::LoadString("TXT_MULTIPLAYER_GAME", NULL, __FILE__, __LINE__);
+			if (!Save_Game(NET_SAVE_FILE_NAME, title)) Report_Save_Failure();
+		}
 		InMainLoop = false;
 		return !GameActive;
 	}
@@ -748,7 +762,6 @@ extern unsigned LastEventDelay;
 #include "beacon.h"
 #include "txtlabel.h"
 #include "ownertalk.h"
-#include "stringtable.h"
 extern BeaconManagerClass BeaconManager;
 extern wchar_t IMEResultString[];
 int ChatTarget = CHAT_TO_NOBODY;
@@ -1099,7 +1112,7 @@ void Multiplayer_Debug_Print(bool)
 		swprintf(buffer, L"Rout resp: %d", (unsigned)(Session.RouterResponseTime * 1000) / TIMER_SECOND);
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 362), Fetch_Scheme_By_Name("Grey"), TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
-		swprintf(buffer, L"NFT : %d", NetFrameTimer);
+		swprintf(buffer, L"NFT : %d", static_cast<int>(NetFrameTimer));
 		Fancy_Text_Print_Wide(buffer, surface, &surface->Get_Rect(), &Point2D(0, 372), Fetch_Scheme_By_Name("Grey"), TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 		swprintf(buffer, L"LNFT : %d", LastNetFrameTimer);

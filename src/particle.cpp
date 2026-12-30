@@ -480,7 +480,7 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 								green = (int)(green * alpha) >> 7;
 								blue = (int)(blue * alpha) >> 7;
 							}
-							LogicalSurface->Put_Pixel(pixel, (unsigned short)DSurface::Build_Hicolor_Pixel(red, green, blue));
+							LogicalSurface->Put_Pixel(pixel, DSurface::Build_Hicolor_Pixel(red, green, blue));
 						}
 					}
 				}
@@ -625,8 +625,6 @@ HRESULT STDMETHODCALLTYPE ParticleClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) ParticleClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&System);
 

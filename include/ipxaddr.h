@@ -44,5 +44,5 @@ class IPXAddressClass
 	private:
 		NetNumType NetworkNumber;
 		NetNodeType NodeAddress;
-		unsigned short : 16;
+		unsigned short Reserved = 0;
 };

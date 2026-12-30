@@ -4,13 +4,18 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/game_driver.h"
+#endif
 #include "rect.h"
 #include <windows.h>
 #include <string.h>
 #include "movies.h"
 #include "subtitle.h"
 #include "surface.h"
-#include "dsurface.h"
+#include "bsurface.h"
+#include "pixel32.h"
+#include "display_viewport.h"
 #include "_surface.h"
 #include "_keyboar.h"
 #include "keyboard.h"
@@ -25,7 +30,6 @@ __declspec(dllimport) BinkInfo * __stdcall BinkOpen(void const *, unsigned int);
 __declspec(dllimport) int __stdcall BinkSetSoundSystem(void *, unsigned int);
 __declspec(dllimport) void * __stdcall BinkOpenDirectSound(unsigned int);
 __declspec(dllimport) int __stdcall BinkSetVolume(BinkInfo *, int);
-__declspec(dllimport) int __stdcall BinkDDSurfaceType(void *);
 __declspec(dllimport) int __stdcall BinkDoFrame(BinkInfo *);
 __declspec(dllimport) void __stdcall BinkNextFrame(BinkInfo *);
 __declspec(dllimport) void __stdcall BinkClose(BinkInfo *);
@@ -79,29 +83,21 @@ BinkHandle::BinkHandle(char const * name, Surface * surface)
 // FUNCTION: GAMEMD 0x00432700
 BinkHandle::~BinkHandle(void)
 {
-	if (Subtitles != NULL) {
-		delete Subtitles;
-		Subtitles = NULL;
-	}
-	if (Bink != NULL) {
-		BinkClose(Bink);
-		Bink = NULL;
-	}
-	if (FileHandle != INVALID_HANDLE_VALUE) {
-		CloseHandle(FileHandle);
-		FileHandle = INVALID_HANDLE_VALUE;
-	}
+	Close();
 }
 
 // Flags of the Bink SDK.
 #define BINKFILEHANDLE	0x00800000
 #define BINKCOPYALL		0x80000000
+#define BINKSURFACE32	3 // B,G,R,X in the Bink 1.x API
 
 // FUNCTION: GAMEMD 0x00432750
 bool BinkHandle::Open(char const * name)
 {
 	Close();
 	StartFrame = 0;
+	Finished = false;
+	Playing = true;
 	if (AudioDeviceAvailable()) {
 		BinkSetSoundSystem(BinkOpenDirectSound, (unsigned int)GetDirectSoundObject());
 	}
@@ -112,10 +108,11 @@ bool BinkHandle::Open(char const * name)
 		int offset = 0;
 		MixFileClass * mix = NULL;
 		if (MixFileClass::Offset(name, NULL, &mix, &offset, NULL) == true) {
-			FileHandle = CreateFileA(mix->Filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN | FILE_ATTRIBUTE_NORMAL, NULL);
+			FileHandle = CreateFileA(mix->Storage_Name(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN | FILE_ATTRIBUTE_NORMAL, NULL);
 			if (FileHandle != INVALID_HANDLE_VALUE) {
-				SetFilePointer(FileHandle, offset, NULL, FILE_BEGIN);
-				Bink = BinkOpen(FileHandle, BINKFILEHANDLE);
+				if (SetFilePointer(FileHandle, offset, NULL, FILE_BEGIN) == DWORD(offset)) {
+					Bink = BinkOpen(FileHandle, BINKFILEHANDLE);
+				}
 			}
 		}
 	}
@@ -123,32 +120,50 @@ bool BinkHandle::Open(char const * name)
 		DebugString("Bink Error: %s\n", BinkGetError());
 		return false;
 	}
-	memcpy(&BinkVoiceVolume, &Options.VoiceVolume, sizeof(BinkVoiceVolume));
+	if (Bink->Width <= 0 || Bink->Height <= 0 || !Bink->Frames || !Bink->FrameRate || !Bink->FrameRateDiv
+			|| 1LL * Bink->Width * Bink->Height > INT_MAX / sizeof(Pixel32)) {
+		Close();
+		return false;
+	}
+#ifdef RA2_GAME_TESTS
+	DebugString("Bink opening %s at %dx%d, %u frames\n", name, Bink->Width, Bink->Height, Bink->Frames);
+#endif
+	BinkVoiceVolume = Options.VoiceVolume;
 	BinkSetVolume(Bink, (int)(BinkVoiceVolume * 32768.0f));
-	FrameDelay = 60 / (Bink->FrameRate / Bink->FrameRateDiv);
 	Subtitles = Subtitles_Open(name);
-	Rect draw(0, 0, Bink->Width, Bink->Height);
-	if (DrawSurface == NULL) {
-		if (Subtitles != NULL && Subtitles->mSubTitles != NULL) {
-			DrawSurface = HiddenSurface;
-			draw.X = (DrawSurface->Get_Width() - draw.Width) / 2;
-			draw.Y = (DrawSurface->Get_Height() - draw.Height) / 2;
+	DestRect = Rect(0, 0, Bink->Width, Bink->Height);
+	if (!DrawSurface) {
+		DrawSurface = Subtitles && Subtitles->mSubTitles ? HiddenSurface : VisibleSurface;
+		if (!DrawSurface) {
+			Close();
+			return false;
+		}
+		int w = DrawSurface->Get_Width();
+		int h = DrawSurface->Get_Height();
+		if (w < Bink->Width || h < Bink->Height) {
+			auto fit = Display::Viewport::Fit(w, h, Bink->Width, Bink->Height);
+			DestRect = Rect(fit.left, fit.top, fit.width, fit.height);
 		} else {
-			DrawSurface = VisibleSurface;
-			RECT rc;
-			GetClientRect(MainWindow, &rc);
-			draw.X = (rc.right - rc.left - draw.Width) / 2;
-			draw.Y = (rc.bottom - rc.top - draw.Height) / 2;
+			DestRect.X = (w - Bink->Width) / 2;
+			DestRect.Y = (h - Bink->Height) / 2;
 		}
 	}
-	DestRect = Intersect(DrawSurface->Get_Rect(), draw);
-	CopyFlags = BinkDDSurfaceType(((DSurface *)VisibleSurface)->Get_DD_Surface());
+	// Bink writes whole frames at their encoded resolution. Clip and scale
+	// separately so offset, partly visible movies cannot overwrite a DIB.
+	FrameBuffer = new BSurface(Bink->Width, Bink->Height, sizeof(Pixel32));
+	if (!FrameBuffer || !FrameBuffer->Fill(0)) {
+		Close();
+		return false;
+	}
 	return true;
 }
 
 // FUNCTION: GAMEMD 0x00432A60
 void BinkHandle::Close(void)
 {
+	delete FrameBuffer;
+	FrameBuffer = nullptr;
+	CachedFrame = 0;
 	if (Subtitles != NULL) {
 		delete Subtitles;
 		Subtitles = NULL;
@@ -166,20 +181,24 @@ void BinkHandle::Close(void)
 // FUNCTION: GAMEMD 0x00432AB0
 void BinkHandle::Set_Position(int x, int y)
 {
-	DestRect = Intersect(DrawSurface->Get_Rect(), Rect(x, y, Bink->Width, Bink->Height));
+	if (Bink) DestRect = Rect(x, y, Bink->Width, Bink->Height);
 }
 
 // FUNCTION: GAMEMD 0x00432BD0
 void BinkHandle::Goto_Frame(int frame)
 {
-	BinkGoto(Bink, frame, 1);
-	StartFrame = 0;
+	if (!Bink) return;
+	unsigned int target = frame > 0 ? frame : 1;
+	BinkGoto(Bink, target > Bink->Frames ? Bink->Frames : target, 1);
+	StartFrame = CachedFrame = 0;
+	Finished = false;
+	if (Subtitles) Subtitles->Reset();
 }
 
 // FUNCTION: GAMEMD 0x00432BF0
 int BinkHandle::Frame_Time(void)
 {
-	return 1000 / (Bink->FrameRate / Bink->FrameRateDiv);
+	return int(1000LL * Bink->FrameRateDiv / Bink->FrameRate);
 }
 
 // FUNCTION: GAMEMD 0x00432C10
@@ -193,13 +212,13 @@ void BinkHandle::Set_Subtitle_Callback(void (__fastcall * callback)(void *))
 // FUNCTION: GAMEMD 0x00432C30
 void BinkHandle::Pause(bool pause)
 {
-	BinkPause(Bink, pause);
+	if (Bink) BinkPause(Bink, pause);
 }
 
 // FUNCTION: GAMEMD 0x00432C50
 bool BinkHandle::Is_Finished(void)
 {
-	return (Bink->FrameNum >= Bink->Frames || Bink->FrameNum < StartFrame);
+	return !Bink || StartFrame >= Bink->Frames || Bink->FrameNum < StartFrame;
 }
 
 // FUNCTION: GAMEMD 0x00432C70
@@ -212,6 +231,11 @@ void BinkHandle::Play(void)
 	Keyboard->Clear();
 	Playing = true;
 	Finished = false;
+#ifdef RA2_GAME_TESTS
+	// Exercise a WM_PAINT before the first playback timer, as in static menu controls.
+	Redraw();
+	if (CachedFrame != 1 || StartFrame != 0) DebugString("TEST Bink invalid initial redraw\n");
+#endif
 	for (;;) {
 		if (Is_Finished()) {
 			break;
@@ -226,101 +250,65 @@ void BinkHandle::Play(void)
 			DispatchMessage(&msg);
 			continue;
 		}
-		if (!Playing) {
-			Sleep(33);
+		if (Draw_Frame(DrawSurface, DestRect.X, DestRect.Y)) {
+			if (DrawSurface != VisibleSurface) {
+				VisibleSurface->Blit_From(DestRect, *DrawSurface, DestRect, false, true);
+			}
+		} else {
+			Sleep(Playing ? 1 : 33);
 		}
-		if (DrawSurface == VisibleSurface) {
-			RECT rc;
-			GetClientRect(MainWindow, &rc);
-			ClientToScreen(MainWindow, (POINT *)&rc);
-			int px = DestRect.X + rc.left;
-			int py = DestRect.Y + rc.top;
-			Draw_Frame(DrawSurface, px, py);
-		} else if (Draw_Frame(DrawSurface, DestRect.X, DestRect.Y)) {
-			RECT rc;
-			GetClientRect(MainWindow, &rc);
-			ClientToScreen(MainWindow, (POINT *)&rc);
-			Rect dest = DestRect;
-			dest.X += rc.left;
-			dest.Y += rc.top;
-			VisibleSurface->Blit_From(dest, *DrawSurface, DestRect, false, true);
+#ifdef RA2_GAME_TESTS
+		if (StartFrame >= 5 && !GameTest::FullMovies) {
+			DebugString("TEST movie frames decoded\n");
+			break;
 		}
+#endif
 		if (Keyboard->Check() != KN_NONE && Flag == false) {
 			if (Keyboard->Get() == (KN_ESC | KN_RLSE_BIT)) {
 				break;
 			}
 		}
 	}
+#ifdef RA2_GAME_TESTS
+	if (Is_Finished() && StartFrame) DebugString("TEST movie completed\n");
+#endif
 	Keyboard->Clear();
 }
 
 // FUNCTION: GAMEMD 0x00432E40
 bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 {
+	if (!Bink || !surface) return false;
 	if (BinkVoiceVolume != Options.VoiceVolume) {
-		memcpy(&BinkVoiceVolume, &Options.VoiceVolume, sizeof(BinkVoiceVolume));
+		BinkVoiceVolume = Options.VoiceVolume;
 		BinkSetVolume(Bink, (int)(BinkVoiceVolume * 32768));
 	}
-	if (!GameInFocus) {
-		if (Playing == true) {
-			DebugString("Pause bink movie\n");
-			Playing = false;
-			BinkPause(Bink, 1);
-		}
-	} else if (!Playing) {
-		DebugString("Resume bink movie\n");
-		Playing = true;
-		BinkPause(Bink, 0);
-		if (DrawSurface == VisibleSurface) {
-			RECT rc;
-			GetClientRect(MainWindow, &rc);
-			ClientToScreen(MainWindow, (POINT *)&rc);
-			int px = DestRect.X + rc.left;
-			int py = DestRect.Y + rc.top;
-			Copy_Frame(DrawSurface, px, py, true);
-		} else {
-			Copy_Frame(DrawSurface, DestRect.X, DestRect.Y, true);
-		}
-	}
-	bool ready = Finished;
-	if (!ready) {
-		ready = BinkWait(Bink) == 0;
-	}
-	if (!ready) {
-		return false;
-	}
+	bool resuming = !Playing && GameInFocus;
+	Update_Focus();
+	if (!Playing || Is_Finished()) return false;
+
+	// Present the first frame once even if opening the next page took longer
+	// than a frame interval. Only subsequent calls may catch up with audio.
+	bool first = !StartFrame;
+	if (!first && !Finished && BinkWait(Bink) != 0) return resuming;
 	do {
-		BinkDoFrame(Bink);
+		if (!Decode_Frame()) {
+			StartFrame = Bink->Frames;
+			return false;
+		}
 		Finished = false;
-		bool subtitle = false;
-		if (Subtitles != NULL) {
-			subtitle = Subtitles->Process(Bink->FrameNum * FrameDelay);
-			if (subtitle) {
-				Erase_Subtitle(surface);
-			}
-		}
-		void * buffer = surface->Lock(Point2D(0, 0));
-		if (buffer != NULL) {
-			int pitch = surface->Stride();
-			int height = surface->Get_Height();
-			unsigned int flags = CopyFlags;
-			if (subtitle) {
-				flags |= BINKCOPYALL;
-			}
-			BinkCopyToBuffer(Bink, buffer, pitch, height, x, y, flags);
-			surface->Unlock();
-		}
-		Draw_Subtitle(surface);
+		const bool subtitle = Subtitles && Subtitles->Process(Current_Time());
+		Copy_Frame(surface, x, y, subtitle);
 		StartFrame = Bink->FrameNum;
 		BinkNextFrame(Bink);
-	} while (BinkWait(Bink) == 0);
+	} while (!first && !Is_Finished() && BinkWait(Bink) == 0);
 	return true;
 }
 
 // FUNCTION: GAMEMD 0x00433020
 void BinkHandle::Check_Frame_Ready(void)
 {
-	if (BinkWait(Bink) == 0) {
+	if (Bink && (!StartFrame || BinkWait(Bink) == 0)) {
 		Finished = true;
 	}
 }
@@ -334,50 +322,55 @@ bool BinkHandle::Render_Frame(void)
 // FUNCTION: GAMEMD 0x00433060
 void BinkHandle::Redraw(void)
 {
-	if (DrawSurface == VisibleSurface) {
-		RECT rc;
-		GetClientRect(MainWindow, &rc);
-		ClientToScreen(MainWindow, (POINT *)&rc);
-		int x = DestRect.X + rc.left;
-		int y = DestRect.Y + rc.top;
-		Redraw_Frame(DrawSurface, x, y);
-	} else {
-		Redraw_Frame(DrawSurface, DestRect.X, DestRect.Y);
-	}
+	Redraw_Frame(DrawSurface, DestRect.X, DestRect.Y);
 }
 
 // FUNCTION: GAMEMD 0x00433180
 void BinkHandle::Redraw_Frame(Surface * surface, int x, int y)
 {
-	Erase_Subtitle(surface);
-	void * buffer = surface->Lock(Point2D(0, 0));
-	if (buffer != NULL) {
-		int pitch = surface->Stride();
-		int height = surface->Get_Height();
-		BinkCopyToBuffer(Bink, buffer, pitch, height, x, y, CopyFlags | BINKCOPYALL);
-		surface->Unlock();
+	// A paint can precede the first timer tick or follow BinkNextFrame.
+	// Never copy uninitialised YUV planes or advance playback on a repaint.
+	if (CachedFrame || Decode_Frame()) Copy_Frame(surface, x, y, true);
+}
+
+bool BinkHandle::Decode_Frame(void)
+{
+	if (!Bink || !FrameBuffer || !Bink->FrameNum) return false;
+	if (CachedFrame == Bink->FrameNum) return true;
+	void *buffer = FrameBuffer->Lock();
+	if (!buffer) return false;
+	BinkDoFrame(Bink);
+	BinkCopyToBuffer(Bink, buffer, FrameBuffer->Stride(), Bink->Height, 0, 0, BINKSURFACE32 | BINKCOPYALL);
+	CachedFrame = Bink->FrameNum;
+#ifdef RA2_GAME_TESTS
+	if (CachedFrame <= 5) {
+		// Uninitialised YUV planes convert to saturated green. A black intro is valid.
+		unsigned green = 0;
+		unsigned pixels = Bink->Width * Bink->Height;
+		for (int row = 0; row < Bink->Height; ++row) {
+			auto data = reinterpret_cast<const Pixel32 *>(static_cast<const char *>(buffer) + row * FrameBuffer->Stride());
+			for (int col = 0; col < Bink->Width; ++col) {
+				Pixel32 color = data[col];
+				if ((color & 0x00f000f0) == 0 && (color & 0x0000ff00) >= 0x4000) ++green;
+			}
+		}
+		if (green >= pixels - pixels / 100) {
+			DebugString("TEST Bink invalid frame %u, green %u/%u\n", CachedFrame, green, pixels);
+		} else if (CachedFrame == 1) {
+			DebugString("TEST Bink first frame verified, green %u/%u\n", green, pixels);
+		}
 	}
-	Draw_Subtitle(surface);
+#endif
+	FrameBuffer->Unlock();
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x004331F0
 void BinkHandle::Copy_Frame(Surface * surface, int x, int y, bool subtitle)
 {
-	if (subtitle) {
-		Erase_Subtitle(surface);
-	}
-	void * buffer = surface->Lock(Point2D(0, 0));
-	if (buffer != NULL) {
-		int pitch = surface->Stride();
-		int height = surface->Get_Height();
-		unsigned int flags = CopyFlags;
-		if (subtitle) {
-			flags |= BINKCOPYALL;
-		}
-		BinkInfo * bink = Bink;
-		BinkCopyToBuffer(bink, buffer, pitch, height, x, y, flags);
-		surface->Unlock();
-	}
+	if (!CachedFrame || !surface || surface->Bytes_Per_Pixel() != sizeof(Pixel32)) return;
+	if (subtitle) Erase_Subtitle(surface);
+	surface->Blit_From(Rect(x, y, DestRect.Width, DestRect.Height), *FrameBuffer, FrameBuffer->Get_Rect());
 	Draw_Subtitle(surface);
 }
 
@@ -385,7 +378,7 @@ void BinkHandle::Copy_Frame(Surface * surface, int x, int y, bool subtitle)
 void BinkHandle::Draw_Subtitle(Surface * surface)
 {
 	MovieSubtitles * subtitles = Subtitles;
-	if (subtitles != NULL && subtitles->mSubTitles != NULL) {
+	if (subtitles != NULL && subtitles->mSubTitles != NULL && subtitles->SubSurface) {
 		Rect * caption = &subtitles->CaptionRect;
 		if (caption->Width > 0 && caption->Height > 0) {
 			Surface * image = subtitles->SubSurface;
@@ -405,7 +398,7 @@ void BinkHandle::Draw_Subtitle(Surface * surface)
 // FUNCTION: GAMEMD 0x00433330
 void BinkHandle::Erase_Subtitle(Surface * surface)
 {
-	if (Subtitles != NULL && Subtitles->mSubTitles != NULL) {
+	if (Subtitles != NULL && Subtitles->mSubTitles != NULL && Subtitles->SubSurface) {
 		Rect rect = Subtitles->PreviousRect;
 		if (rect.Width > 0 && rect.Height > 0) {
 			Rect size = Subtitles->SubSurface->Get_Rect();
@@ -423,7 +416,7 @@ void BinkHandle::Erase_Subtitle(Surface * surface)
 // FUNCTION: GAMEMD 0x004333E0
 int BinkHandle::Current_Time(void)
 {
-	return Bink->FrameNum * FrameDelay;
+	return int(60LL * Bink->FrameNum * Bink->FrameRateDiv / Bink->FrameRate);
 }
 
 // FUNCTION: GAMEMD 0x004333F0

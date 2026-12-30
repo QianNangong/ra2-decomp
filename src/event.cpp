@@ -724,6 +724,8 @@ void EventClass::Execute(void)
 
 		case DEPLOY:
 			techno = Data.Target.Whom.As_Techno();
+			if (techno && techno->Fetch_RTTI() == RTTI_UNIT && !static_cast<UnitClass *>(techno)->Deploy_Fire_Ready()) break;
+			if (techno && techno->Fetch_RTTI() == RTTI_BUILDING && !static_cast<BuildingClass *>(techno)->Can_Unload_By_Command()) break;
 			Planning_Clear_Techno(techno, NULL);
 			if (techno != NULL && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered && techno->StunDuration == 0) {
 
@@ -810,13 +812,20 @@ void EventClass::Execute(void)
 			break;
 
 		case SAVEGAME:
+			if (Session.Type == GAME_IPX) {
+				// Logic for this frame has run, but later commands in DoList
+				// have not. Save the next complete frame in Main_Loop.
+				PendingLanSave = true;
+				break;
+			}
 			if (SpecialDialog == SDLG_NONE) {
 				CDTimerClass<SystemTimerClass> timer;
 				timer = TICKS_PER_SECOND * 4;
 
 				WWMessageBox().Process(StringTable::LoadString("TXT_SAVING_GAME", NULL, "D:\\ra2mdpost\\Event.CPP", 1460), StringTable::LoadString("TXT_NONE", NULL, "D:\\ra2mdpost\\Event.CPP", 1460), NULL, NULL);
 
-				Save_Game(NET_SAVE_FILE_NAME, StringTable::LoadString("TXT_MULTIPLAYER_GAME", NULL, "D:\\ra2mdpost\\Event.CPP", 1462));
+				if (!Save_Game(NET_SAVE_FILE_NAME, StringTable::LoadString("TXT_MULTIPLAYER_GAME", NULL, __FILE__, __LINE__)))
+					Report_Save_Failure();
 
 				while (timer > 0) {
 					Call_Back();
@@ -826,7 +835,8 @@ void EventClass::Execute(void)
 				Map.Flag_To_Redraw(GS_REDRAW_ALL);
 				Map.Render();
 			} else {
-				Save_Game(NET_SAVE_FILE_NAME, StringTable::LoadString("TXT_MULTIPLAYER_GAME", NULL, "D:\\ra2mdpost\\Event.CPP", 1473));
+				if (!Save_Game(NET_SAVE_FILE_NAME, StringTable::LoadString("TXT_MULTIPLAYER_GAME", NULL, __FILE__, __LINE__)))
+					Report_Save_Failure();
 			}
 			break;
 

@@ -6,6 +6,7 @@
 
 #include "crc.h"
 #include "index.h"
+#include "ini_text.h"
 #include "listnode.h"
 
 #include <comdef.h>
@@ -53,6 +54,7 @@ class INIClass {
 		int Get_Hex(char const * section, char const * entry, int defvalue=0) const;
 		int Get_Int(char const * section, char const * entry, int defvalue=0) const;
 		int Get_Int(Wstring const & section, Wstring const & entry, int defvalue=0) const;
+		std::string Get_Value(char const * section, char const * entry, char const * fallback = "") const;
 		int Get_String(char const * section, char const * entry, char const * defvalue, char * buffer, int size) const;
 		int Get_String(Wstring const & section, Wstring const & entry, Wstring const & defvalue, Wstring & result) const;
 		int Get_UnicodeString(char const * section, char const * entry, wchar_t const * defvalue, wchar_t * buffer, int size) const;

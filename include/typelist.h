@@ -9,6 +9,7 @@
 #include "win.h"
 
 #include <comdef.h>
+#include "savefields.h"
 
 template<typename T>
 class TypeList : public DynamicVectorClass<T>
@@ -30,28 +31,30 @@ class TypeList : public DynamicVectorClass<T>
 		T const Pick(int index) const;
 		T const & Random_Pick(Random2Class & rand) const;
 
-		void Load(IStream * stream)
+		void Load(IStream *stream)
 		{
-			new(this) TypeList<T>;
-
-			T object;
-
-			int count;
-			stream->Read(&count, sizeof(count), NULL);
-
-			for (int index = 0; index < count; index++) {
-				stream->Read(&object, sizeof(T), NULL);
-				Add(object);
+			this->Clear();
+			int count = 0;
+			if (FAILED(save::ReadCount(stream, count))) return;
+			if (count && !this->Resize(count)) {
+				save::Error(stream, E_OUTOFMEMORY);
+				return;
+			}
+			for (int i = 0; i < count; ++i) {
+				T object{};
+				if (FAILED(save::Read(stream, object))) return;
+				if (!Add(object)) {
+					save::Error(stream, E_OUTOFMEMORY);
+					return;
+				}
 			}
 		}
 
-		void Save(IStream * stream) const
+		void Save(IStream *stream) const
 		{
-			int count = Count();
-			stream->Write(&count, sizeof(count), NULL);
-
-			for (int index = 0; index < count; index++) {
-				stream->Write(&(*this)[index], sizeof(T), NULL);
+			if (FAILED(save::WriteCount(stream, Count()))) return;
+			for (int i = 0; i < Count(); ++i) {
+				if (FAILED(save::Write(stream, (*this)[i]))) return;
 			}
 		}
 

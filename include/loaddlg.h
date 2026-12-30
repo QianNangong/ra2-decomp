@@ -13,7 +13,7 @@ template<class T> class DynamicVectorClass;
 class FileEntryClass {
 	public:
 		wchar_t Descr[128];
-		char Filename[32];
+		char Filename[_MAX_PATH];
 		unsigned Scenario;
 		HousesType House;
 		wchar_t PlayerName[64];

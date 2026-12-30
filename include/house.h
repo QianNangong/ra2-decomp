@@ -96,6 +96,7 @@ struct BasePlanningCellContainer {
 
 class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, public IConnectionPointContainer
 {
+	friend struct SaveFields;
 		typedef AbstractClass BASECLASS;
 
 	public:
@@ -559,7 +560,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		int Can_Build(ObjectTypeClass const * type, bool illegal, bool nofactory) const;
 		FactoryClass * Factory_Producing_This(ObjectTypeClass const * object) const;
 
-		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool kennel=false) const;
+		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool naval=false) const;
 		BuildingTypeClass const * Suggest_New_Building(void) const;
 		void Recalc_Center(void);
 		void Set_Base_Spawn_Cell(Cell cell);
@@ -769,6 +770,8 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		int TotalOwnedAircraftCost;
 
 		int PowerSurplus;
+		UnitType BuildNavalUnit = UNIT_NONE;
+		UnitType & Pending_Unit(bool naval) { return naval ? BuildNavalUnit : BuildUnit; }
 };
 
 HouseClass * House_From_HousesType(HousesType house);

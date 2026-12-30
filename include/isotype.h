@@ -6,6 +6,7 @@
 
 #include "objtype.h"
 #include "rgb.h"
+#include "pixel32.h"
 #include "vector.h"
 
 #include "anim.hh"
@@ -58,15 +59,15 @@ class IsoTileSet
 	friend class IsometricTileTypeClass;
 
 	public:
-		operator void *() const { return(*this); }
+		operator void *() const { return const_cast<IsoTileSet *>(this); }
 
 		IsoTileRecord const * Fetch_Record_Pointer(int index) const
 		{
-			return(Tiles[index % Tile_Count()]);
+			return index >= 0 && Tile_Count() > 0 ? Tiles[index % Tile_Count()] : nullptr;
 		}
 		IsoTileRecord const * Fetch_Record_Pointer_Unsafe(int index) const
 		{
-			return(Tiles[index]);
+			return index >= 0 && index < Tile_Count() ? Tiles[index] : nullptr;
 		}
 
 		int Map_Width(void) const { return(MapWidth); }
@@ -154,8 +155,8 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		bool Get_Tile_Image(int tilenum, unsigned char **buffer, int width, int height);
 		int Get_Y_Offset(int index);
 		static void Clear_Z_Shapes(void);
-		unsigned short Preview_Tile_Color(int tile, int level, bool use_high_color);
-		unsigned short * Preview_Tile(int tile, int level);
+		Pixel32 Preview_Tile_Color(int tile, int level, bool use_high_color);
+		Pixel32 const * Preview_Tile(int tile, int level);
 		void Build_Preview_Tiles(void);
 
 		int SubTile_Index(int x, int y) const { return(x + (Width * y)); }
@@ -170,7 +171,7 @@ class IsometricTileTypeClass : public ObjectTypeClass
 
 		int TileSetBaseID;
 
-		DynamicVectorClass<unsigned short *> PreviewTiles;
+		DynamicVectorClass<Pixel32 *> PreviewTiles;
 
 		IsometricTileTypeClass *NextTileTypeInSet;
 
@@ -346,13 +347,16 @@ IsometricTileType Pick_Ice_Tile_Set(void);
 
 inline Point2D IsoTile_Dimensions(const IsometricTileTypeClass * isotype)
 {
-	int w = ((IsoTileSet const *)isotype->Get_Image_Data())->Map_Width();
-	int h = ((IsoTileSet const *)isotype->Get_Image_Data())->Map_Height();
+	const auto set = isotype ? static_cast<const IsoTileSet *>(isotype->Get_Image_Data()) : nullptr;
+	if (!set) return Point2D(0, 0);
+	int w = set->Map_Width();
+	int h = set->Map_Height();
 	return(Point2D(w,h));
 }
 
 inline Point2D IsoTile_Dimensions2(const IsoTileSet * set)
 {
+	if (!set) return Point2D(0, 0);
 	int w = set->Map_Width();
 	int h = set->Map_Height();
 	return(Point2D(w,h));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #pragma once
+#include "pixel32.h"
 
 #include <stddef.h>
 
@@ -44,8 +45,8 @@ class BitFont
 		int Bold_String_Pixel_Width(wchar_t const * text, int maxwidth);
 		int Chars_In_Width(wchar_t const * text, int maxwidth, int maxchars, int wrap);
 		int Char_Pixel_Width(wchar_t ch);
-		unsigned short SetColor(unsigned short color);
-		unsigned short SetShadowColor(unsigned short color);
+		Pixel32 SetColor(Pixel32 color);
+		Pixel32 SetShadowColor(Pixel32 color);
 		bool SetClipMode(bool clipped);
 		bool Set_Bold(bool flag);
 		void Lock(Surface * surface);
@@ -54,7 +55,7 @@ class BitFont
 		int Set_Tab_Width(int x);
 		void Set_Tab_Origin(int x);
 		unsigned char * GetCharacterBitmap(wchar_t ch);
-		void * Missing_Char(unsigned short * color);
+		void * Missing_Char(Pixel32 * color);
 		void Widen_Space(void);
 		void Set_Wide_Space(void);
 		void Init(void);
@@ -69,14 +70,14 @@ class BitFont
 
 		InternalData * InternalPTR;
 		void * MissingChar;
-		short * pGraphBuffer;
-		int PitchDiv2;
+		Pixel32 * pGraphBuffer;
+		int PitchPixels;
 		int Unknown_14;
 		int Stride;
 		int LineHeight;
 		int TabOrigin;
-		unsigned short Color;
-		short ShadowColor;
+		Pixel32 Color;
+		Pixel32 ShadowColor;
 		int TabWidth;
 		int Spacing;
 		LTRBStruct Bounds;

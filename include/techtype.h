@@ -273,11 +273,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsAllowedToStartInMultiplayer;
 
 		TStringID<24> CameoFilename;
-		const void * CameoData;
-		bool CameoAllocated;
+		const void * CameoData = nullptr;
 		TStringID<24> AltCameoFilename;
-		const void * AltCameoData;
-		bool AltCameoAllocated;
+		const void * AltCameoData = nullptr;
 
 		int Rotation;
 

@@ -143,8 +143,6 @@ HRESULT STDMETHODCALLTYPE SuperWeaponTypeClass::Load(IStream *stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) SuperWeaponTypeClass(NoInitClass());
-
 		Swizzle_Pointer(&Weapon);
 		Swizzle_Pointer(&AuxBuilding);
 
@@ -163,11 +161,7 @@ HRESULT STDMETHODCALLTYPE SuperWeaponTypeClass::Load(IStream *stream)
 // FUNCTION: GAMEMD 0x006CE8D0
 HRESULT STDMETHODCALLTYPE SuperWeaponTypeClass::Save(IStream *stream, int cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x006CE8F0

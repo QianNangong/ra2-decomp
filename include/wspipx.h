@@ -6,34 +6,44 @@
 
 #include "wsproto.h"
 
-#include <wsipx.h>
-#include <wsnwlink.h>
-
+// Retain the game's IPX-style addresses, channels and reliable queues. The
+// transport itself uses one nonblocking IPv4 UDP socket on the selected LAN.
 class IPXInterfaceClass : public WinsockInterfaceClass {
-		typedef WinsockInterfaceClass BASECLASS;
+	using BASECLASS = WinsockInterfaceClass;
 
-	public:
+public:
+	IPXInterfaceClass();
+	bool Open_Socket(SOCKET socketnum) override;
+	bool Start_Listening() override;
+	void Stop_Listening() override;
+	void Close_Socket() override;
+	int Read(void *buffer, int &length, void *address, int &address_length, unsigned short &port) override;
+	void WriteTo(void *buffer, int length, void *address, int address_length, bool, bool, unsigned short) override;
+	void Broadcast(void *buffer, int length, bool) override;
+	ProtocolEnum Get_Protocol() override { return PROTOCOL_IPX; }
+	int Protocol_Event_Message(SOCKET) override { return WM_IPXASYNCEVENT; }
+	static int Get_Network_Card_Address_As_String(int card, char *buffer, int length);
+	static bool Validate_Destination(int card, const char *text);
+	int Get_Num_Local_Addresses() override { return Socket != INVALID_SOCKET ? 1 : 0; }
+	unsigned char *Get_Local_Address(int index) override;
 
-		IPXInterfaceClass (void);
-		int Get_Network_Card_Address (int card_number, SOCKADDR_IPX *addr);
-		virtual int Message_Handler(HWND window, UINT message, UINT wParam, LONG lParam) override;
-		virtual bool Open_Socket ( SOCKET socketnum ) override;
+protected:
+	// Addresses and mask are in network byte order. A loopback interface
+	// always uses its single loopback peer for discovery, never a broadcast.
+	struct Network {
+		unsigned long address;
+		unsigned long mask;
+		unsigned long discovery;
+	};
+	virtual bool Select_Network(int card, Network &result) const;
 
-		virtual ProtocolEnum Get_Protocol (void) override {
-			return(PROTOCOL_IPX);
-		};
+private:
+	static bool Adapter(int card, Network &result);
+	bool Is_Peer(unsigned long address) const;
+	void Send_Datagram(const void *data, int size, unsigned long address);
 
-		virtual int Protocol_Event_Message (SOCKET) override {
-			return(WM_IPXASYNCEVENT);
-		};
-
-		int Get_Network_Card_Address_As_String(int card_number, char *buffer, int length);
-
-	private:
-		// Broadcast network and node; the network is the local one, since ff,ff,ff,ff fails on NT 4.0.
-		unsigned char	BroadcastNet[4];
-		unsigned char	BroadcastNode[6];
-
-		unsigned char	MyNode[6];
-		SOCKET			IPXSocketNumber;
+	Network Interface{};
+	unsigned long DiscoveryAddress = 0;
+	unsigned short Port = 0;
+	bool Listening = false;
 };

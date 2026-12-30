@@ -171,7 +171,7 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 		DisguiseFakeBlinkTime = ini.Get_Int(IniName, "DisguiseFakeBlinkTime", DisguiseFakeBlinkTime);
 		Suicide = ini.Get_Bool(IniName, "Suicide", Suicide);
 		IsSupressed = ini.Get_Bool(IniName, "Supress", IsSupressed);
-		Burst = ini.Get_Int(IniName, "Burst", Burst);
+		Burst = (std::max)(1, ini.Get_Int(IniName, "Burst", Burst));
 		Attack = ini.Get_Int(IniName, "Damage", Attack);
 		MaxSpeed = ini.Get_MPHType(IniName, "Speed", MaxSpeed);
 		ROF = ini.Get_Int(IniName, "ROF", ROF);
@@ -329,8 +329,6 @@ HRESULT STDMETHODCALLTYPE WeaponTypeClass::Load(IStream * stream)
 	DownReport.Clear();
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) WeaponTypeClass(NoInitClass());
-
 		Anim.Load(stream);
 		Sound.Load(stream);
 		DownReport.Load(stream);

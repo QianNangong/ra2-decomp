@@ -3,6 +3,7 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
+#include "pixel32.h"
 
 #include "ccini.h"
 #include "face.h"
@@ -69,6 +70,7 @@ class RulesClass
 		~RulesClass(void);
 
 		void Initialize(CCINIClass & ini);
+		int Repair_Interval() const;
 
 		bool Addition(CCINIClass & ini);
 		bool Read_AdvancedCommandBar(CCINIClass const & ini, bool multiplayer);
@@ -82,6 +84,7 @@ class RulesClass
 		bool Combat_Damage(CCINIClass const & ini);
 		bool Color_Schemes(CCINIClass const & ini);
 		bool Read_ColorAdd(CCINIClass const & ini);
+		Pixel32 Color_Tint(int index) const;
 
 		bool General(CCINIClass const & ini);
 		bool MPlayer(CCINIClass const & ini);
@@ -578,6 +581,8 @@ class RulesClass
 		TerrainTypeClass const * VeinholeTypeClass;
 		TypeList<TerrainTypeClass const *> DefaultMirageDisguises;
 		int InfantryBlinkDisguiseTime;
+		bool EnemyInsignia;
+		int DisguiseBlinkingVisibility;
 		ParticleSystemTypeClass const * DefaultLargeGreySmokeSystem;
 		ParticleSystemTypeClass const * DefaultSmallGreySmokeSystem;
 		ParticleSystemTypeClass const * DefaultSparkSystem;
@@ -851,4 +856,7 @@ class RulesClass
 		int ForceShieldColor;
 		float DirectRockingCoefficient;
 		float FallBackCoefficient;
+		bool EnablePowerSurplus = false;
+		int PowerSurplusScaleToDrainAmount = 0;
+		bool AIAirTargetingFix = false;
 };

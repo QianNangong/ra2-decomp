@@ -220,7 +220,8 @@ void Map::Load(INIClass const & ini, Selection * selection, bool value)
 
 	ini.Get_String(art, "ClickMap", (char const *)NULL, buffer);
 	CCFileClass file(buffer);
-	MaskSurface = Read_PCX_File(file);
+	PaletteClass map_palette;
+	MaskSurface = Read_PCX_File(file, &map_palette);
 	file.Close();
 
 	MSAnim * sidebar = NULL;
@@ -389,7 +390,7 @@ void Map::Start_Intro(Selection * selection, Voices * voices)
 int Map::Territory_At(Point2D const & point)
 {
 	Point2D p = point - Origin;
-	if (p.X >= 0 && p.X < MaskSurface->Get_Width() && p.Y >= 0 && p.Y < MaskSurface->Get_Height()) {
+	if (MaskSurface && p.X >= 0 && p.X < MaskSurface->Get_Width() && p.Y >= 0 && p.Y < MaskSurface->Get_Height()) {
 		return MaskSurface->Get_Pixel(p);
 	}
 	return -1;
@@ -483,7 +484,9 @@ void __fastcall Write_Map_INI(Wstring const & map_name, Wstring const & pcx_file
 	ini.Load(ifile);
 	ifile.Close();
 	CDFileClass pfile(pcx_file_name);
-	Surface * surf = Read_PCX_File(pfile);
+	PaletteClass map_palette;
+	Surface * surf = Read_PCX_File(pfile, &map_palette);
+	if (!surf) return;
 
 	int height = surf->Get_Height();
 	int width = surf->Get_Width();
@@ -535,6 +538,7 @@ void __fastcall Write_Map_INI(Wstring const & map_name, Wstring const & pcx_file
 		}
 	}
 
+	delete surf;
 	Rewind(riter, rects);
 
 	int ci = 0;

@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 #include "globals.h"
 #include "geometry.h"
 #include "_rules.h"
@@ -230,7 +231,7 @@ bool FactoryClass::Abandon(void)
 				House->BuildInfantry = INFANTRY_NONE;
 			}
 			if (Object->Fetch_RTTI() == RTTI_UNIT) {
-				House->BuildUnit = UNIT_NONE;
+				House->Pending_Unit(Object->TClass->Naval) = UNIT_NONE;
 			}
 			if (Object->Fetch_RTTI() == RTTI_AIRCRAFT) {
 				House->BuildAircraft = AIRCRAFT_NONE;
@@ -326,28 +327,8 @@ HRESULT STDMETHODCALLTYPE FactoryClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) FactoryClass(NoInitClass());
-
-		int index;
-		int count = 0;
-
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-
-		for (index = 0; index < count; index++) {
-			TechnoTypeClass const * obj = NULL;
-			result = stream->Read(&obj, sizeof(obj), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			QueuedObjects.Add(obj);
-		}
-
-		for (index = 0; index < count; index++) {
-			Swizzle_Pointer(&QueuedObjects[index]);
-		}
+		result = save::ReadReferences(stream, QueuedObjects);
+		if (FAILED(result)) return result;
 
 		Swizzle_Pointer(&House);
 		Swizzle_Pointer(&Object);
@@ -365,15 +346,15 @@ HRESULT STDMETHODCALLTYPE FactoryClass::Save(IStream * stream, BOOL cleardirty)
 		int index;
 
 		int count = QueuedObjects.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (index = 0; index < count; index++) {
-			result = stream->Write(&QueuedObjects[index], sizeof(QueuedObjects[index]), NULL);
+			result = save::Write(stream, QueuedObjects[index]);
 			if (FAILED(result)) {
-				return(S_OK);
+				return result;
 			}
 		}
 

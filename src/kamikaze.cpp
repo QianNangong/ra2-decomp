@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 #include "geometry.h"
 #include "kamikaze.h"
 #include "aircraft.h"
@@ -139,11 +140,12 @@ void Kamikaze::Clear(void)
 // FUNCTION: GAMEMD 0x0054E750
 long Kamikaze::Save(IStream * stream)
 {
+	if (FAILED(save::Write(stream, UpdateTimer))) return save::Error(stream, STG_E_WRITEFAULT);
 	int count = Nodes.Count();
-	long result = stream->Write(&count, sizeof(count), NULL);
+	long result = save::WriteCount(stream, count);
 	if (SUCCEEDED(result)) {
 		for (int i = 0; i < count; i++) {
-			result = stream->Write(Nodes[i], sizeof(KamikazeControl), NULL);
+			result = save::Write(stream, *Nodes[i]);
 			if (FAILED(result)) {
 				break;
 			}
@@ -155,22 +157,8 @@ long Kamikaze::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x0054E7B0
 long Kamikaze::Load(IStream * stream)
 {
-	int count;
-	long result = stream->Read(&count, sizeof(count), NULL);
-	if (FAILED(result)) {
-		return result;
-	}
-	for (int i = 0; i < count; i++) {
-		KamikazeControl * control = new KamikazeControl;
-		result = stream->Read(control, sizeof(KamikazeControl), NULL);
-		if (FAILED(result)) {
-			return result;
-		}
-		Swizzle_Pointer(&control->Item);
-		Swizzle_Pointer(&control->Cell);
-		Nodes.Add(control);
-	}
-	return result;
+	if (FAILED(save::Read(stream, UpdateTimer))) return save::Error(stream);
+	return save::ReadRecords(stream, Nodes);
 }
 
 // FUNCTION: GAMEMD 0x0054E890

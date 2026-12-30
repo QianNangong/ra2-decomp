@@ -28,7 +28,8 @@ class ObjectTypeClass : public AbstractTypeClass
 		int MaxStrength;
 
 		void const * ImageData;
-		bool ImageAllocated;
+		bool ImageAllocated = false;
+		void Release_Image(void);
 
 		void const * AlphaImageData;
 

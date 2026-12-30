@@ -11,6 +11,7 @@ class ShapeSet;
 
 class MouseClass: public ScrollClass
 {
+	friend struct SaveFields;
 		typedef ScrollClass BASECLASS;
 
 	public:

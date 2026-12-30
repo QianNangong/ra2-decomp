@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "display_viewport.h"
 #include "mouse.h"
 #include "audplay.h"
 #include "audattr.h"
@@ -114,6 +115,10 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 			Update_Visible_Surface(true, HiddenSurface);
 		}
 		BinkHandle bink(buffer);
+		if (bink.Bink && stretch && Options.StretchMovies) {
+			auto fit = Display::Viewport::Fit(VisibleRect.Width, VisibleRect.Height, bink.Bink->Width, bink.Bink->Height);
+			bink.DestRect = Rect(fit.left, fit.top, fit.width, fit.height);
+		}
 		if (fullscreen == true) {
 			bink.Flag = true;
 		}
@@ -142,16 +147,9 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 			delete vqa;
 			return;
 		}
-		bool dostretch = (stretch == true && Options.StretchMovies == true);
-		if (DSurface::AllowStretchBlits == true && dostretch == true) {
-			if (vqa->InitialRect.Width < VisibleRect.Width && vqa->InitialRect.Height < VisibleRect.Height) {
-				float ratio = ((float)VisibleRect.Width / (float)vqa->InitialRect.Width);
-				vqa->StretchRect.Width = VisibleRect.Width;
-				vqa->StretchRect.Height = (int)(vqa->InitialRect.Height * ratio);
-				vqa->StretchRect.X = 0;
-				vqa->StretchRect.Y = (VisibleRect.Height - vqa->StretchRect.Height) / 2;
-				DebugString("Stretching movie %dx%d -> %dx%d\n", vqa->InitialRect.Width, vqa->InitialRect.Height, vqa->StretchRect.Width, vqa->StretchRect.Height);
-			}
+		if (stretch && Options.StretchMovies) {
+			auto fit = Display::Viewport::Fit(VisibleRect.Width, VisibleRect.Height, vqa->InitialRect.Width, vqa->InitialRect.Height);
+			vqa->StretchRect = Rect(fit.left, fit.top, fit.width, fit.height);
 		}
 		MouseCursor->Hide_Mouse();
 		if (clrscrn_before) {
@@ -207,14 +205,14 @@ void Play_Movie(VQType vq, ThemeType theme, bool clrscrn_after, bool stretch, bo
 // FUNCTION: GAMEMD 0x005BF2B0
 void __fastcall Play_Ingame_Movie(char const * name, bool loop)
 {
-	if (Session.Type == GAME_NORMAL) {
-		MovieHandle * movie = OwnerDraw_InitMovieHandle(name, SidebarSurface, NULL);
-		if (movie != NULL) {
-			movie->SetPosition(Map.RadHeight - 3, Map.RadOffX - 1);
-			movie->InitSubtitles(Ingame_Movie_Subtitle);
-			movie->State = loop;
-			IngameVQ.Add(movie);
-		}
+	if (!name || !*name || !SidebarSurface) return;
+	MovieHandle *movie = OwnerDraw_InitMovieHandle(name, SidebarSurface, nullptr);
+	if (movie) {
+		movie->SetPosition(Map.RadHeight, Map.RadOffX - 1);
+		movie->InitSubtitles(Ingame_Movie_Subtitle);
+		// A local decoder must never pause only one peer in a shared simulation.
+		movie->State = loop && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH);
+		if (!IngameVQ.Add(movie)) delete movie;
 	}
 }
 
@@ -232,18 +230,7 @@ void __fastcall Ingame_Movie_Subtitle(void * data)
 // FUNCTION: GAMEMD 0x005BF390
 void __fastcall Play_Ingame_Movie(VQType vq, bool loop)
 {
-	if (vq >= 0 && vq < Movies.Count()) {
-		char const * name = Movies[vq];
-		if (Session.Type == GAME_NORMAL) {
-			MovieHandle * movie = OwnerDraw_InitMovieHandle(name, SidebarSurface, NULL);
-			if (movie != NULL) {
-				movie->SetPosition(Map.RadHeight - 3, Map.RadOffX - 1);
-				movie->InitSubtitles(Ingame_Movie_Subtitle);
-				movie->State = loop;
-				IngameVQ.Add(movie);
-			}
-		}
-	}
+	if (vq >= 0 && vq < Movies.Count()) Play_Ingame_Movie(Movies[vq], loop);
 }
 
 // FUNCTION: GAMEMD 0x005BF450

@@ -5,122 +5,117 @@
 
 #include "always.h"
 #include "lzo1x.h"
-#include <assert.h>
-#if !defined(LZO1X) && !defined(LZO1Y)
-#  define LZO1X
-#endif
+#include <cstring>
 
-// FUNCTION: GAMEMD 0x0055C0E0
-int lzo1x_decompress     ( const lzo_byte * in, lzo_uint  in_len,
-                                 lzo_byte * out, lzo_uint * out_len,
-                                 lzo_voidp )
+// The size supplied in *out_len is the actual destination capacity. Decode
+// offsets as integers first so invalid matches never form out-of-range pointers.
+int lzo1x_decompress(const lzo_byte *in, lzo_uint in_len, lzo_byte *out,
+	lzo_uint *out_len, lzo_voidp)
 {
-	register lzo_byte *op;
-	register const lzo_byte *ip;
-	register lzo_uint t;
-	register const lzo_byte *m_pos;
-	const lzo_byte * const ip_end = in + in_len;
+	if (!out_len) return LZO_E_ERROR;
+	const lzo_uint capacity = *out_len;
 	*out_len = 0;
-	op = out;
-	ip = in;
-	if (*ip > 17) {
-		t = *ip++ - 17;
-		goto first_literal_run;
-	}
-	for (;;) {
-		t = *ip++;
-		if (t >= 16)
-			goto match;
-		if (t == 0) {
-			t = 15;
-			while (*ip == 0) {
-				t += 255, ip++;
+	if (!in || !out || in_len < 3) return LZO_E_INPUT_OVERRUN;
+
+	lzo_uint ip = 0;
+	lzo_uint op = 0;
+	enum class State { Start, AfterLiteralRun, AfterMatchLiterals };
+	State state = State::Start;
+
+	auto extend_length = [&](unsigned long long &length, unsigned base) {
+		if (length) return true;
+		length = base;
+		while (ip < in_len) {
+			const unsigned next = in[ip++];
+			if (next) {
+				length += next;
+				return true;
 			}
-			t += *ip++;
+			length += 255;
 		}
-		*op++ = *ip++; *op++ = *ip++; *op++ = *ip++;
-first_literal_run:
-		do *op++ = *ip++; while (--t > 0);
-		t = *ip++;
-		if (t >= 16) {
-			goto match;
+		return false;
+	};
+	auto copy_literals = [&](unsigned long long length) {
+		if (length > in_len - ip) return LZO_E_INPUT_OVERRUN;
+		if (length > capacity - op) return LZO_E_OUTPUT_OVERRUN;
+		const auto count = static_cast<lzo_uint>(length);
+		memcpy(out + op, in + ip, count);
+		op += count;
+		ip += count;
+		return LZO_E_OK;
+	};
+
+	if (in[0] > 17) {
+		const unsigned count = in[ip++] - 17;
+		if (int error = copy_literals(count)) return error;
+		state = count < 4 ? State::AfterMatchLiterals : State::AfterLiteralRun;
+	}
+
+	while (ip < in_len) {
+		const unsigned token = in[ip++];
+		unsigned long long length;
+		unsigned distance;
+		unsigned trailing = token & 3;
+		if (token < 16 && state == State::Start) {
+			length = token;
+			if (!extend_length(length, 15)) return LZO_E_INPUT_OVERRUN;
+			if (int error = copy_literals(length + 3)) return error;
+			state = State::AfterLiteralRun;
+			continue;
 		}
-#if defined(LZO1X)
-		m_pos = op - 1 - 0x800;
-#elif defined(LZO1Y)
-		m_pos = op - 1 - 0x400;
+		if (token < 16) {
+			if (ip >= in_len) return LZO_E_INPUT_OVERRUN;
+			distance = 1 + (token >> 2) + (in[ip++] << 2);
+			length = 2;
+			if (state == State::AfterLiteralRun) {
+#if defined(LZO1Y)
+				distance += 0x400;
+#else
+				distance += 0x800;
 #endif
-		m_pos -= t >> 2;
-		m_pos -= *ip++ << 2;
-		*op++ = *m_pos++;
-		*op++ = *m_pos++;
-		*op++ = *m_pos;
-		goto match_done;
-		for (;;) {
-			if (t < 16) {
-				m_pos = op - 1;
-				m_pos -= t >> 2;
-				m_pos -= *ip++ << 2;
-				*op++ = *m_pos++;
-				*op++ = *m_pos;
+				++length;
+			}
+		} else if (token >= 64) {
+			if (ip >= in_len) return LZO_E_INPUT_OVERRUN;
+#if defined(LZO1Y)
+			distance = 1 + ((token >> 2) & 3) + (in[ip++] << 2);
+			length = (token >> 4) - 1;
+#else
+			distance = 1 + ((token >> 2) & 7) + (in[ip++] << 3);
+			length = (token >> 5) + 1;
+#endif
+		} else {
+			const unsigned mask = token >= 32 ? 31 : 7;
+			length = token & mask;
+			if (!extend_length(length, mask) || in_len - ip < 2) return LZO_E_INPUT_OVERRUN;
+			const unsigned word = in[ip] | (in[ip + 1] << 8);
+			ip += 2;
+			trailing = word & 3;
+			distance = word >> 2;
+			if (token >= 32) {
+				++distance;
 			} else {
-match:
-				if (t >= 64) {
-					m_pos = op - 1;
-#if defined(LZO1X)
-					m_pos -= (t >> 2) & 7;
-					m_pos -= *ip++ << 3;
-					t = (t >> 5) - 1;
-#elif defined(LZO1Y)
-					m_pos -= (t >> 2) & 3;
-					m_pos -= *ip++ << 2;
-					t = (t >> 4) - 3;
-#endif
-				} else {
-					if (t >= 32) {
-						t &= 31;
-						if (t == 0) {
-							t = 31;
-							while (*ip == 0) {
-								t += 255, ip++;
-							}
-							t += *ip++;
-						}
-						m_pos = op - 1;
-						m_pos -= *ip++ >> 2;
-						m_pos -= *ip++ << 6;
-					} else {
-						m_pos = op;
-						m_pos -= (t & 8) << 11;
-						t &= 7;
-						if (t == 0) {
-							t = 7;
-							while (*ip == 0) {
-								t += 255, ip++;
-							}
-							t += *ip++;
-						}
-						m_pos -= *ip++ >> 2;
-						m_pos -= *ip++ << 6;
-						if (m_pos == op) {
-							goto eof_found;
-						}
-						m_pos -= 0x4000;
-					}
+				distance += (token & 8) << 11;
+				if (distance == 0) {
+					if (length != 1 || ip != in_len) return LZO_E_ERROR;
+					*out_len = op;
+					return LZO_E_OK;
 				}
-				*op++ = *m_pos++; *op++ = *m_pos++;
-				do *op++ = *m_pos++; while (--t > 0);
+				distance += 0x4000;
 			}
-match_done:
-			t = ip[-2] & 3;
-			if (t == 0)
-				break;
-			do *op++ = *ip++; while (--t > 0);
-			t = *ip++;
+			length += 2;
+		}
+
+		if (distance > op) return LZO_E_LOOKBEHIND_OVERRUN;
+		if (length > capacity - op) return LZO_E_OUTPUT_OVERRUN;
+		// Forward copying intentionally expands overlapping matches.
+		for (lzo_uint i = 0; i < length; ++i, ++op) out[op] = out[op - distance];
+		if (trailing) {
+			if (int error = copy_literals(trailing)) return error;
+			state = State::AfterMatchLiterals;
+		} else {
+			state = State::Start;
 		}
 	}
-eof_found:
-	assert(t == 1);
-	*out_len = op - out;
-	return (ip == ip_end ? LZO_E_OK : LZO_E_ERROR);
+	return LZO_E_EOF_NOT_FOUND;
 }

@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "win.h"
 #include "rect.h"
 
 #include "ccfile.h"
@@ -14,7 +15,6 @@
 #include "mixfile.h"
 #include "wstring.h"
 
-#include <new>
 #include <math.h>
 
 // SYNTHETIC: GAMEMD 0x004739D0 SYMBOL
@@ -53,8 +53,22 @@ CCFileClass::CCFileClass(void) :
 // FUNCTION: GAMEMD 0x00473AB0
 void CCFileClass::Error(int, int, char const *)
 {
+#if RA2_REQUIRE_CD
 	if (!SkipCDCheck) {
 		CD().Force_Available(CD::Get_Required_Disk());
+	}
+#endif
+}
+
+bool CCFileClass::Require(void)
+{
+	for (;;) {
+		if (Is_Available(true)) return true;
+		if (!File_Name() || SkipCDCheck) return false;
+		char message[MAX_PATH + 128];
+		sprintf_s(message, "Required file missing: %.*s\nInsert the game disc or restore the file, then retry.",
+			MAX_PATH, File_Name());
+		if (MessageBoxA(MainWindow, message, "Yuri's Revenge", MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY) return false;
 	}
 }
 
@@ -63,6 +77,7 @@ int CCFileClass::Write(void const * buffer, int size)
 {
 	if (Is_Resident()) {
 		Error(EACCES, false, File_Name());
+		return 0;
 	}
 	return(BASECLASS::Write(buffer, size));
 }
@@ -72,10 +87,10 @@ int CCFileClass::Read(void * buffer, int size)
 {
 	bool opened = false;
 
+	if (!buffer || size <= 0) return 0;
 	if (!Is_Open()) {
-		if (Open()) {
-			opened = true;
-		}
+		if (!Open()) return 0;
+		opened = true;
 	}
 
 	if (Is_Resident()) {
@@ -109,9 +124,8 @@ int CCFileClass::Seek(int pos, int dir)
 			default:
 				break;
 		}
-		Position += pos;
-		Position = Position < 0 ? 0 : Position;
-		Position = Position > Data.Get_Size() ? Data.Get_Size() : Position;
+		const long long next = static_cast<long long>(Position) + pos;
+		Position = next < 0 ? 0 : next > Data.Get_Size() ? Data.Get_Size() : int(next);
 		return(Position);
 	}
 	return(BASECLASS::Seek(pos, dir));
@@ -120,7 +134,8 @@ int CCFileClass::Seek(int pos, int dir)
 // FUNCTION: GAMEMD 0x00473C00
 int CCFileClass::Size(void)
 {
-	if (Is_Resident()) return(Data.Get_Size());
+	if (Is_Resident()) return Data.Get_Size();
+	if (Is_Open()) return BASECLASS::Size();
 
 	if (!BASECLASS::Is_Available()) {
 		int length = 0;
@@ -131,9 +146,9 @@ int CCFileClass::Size(void)
 }
 
 // FUNCTION: GAMEMD 0x00473C50
-bool CCFileClass::Is_Available(int)
+bool CCFileClass::Is_Available(int forced)
 {
-	if (Availability == FILE_FOUND) return(true);
+	if (!forced && Availability == FILE_FOUND) return true;
 	if (Is_Open()) {
 		Availability = FILE_FOUND;
 		return(true);
@@ -142,7 +157,7 @@ bool CCFileClass::Is_Available(int)
 		Availability = FILE_FOUND;
 		return(true);
 	}
-	if (BASECLASS::Is_Available()) {
+	if (BASECLASS::Is_Available() || (forced && Try_Media())) {
 		Availability = FILE_FOUND;
 		return(true);
 	}
@@ -160,9 +175,11 @@ bool CCFileClass::Is_Open(void) const
 // FUNCTION: GAMEMD 0x00473CE0
 void CCFileClass::Close(void)
 {
-	new(&Data) ::Buffer;
+	Data.Reset();
 	Position = 0;
 	BASECLASS::Close();
+	Bias(0);
+	Availability = FILE_UNCHECKED;
 }
 
 // FUNCTION: GAMEMD 0x00473D10
@@ -178,62 +195,37 @@ int CCFileClass::Open(int rights)
 	void * pointer = NULL;
 	int length = 0;
 	int start = 0;
-	if (MFCD::Offset(File_Name(), &pointer, &mixfile, &start, &length)) {
-		if (pointer == NULL && mixfile != NULL) {
-			if (Open(mixfile->Filename, READ)) {
-				char * dupfile = strdup(File_Name());
-				Searching(false);
-				Set_Name(dupfile);
-				Searching(true);
-				Bias(0);
-				Bias(start, length);
-				Seek(0, SEEK_SET);
-				free(dupfile);
-				return(true);
-			}
-			return(false);
-		} else {
-			new (&Data) ::Buffer(pointer, length);
-			Position = 0;
-		}
-	} else {
-		return(BASECLASS::Open(rights));
+	if (!MFCD::Offset(File_Name(), &pointer, &mixfile, &start, &length)) {
+		return BASECLASS::Open(rights);
 	}
-	return(true);
+	if (pointer) {
+		Data = ::Buffer(pointer, length);
+		BiasStart = start;
+		BiasLength = length;
+		return true;
+	}
+	return mixfile && Open_Region(mixfile->Storage_Name(), start, length);
 }
 
 // FUNCTION: GAMEMD 0x00473E50
 unsigned int CCFileClass::Get_Date_Time(void)
 {
-	unsigned int datetime;
-	MFCD * mixfile = NULL;
-
-	datetime = BASECLASS::Get_Date_Time();
-
-	if (!datetime) {
-		if (MFCD::Offset(File_Name(), NULL, &mixfile, NULL, NULL)) {
-			return(CCFileClass(mixfile->Filename).Get_Date_Time());
-		}
+	if (BASECLASS::Is_Open()) return BASECLASS::Get_Date_Time();
+	if (!File_Name()) return 0;
+	MFCD *archive = nullptr;
+	const char *path = File_Name();
+	if ((Is_Resident() || !BASECLASS::Is_Available()) && MFCD::Offset(path, nullptr, &archive) && archive) {
+		path = archive->Storage_Name();
 	}
-
-	return(datetime);
+	RawFileClass physical(path);
+	return physical.Open(READ) ? physical.Get_Date_Time() : 0;
 }
 
 // FUNCTION: GAMEMD 0x00473F00
 bool CCFileClass::Set_Date_Time(unsigned int datetime)
 {
-	bool status;
-	MFCD * mixfile = NULL;
-
-	status = BASECLASS::Set_Date_Time(datetime);
-
-	if (!status) {
-		if (MFCD::Offset(File_Name(), NULL, &mixfile, NULL, NULL)) {
-			return(CCFileClass(mixfile->Filename).Set_Date_Time(datetime));
-		}
-	}
-
-	return(status);
+	// Archive members have no independent timestamp.
+	return !Is_Resident() && BASECLASS::Set_Date_Time(datetime);
 }
 
 // FUNCTION: GAMEMD 0x00473FC0

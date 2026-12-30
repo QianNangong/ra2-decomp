@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "geometry.h"
 #include "rect.h"
 #include "ship.h"
@@ -134,13 +135,11 @@ HRESULT STDMETHODCALLTYPE ShipLocomotionClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) ShipLocomotionClass(NoInitClass());
-
-		bool haspiggy;
-		stream->Read(&haspiggy, sizeof(haspiggy), NULL);
+		bool haspiggy = false;
+		if (FAILED(save::Read(stream, haspiggy))) return STG_E_READFAULT;
 
 		if (haspiggy) {
-			result = OleLoadFromStream(stream, IID_ILocomotion, (void**)&Piggybacker);
+			result = save::LoadObject(stream, IID_ILocomotion, (void**)&Piggybacker);
 		}
 	}
 	return(result);
@@ -154,12 +153,12 @@ HRESULT STDMETHODCALLTYPE ShipLocomotionClass::Save(IStream * stream, BOOL clear
 		bool haspiggy;
 		if (Piggybacker != NULL) {
 			haspiggy = true;
-			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
+			if (FAILED(save::Write(stream, haspiggy))) return STG_E_WRITEFAULT;
 			IPersistStreamPtr ptr(Piggybacker);
-			result = OleSaveToStream(ptr, stream);
+			result = save::SaveObject(stream, ptr);
 		} else {
 			haspiggy = false;
-			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
+			if (FAILED(save::Write(stream, haspiggy))) return STG_E_WRITEFAULT;
 		}
 	}
 	return(result);
@@ -187,6 +186,7 @@ HRESULT ShipLocomotionClass::End_Piggyback(ILocomotion **pointer)
 	if (Piggybacker != NULL) {
 		*pointer = Piggybacker;
 		Piggybacker.Detach();
+		Restore_Power(*pointer);
 		return(S_OK);
 	}
 	return(S_FALSE);

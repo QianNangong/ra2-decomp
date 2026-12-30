@@ -180,16 +180,17 @@ void TriggerClass::Reset_All_Timed_Events(void)
 // FUNCTION: GAMEMD 0x007264C0
 bool TriggerClass::Should_Spring(TEventType event, ObjectClass * object, bool forced, bool persistent, TechnoClass * source)
 {
-	if (!IsEnabled || Is_Marked_To_Delete()) {
+	if (!Class || !IsEnabled || Is_Marked_To_Delete()) {
 		return(false);
 	}
 
 	bool all_sprung = true;
 	if (!forced) {
 		TEventClass * tevent = Class->FirstEvent;
+		HouseClass *owner = Class->House ? HouseClass::House_From_HousesType((HousesType)Class->House->HeapID) : nullptr;
 		int index = 0;
 		while (tevent != NULL) {
-			if (Is_Event_Tripped(index) || tevent->operator()(event, HouseClass::House_From_HousesType((HousesType)Class->House->HeapID), object, Timer, persistent, source)) {
+			if (Is_Event_Tripped(index) || tevent->operator()(event, owner, object, Timer, persistent, source)) {
 				if (tevent->Get_Event_House() != NULL) {
 					House = tevent->Get_Event_House();
 				}
@@ -216,14 +217,15 @@ bool TriggerClass::Should_Spring(TEventType event, ObjectClass * object, bool fo
 // FUNCTION: GAMEMD 0x007265C0
 bool TriggerClass::Spring(ObjectClass * object, Cell cell)
 {
-	if (!IsEnabled || Is_Marked_To_Delete()) {
+	if (!Class || !IsEnabled || Is_Marked_To_Delete()) {
 		return(false);
 	}
 
 	bool done = false;
 	TActionClass * taction = Class->FirstAction;
 	while (taction != NULL) {
-		if (taction->operator()(HouseClass::House_From_HousesType((HousesType)Class->House->HeapID), object, this, cell)) {
+		auto *owner = Class->House ? HouseClass::House_From_HousesType((HousesType)Class->House->HeapID) : nullptr;
+		if (taction->operator()(owner, object, this, cell)) {
 			done = true;
 		}
 		taction = taction->Next;
@@ -264,19 +266,19 @@ void TriggerClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x007266C0
 void TriggerClass::Flag_Event_Tripped(int event)
 {
-	IsTripped |= (1 << event);
+	if (unsigned(event) < 32) IsTripped |= (1u << event);
 }
 
 // FUNCTION: GAMEMD 0x007266E0
 void TriggerClass::Flag_Event_Untripped(int event)
 {
-	IsTripped &= ~(1 << event);
+	if (unsigned(event) < 32) IsTripped &= ~(1u << event);
 }
 
 // FUNCTION: GAMEMD 0x00726700
 bool TriggerClass::Is_Event_Tripped(int event)
 {
-	return((IsTripped & (1 << event)) != 0);
+	return unsigned(event) < 32 && (IsTripped & (1u << event)) != 0;
 }
 
 // FUNCTION: GAMEMD 0x00726720
@@ -320,8 +322,6 @@ HRESULT STDMETHODCALLTYPE TriggerClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TriggerClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&LinkedTo);
 		Swizzle_Pointer(&House);
@@ -334,11 +334,7 @@ HRESULT STDMETHODCALLTYPE TriggerClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x007268D0
 HRESULT STDMETHODCALLTYPE TriggerClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x007268F0

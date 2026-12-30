@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "rgb.h"
 #include "hsv.h"
 #include <objidl.h>
@@ -111,11 +112,11 @@ RGBClass::operator HSVClass (void) const
 // FUNCTION: GAMEMD 0x006614F0
 void RGBClass::Save(IStream * stream) const
 {
-	stream->Write(this, sizeof(*this), NULL);
+	save::Write(stream, *this);
 }
 
 // FUNCTION: GAMEMD 0x00661510
 void RGBClass::Load(IStream * stream)
 {
-	stream->Read(this, sizeof(*this), NULL);
+	save::Read(stream, *this);
 }

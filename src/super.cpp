@@ -34,6 +34,7 @@
 #include "rules.h"
 #include "sun.h"
 #include "suprtype.h"
+#include "superlookup.h"
 #include "swizzle.h"
 #include "tracker.h"
 #include "unit.h"
@@ -97,10 +98,14 @@ SuperClass::SuperClass(void) :
 	IsOneTime(false),
 	IsReady(false),
 	IsSuspended(false),
+	ReadyFrame(-100),
+	OldStage(-1),
 	ChargeDrainState(SUSPENDED)
 {
 	UIName = L"";
 	SuperWeapons.Add(this);
+	AbstractTypePtrTracker.Add(this);
+	HousePtrTracker.Add(this);
 }
 
 // FUNCTION: GAMEMD 0x006CAF90
@@ -125,6 +130,7 @@ SuperClass::SuperClass(SuperWeaponTypeClass * type, HouseClass * owner) :
 	ChargeDrainState(SUSPENDED)
 {
 	Create_ID();
+	UIName = type && type->UIName ? type->UIName : L"";
 	SuperWeapons.Add(this);
 	AbstractTypePtrTracker.Add(this);
 	HousePtrTracker.Add(this);
@@ -249,6 +255,7 @@ bool SuperClass::Recharge(bool isPlayer)
 bool SuperClass::Discharged(bool player, Cell const & cell)
 {
 	if (Class->UseChargeDrain) {
+		if (Rule->ChargeToDrainRatio <= 0) return false;
 		if (House->Is_Human_Player()) {
 			if (ChargeDrainState == FIRESTORM_ON) {
 				ChargeDrainState = READY;
@@ -306,7 +313,8 @@ bool SuperClass::AI(bool player)
 		SpecialSoundDuration = -1;
 		VocClass::PlayAt(Class->SpecialSound, *(Coord *)SpecialSoundLocation, NULL);
 	}
-	if (Map.IsTargettingMode != SUPER_CHRONO_WARP && Animation != NULL) {
+	if (Animation && (unsigned(Map.IsTargettingMode) >= unsigned(SuperWeaponTypes.Count()) ||
+		!SuperWeaponTypes[Map.IsTargettingMode] || SuperWeaponTypes[Map.IsTargettingMode]->Type != SUPER_CHRONO_WARP)) {
 		Animation->Invisible = true;
 		Animation->StartSoundAudioController.End();
 	}
@@ -382,24 +390,15 @@ bool SuperClass::AI(bool player)
 // FUNCTION: GAMEMD 0x006CBEE0
 int SuperClass::Anim_Stage(void) const
 {
-	if (IsPresent) {
-		int stage;
-		if (Class->UseChargeDrain) {
-			if (ChargeDrainState == FIRESTORM_ON) {
-				stage = ANIMATION_STAGES * (1 - double(Charge_Time(this) * Rule->ChargeToDrainRatio - Control.Value()) / (Charge_Time(this) * Rule->ChargeToDrainRatio));
-			} else {
-				stage = ANIMATION_STAGES * (double(Charge_Time(this) - Control.Value()) / Charge_Time(this));
-			}
-		} else {
-			if (IsReady) {
-				return(ANIMATION_STAGES);
-			}
-			stage = ANIMATION_STAGES * (double(Charge_Time(this) - Control.Value()) / Charge_Time(this));
-		}
-		stage = MIN(stage, ANIMATION_STAGES-1);
-		return(stage);
-	}
-	return(0);
+	if (!IsPresent || !Class) return 0;
+	if (!Class->UseChargeDrain && IsReady) return ANIMATION_STAGES;
+	const bool draining = Class->UseChargeDrain && ChargeDrainState == FIRESTORM_ON;
+	const double duration = Charge_Time(this) * (draining ? Rule->ChargeToDrainRatio : 1.0);
+	if (!(duration > 0.0)) return IsReady ? ANIMATION_STAGES : 0;
+	const double fraction = draining ? Control.Value() / duration : 1.0 - Control.Value() / duration;
+	if (fraction <= 0) return 0;
+	if (fraction >= 1) return ANIMATION_STAGES - 1;
+	return static_cast<int>(ANIMATION_STAGES * fraction);
 }
 
 // FUNCTION: GAMEMD 0x006CC070
@@ -569,7 +568,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 {
 	switch (Class->Type) {
 		case SUPER_CHRONO_SPHERE:
-			if (Is_Ready()) {
+			if (Is_Ready() && Map.In_Radar(cell) && Map.Is_Valid(cell)) {
 				ChronoMapCoords = cell;
 				Coord coord = Map[cell].Center_Coord();
 				if (Map[cell].IsUnderBridge) {
@@ -577,7 +576,8 @@ void SuperClass::Place(Cell const & cell, bool player)
 				}
 				CreateChronoAnim(coord + Coord(0, 0, 5));
 				if (player) {
-					Map.IsTargettingMode = SUPER_CHRONO_WARP;
+					auto *warp = Find_House_Super(House, SUPER_CHRONO_WARP);
+					Map.IsTargettingMode = warp ? static_cast<SuperWeaponType>(House->SuperWeapon.ID(warp)) : SUPER_NONE;
 					return;
 				}
 				if (Animation != NULL) {
@@ -589,6 +589,8 @@ void SuperClass::Place(Cell const & cell, bool player)
 			break;
 
 		case SUPER_CHRONO_WARP: {
+			if (!Map.In_Radar(cell) || !Map.Is_Valid(cell) ||
+				!Map.In_Radar(ChronoMapCoords) || !Map.Is_Valid(ChronoMapCoords)) return;
 			RadarEventClass::Create(RADAREVENT_SUPERWEAPON_ACTIVATED, ChronoMapCoords);
 			RadarEventClass::Create(RADAREVENT_SUPERWEAPON_ACTIVATED, cell);
 			Coord to = Map[cell].Center_Coord();
@@ -604,6 +606,8 @@ void SuperClass::Place(Cell const & cell, bool player)
 			new AnimClass(Rule->ChronoBlast, from + Coord(0, 0, 5), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 			for (int index = 0; index < ARRAY_SIZE(CellAndNeighbors); index++) {
 				Cell const & offset = CellAndNeighbors[index];
+				if (!Map.In_Radar(ChronoMapCoords + offset) || !Map.Is_Valid(ChronoMapCoords + offset) ||
+					!Map.In_Radar(cell + offset) || !Map.Is_Valid(cell + offset)) continue;
 				ObjectClass * object;
 				if (Map[ChronoMapCoords + offset].IsUnderBridge) {
 					object = Map[ChronoMapCoords + offset].Cell_Bridge_Occupier();
@@ -611,6 +615,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 					object = Map[ChronoMapCoords + offset].Cell_Occupier();
 				}
 				while (object != NULL) {
+					ObjectClass *next = object->Next;
 					if (object->Is_Foot() && !object->In_Air()) {
 					FootClass * foot = (FootClass *)object;
 					if (foot->ParasiteEatingMe != NULL && foot->ParasiteEatingMe->Techno_Type_Class()->Naval && foot->ParasiteEatingMe->ParasiteImUsing != NULL) {
@@ -666,7 +671,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 					foot->Assign_Destination(&Map[offset + cell], true);
 					}
 					}
-					object = object->Next;
+					object = next;
 				}
 			}
 			if (!Session.MultiplayerObserver) {
@@ -1007,12 +1012,10 @@ HRESULT STDMETHODCALLTYPE SuperClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) SuperClass(NoInitClass());
 		if (Animation != NULL) AnimPtrTracker.Add(this);
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&House);
 		Swizzle_Pointer(&Animation);
-		BlinkTimer = 0;
 		result = S_OK;
 	}
 	return(result);
@@ -1021,11 +1024,7 @@ HRESULT STDMETHODCALLTYPE SuperClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x006CDFD0
 HRESULT STDMETHODCALLTYPE SuperClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x006CDFF0

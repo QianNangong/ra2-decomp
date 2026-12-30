@@ -12,6 +12,7 @@ class BrainClass;
 
 class NeuronClass : public AbstractClass
 {
+	friend struct SaveFields;
 		typedef AbstractClass BASECLASS;
 
 		friend class BrainClass;

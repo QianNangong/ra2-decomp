@@ -7,6 +7,7 @@
 #include "ccfile.h"
 #include "connect.h"
 #include "event.h"
+#include "file_chunk.h"
 #include "house.h"
 #include "ipxaddr.h"
 #include "msglist.h"
@@ -252,6 +253,7 @@ struct SerialPacketType {
 	char Name[MPLAYER_NAME_MAX];
 	unsigned char ID;
 	union {
+		FileChunk::Metadata FileInfo;
 		struct {
 			HousesType House;
 			char Color;
@@ -304,7 +306,7 @@ struct SerialPacketType {
 	};
 };
 
-#define MAX_SEND_FILE_PACKET_SIZE MAX_SERIAL_PACKET_SIZE - 64
+#define MAX_SEND_FILE_PACKET_SIZE (MAX_SERIAL_PACKET_SIZE - 64)
 #pragma pack(push, 1)
 struct RemoteFileTransferType {
 	SerialCommandType	Command;
@@ -312,7 +314,7 @@ struct RemoteFileTransferType {
 	unsigned short 	BlockNumber;
 	unsigned short		BlockLength;
 
-	unsigned char 		RawData	[546 - 64 - 3 - MPLAYER_NAME_MAX];
+	unsigned char RawData[MAX_SEND_FILE_PACKET_SIZE];
 };
 #pragma pack(pop)
 
@@ -321,6 +323,7 @@ struct GlobalPacketType {
 	char Name[MPLAYER_NAME_MAX];
 	char Serial[SERIAL_MAX];
 	union {
+		FileChunk::Metadata FileInfo;
 		struct {
 			unsigned int IsOpen		: 1;
 			unsigned int IsFirestorm : 1;

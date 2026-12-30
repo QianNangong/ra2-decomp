@@ -167,8 +167,6 @@ HRESULT STDMETHODCALLTYPE SmudgeClass::Load(IStream *stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) SmudgeClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 	}
 	return(result);

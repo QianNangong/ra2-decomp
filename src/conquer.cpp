@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/game_driver.h"
+#include "saveload.h"
+#endif
 #include "conquer.h"
 #include "_keyboar.h"
 #include "_map.h"
@@ -281,14 +285,15 @@ void Main_Game(int argc, char * argv[])
 		return;
 	}
 
-	__asm {
-		mov ExceptionReturnStack, esp
-		mov ExceptionReturnFrame, ebp
-		lea eax, ret_addr
-		mov ExceptionReturnAddress, eax
-	}
+#if defined(RA2_GAME_TESTS) && !defined(RA2_LAN_TESTS)
+	if (GameTest::Validate_IO()) DebugString("TEST resource and PCX checks complete\n");
+#endif
+	CONTEXT context = {};
+	RtlCaptureContext(&context);
+	ExceptionReturnStack = context.Esp;
+	ExceptionReturnFrame = context.Ebp;
+	ExceptionReturnAddress = context.Eip;
 
-ret_addr:
 	DebugString("ExceptionReturnStack = %08X\n", ExceptionReturnStack);
 	DebugString("ExceptionReturnAddress = %08X\n", ExceptionReturnAddress);
 
@@ -319,8 +324,54 @@ ret_addr:
 		SpecialDialog = SDLG_NONE;
 		_special_dialog_flag = true;
 		Session.Resume();
-
+#ifdef RA2_GAME_TESTS
+		DebugString("TEST scenario started\n");
+		const int test_start = Frame;
+		bool checked_menu = false;
+		bool checked_focus = false;
+		bool saved = false;
+		if (GameTest::Load) {
+			GameTest::Snapshot("restored.txt");
+			GameTest::Start_Random_Trace();
+		}
+#endif
 		for (;;) {
+#ifdef RA2_LAN_TESTS
+			if (GameTest::Lan_Complete()) break;
+#elif defined(RA2_GAME_TESTS)
+			if ((GameTest::Menus || GameTest::Focus) && !checked_menu && Frame - test_start >= 5) {
+				checked_menu = true;
+				GameTest::Begin_Menu_Check();
+				Ingame_Menu_Dialog();
+				if (SpecialDialog == SDLG_NONE) DebugString("TEST returned from Escape menu\n");
+			}
+			if (GameTest::Focus && !checked_focus && Frame - test_start >= 11) {
+				checked_focus = true;
+				GameTest::Begin_Focus_Check();
+			}
+			if ((GameTest::Menus || GameTest::Focus) && Frame - test_start >= 23) {
+				DebugString("TEST continued scenario after menus\n");
+				break;
+			}
+			if (GameTest::Logic && Frame - test_start >= 10) {
+				if (GameTest::Validate_Logic()) DebugString("TEST game logic checks complete\n");
+				if (GameTest::Validate_Bad_Saves()) DebugString("TEST rejected damaged saves and preserved existing save\n");
+				break;
+			}
+			if (GameTest::Save && !saved && Frame - test_start >= GameTest::Save_Frame()) {
+				saved = true;
+				GameTest::Snapshot("saved.txt");
+				DebugString("TEST saving game\n");
+				if (Save_Game(GameTest::Filename, L"Modern test")) DebugString("TEST save complete\n");
+				GameTest::Start_Random_Trace();
+			}
+			if (Frame - test_start >= GameTest::Continue_Frames() + (GameTest::Load ? 0 : GameTest::Save_Frame())) {
+				GameTest::Capture(GameTest::Load ? L"resumed.png" : L"campaign.png");
+				GameTest::Snapshot(GameTest::Load ? "resumed.txt" : "uninterrupted.txt");
+				if (GameTest::Load && test_start >= GameTest::Save_Frame()) DebugString("TEST load resumed\n");
+				break;
+			}
+#endif
 			if (Main_Loop()) {
 				if (Main_Loop_End()) {
 					break;
@@ -331,6 +382,12 @@ ret_addr:
 				break;
 			}
 		}
+		// Some exits skip the victory/defeat sequences. Always restore the
+		// shell resolution before rebuilding the out-of-game art and dialogs.
+		Toggle_Display_Mode(false);
+#ifdef RA2_GAME_TESTS
+		GameTest::Finished = true;
+#endif
 		Reload_Art_Set();
 		Session.Pause();
 		ScenarioActive = false;
@@ -340,9 +397,6 @@ ret_addr:
 
 		Print_MP_Stats();
 
-		if (!HicolorFlag) {
-			Set_Palette(BlackPalette, FADE_PALETTE_SLOW, NULL);
-		}
 		Title_Screen_Restore(true);
 
 		if (Session.Record || Session.Play) {
@@ -366,6 +420,10 @@ ret_addr:
 				Session.Write_Chat_Settings();
 			}
 		}
+#ifdef RA2_LAN_TESTS
+		DebugString("TEST LAN shutdown complete\n");
+		break;
+#endif
 
 		if (Session.Play) {
 			Session.Type = GAME_NORMAL;
@@ -882,19 +940,15 @@ void Shake_The_Screen(int)
 // FUNCTION: GAMEMD 0x0048DEE0
 void List_Copy(Cell const * source, int len, Cell * dest)
 {
-	if (source == NULL || dest == NULL) {
-		return;
+	if (!dest || len <= 0) return;
+	// Even an empty or truncated foundation needs a terminator.
+	if (source) {
+		while (len > 1 && *source != REFRESH_EOL) {
+			*dest++ = *source++;
+			--len;
+		}
 	}
-
-	while (len > 0) {
-		*dest = *source;
-		if (*dest == REFRESH_EOL) return;
-		dest++;
-		source++;
-		len--;
-	}
-
-	*(dest-1) = REFRESH_EOL;
+	*dest = REFRESH_EOL;
 }
 
 // FUNCTION: GAMEMD 0x0048DF30

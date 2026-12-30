@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 
 extern int WestwoodOnline_GameID;
 #include "audattr.h"
@@ -592,7 +593,7 @@ void Toggle_Display_Mode(bool ingame)
 			Change_Display_Mode(Options.ScreenWidth, Options.ScreenHeight);
 		}
 	} else {
-		if (VisibleRect.Width != Options.ShellWidth && VisibleRect.Height != Options.ShellHeight) {
+		if (VisibleRect.Width != Options.ShellWidth || VisibleRect.Height != Options.ShellHeight) {
 			DebugString("Toggle display mode back to shell res\n");
 			Change_Display_Mode(Options.ShellWidth, Options.ShellHeight);
 		}
@@ -772,8 +773,8 @@ bool Read_Scenario(char const * fname)
 		read_ok = RandomMapGen.SeedData.Load(name);
 
 		if (read_ok) {
-			RandomMapGen.Generate_Random_Map(false, NULL);
-			Multiplayer_Last_Minute_Fixups(true);
+			read_ok = RandomMapGen.Generate_Random_Map(false, NULL);
+			if (read_ok) Multiplayer_Last_Minute_Fixups(true);
 		}
 		strcpy(Scen->ScenarioName, name);
 	} else {
@@ -990,13 +991,13 @@ void Post_Load_Game(void)
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	InvalidateRect(MainWindow, NULL, FALSE);
 	Reset_Command_Timers();
-	((TechnoClass *)NULL)->ClearSidebarTabObject();
-	Reset_Radar_Event_Cells();
+	TechnoClass::ClearSidebarTabObjects();
 }
 
 void __fastcall Sound_Clear_Static(void);
 void __fastcall Planning_Reset_State(void);
 void __fastcall Init_Campaigns(void);
+extern HouseClass * ObserverHouse;
 
 // FUNCTION: GAMEMD 0x006851F0
 void Clear_Scenario(void)
@@ -1010,6 +1011,7 @@ void Clear_Scenario(void)
 	Sound_Clear_Static();
 
 	PlayerPtr = NULL;
+	ObserverHouse = NULL;
 
 	Scen->Reset();
 
@@ -1100,7 +1102,7 @@ void Clear_Scenario(void)
 
 	Scen->RandomNumber.IsLocked = false;
 	Reset_Command_Timers();
-	((TechnoClass *)NULL)->ClearSidebarTabObject();
+	TechnoClass::ClearSidebarTabObjects();
 	Reset_Radar_Event_Cells();
 	Scen->UniqueID = 1000 * 1000;
 }
@@ -1218,7 +1220,11 @@ void Do_Win(void)
 			Play_Movie(Scen->PreMapSelectMovie, THEME_NONE, true, true, true);
 		}
 
-		if (!CopyProtection::CheckProtectedData() || Scen->IsOneTimeOnly) {
+		if (Scen->IsOneTimeOnly
+#if RA2_REQUIRE_LAUNCHER
+			|| !CopyProtection::CheckProtectedData()
+#endif
+		) {
 			GameActive = false;
 			MouseCursor->Show_Mouse();
 			return;
@@ -1307,11 +1313,15 @@ void Do_Win(void)
 		Keyboard->Clear();
 	}
 
+#if RA2_REQUIRE_LAUNCHER
 	GameActive = CopyProtection::CheckProtectedData();
 	if (!GameActive) {
 		MouseCursor->Show_Mouse();
 		return;
 	}
+#else
+	GameActive = true;
+#endif
 
 	while (!Start_Scenario(Scen->ScenarioName, true, Scen->Campaign)) {
 	}
@@ -1599,6 +1609,7 @@ bool Read_Scenario_INI(char const * fname, bool)
 
 	CCINIClass ini;
 	CCFileClass file(fname);
+	if (!file.Require()) return false;
 
 	DebugString("Read_Scenario_INI - Filename is %s\n", fname);
 
@@ -1907,7 +1918,7 @@ again:
 		HouseClass::Read_All(ini);
 		ini.Get_String(BASIC, "Player", "Americans", buffer, sizeof(buffer));
 		int index = HouseClass::FindIndexByName(buffer);
-		if (index != HOUSE_NONE && index <= Houses.Count()) {
+		if (unsigned(index) < unsigned(Houses.Count())) {
 			side = Houses[index]->Class->Side;
 		} else {
 			side = SIDE_GDI;
@@ -1938,7 +1949,7 @@ again:
 		char player[32];
 		ini.Get_String(BASIC, "Player", "Americans", player, sizeof(player));
 		int index = HouseClass::FindIndexByName(player);
-		if (index != HOUSE_NONE && index <= Houses.Count()) {
+		if (unsigned(index) < unsigned(Houses.Count())) {
 			side = Houses[index]->Class->Side;
 		} else {
 			side = SIDE_GDI;
@@ -2155,8 +2166,6 @@ void Write_Scenario_INI(char const * fname, bool mplayer)
 	RawFileClass rawfile(fname);
 	ini.Save(rawfile, true);
 }
-
-extern HouseClass * ObserverHouse;
 
 // FUNCTION: GAMEMD 0x00687F10
 void Assign_Houses(void)
@@ -2661,7 +2670,7 @@ void ScenarioClass::Save(IStream * stream) const
 		ElapsedTimer.Stop();
 	}
 
-	stream->Write(this, sizeof(*this), NULL);
+	save::Write(stream, *this);
 
 	AllowableUnits.Save(stream);
 	AllowableUnitMaximums.Save(stream);
@@ -2677,10 +2686,9 @@ void ScenarioClass::Load(IStream * stream)
 {
 	ElapsedTimer.Stop();
 
-	stream->Read(this, sizeof(*this), NULL);
+	if (FAILED(save::Read(stream, *this))) return;
 
-	new (this) ScenarioClass(NoInitClass());
-
+	// Reconstructing ScenarioClass here reseeds RandomNumber after it was read.
 	AllowableUnits.Load(stream);
 	AllowableUnitMaximums.Load(stream);
 	AllowableUnitCounts.Load(stream);
@@ -2917,6 +2925,7 @@ bool ScenarioClass::ReadStartPoints(CCINIClass const & ini)
 	Width = ini.Get_Int(SECTION, "Width", Width);
 	Height = ini.Get_Int(SECTION, "Height", Height);
 	NumberStartingPoints = ini.Get_Int(SECTION, "NumberStartingPoints", NumberStartingPoints);
+	if (NumberStartingPoints > int(ARRAY_SIZE(StartingPoints))) NumberStartingPoints = ARRAY_SIZE(StartingPoints);
 	NumCoopHumanStartSpots = ini.Get_Int(SECTION, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
 	for (int i = 0; i < NumberStartingPoints; i++) {
 		sprintf(buffer, "Waypoint%d", i + 1);
@@ -2941,6 +2950,7 @@ bool ScenarioClass::Read_INI(CCINIClass & ini)
 	Width = ini.Get_Int(HEADER, "Width", Width);
 	Height = ini.Get_Int(HEADER, "Height", Height);
 	NumberStartingPoints = ini.Get_Int(HEADER, "NumberStartingPoints", NumberStartingPoints);
+	if (NumberStartingPoints > int(ARRAY_SIZE(StartingPoints))) NumberStartingPoints = ARRAY_SIZE(StartingPoints);
 	NumCoopHumanStartSpots = ini.Get_Int(HEADER, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
 	char name[12];
 	for (i = 0; i < NumberStartingPoints; i++) {

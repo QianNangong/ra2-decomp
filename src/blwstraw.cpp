@@ -5,9 +5,7 @@
 
 #include "always.h"
 #include "blwstraw.h"
-#include "assert.h"
 #include <cstring>
-#include <math.h>
 
 
 // FUNCTION: GAMEMD 0x00438210
@@ -34,10 +32,18 @@ int BlowStraw::Get(void * source, int slen)
 		}
 		if (slen == 0) break;
 
-		int incount = BASECLASS::Get(Buffer, sizeof(Buffer));
+		// A short read can be a fragment of a complete archive block.
+		// Pass through a partial block only when the source reaches EOF.
+		constexpr int block = sizeof(Buffer);
+		int incount = 0;
+		while (incount < block) {
+			const int got = BASECLASS::Get(Buffer + incount, block - incount);
+			if (got <= 0) break;
+			incount += got;
+		}
 		if (incount == 0) break;
 
-		if (incount == sizeof(Buffer)) {
+		if (incount == block) {
 			if (Control == DECRYPT) {
 				BF->Decrypt(Buffer, incount, Buffer);
 			} else {

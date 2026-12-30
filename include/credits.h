@@ -7,6 +7,7 @@
 #include "noinit.h"
 
 class CreditClass {
+	friend struct SaveFields;
 	public:
 		int Credits;
 

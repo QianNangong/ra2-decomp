@@ -23,6 +23,16 @@
 #include "vector.h"
 #include "ra2enums.h"
 
+bool __fastcall Index_IsMP(int index);
+HouseClass * __fastcall FindByPlayerAt(int index);
+
+namespace {
+HouseClass *EventOwner(int index)
+{
+	return Index_IsMP(index) ? FindByPlayerAt(index) : HouseClass::House_From_HousesType(index);
+}
+}
+
 // SYNTHETIC: GAMEMD 0x0071E410 SYMBOL
 // _$E2
 // SYNTHETIC: GAMEMD 0x0071E440 SYMBOL
@@ -190,6 +200,23 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 		return(false);
 	}
 
+	// Evaluate both disguise conditions against one spy. Sending one signal
+	// per action prevents a repeatable tag from firing twice, or combining
+	// the house of one spy with the infantry type of a later spy.
+	if (Event == TEVENT_SPIED || Event == TEVENT_SPY_AS_HOUSE || Event == TEVENT_SPY_AS_INFANTRY) {
+		if (Debug_Map || !object) return false;
+		if (Event == TEVENT_SPIED) return event == TEVENT_SPIED;
+		if (event != TEVENT_SPIED && event != TEVENT_SPY_AS_HOUSE && event != TEVENT_SPY_AS_INFANTRY) return false;
+		if (Event == TEVENT_SPY_AS_HOUSE) {
+			if (Data.House == HOUSE_NONE) return false;
+			auto *wanted = EventOwner(Data.House);
+			return wanted && object->GetDisguiseHouse(true) == wanted;
+		}
+		auto *disguise = object->GetDisguise(true);
+		return disguise && disguise->Fetch_RTTI() == RTTI_INFANTRYTYPE &&
+			Data.Value >= 0 && disguise->Fetch_Heap_ID() == Data.Value;
+	}
+
 	if (Event != TEVENT_BUILD &&
 		Event != TEVENT_BUILD_UNIT &&
 		Event != TEVENT_BUILD_INFANTRY &&
@@ -201,25 +228,17 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	}
 
 	if (Event == TEVENT_PLAYER_ENTERED || Event == TEVENT_CROSS_HORIZONTAL || Event == TEVENT_CROSS_VERTICAL || Event == TEVENT_ENTERS_ZONE || Event == TEVENT_ENTERED_OR_OVERFLOWN) {
-		if (event != Event || (Data.House != HOUSE_NONE && HouseClass::House_From_HousesType(Data.House) == NULL) || !object || (Data.House != HOUSE_NONE && object->Owner() != HouseClass::House_From_HousesType(Data.House)->HeapID)) return(false);
+		if (event != Event || !object) return false;
+		if (Data.House != HOUSE_NONE) {
+			auto *wanted = EventOwner(Data.House);
+			if (!wanted || object->Owner() != wanted->HeapID) return false;
+		}
 		tripped = true;
 		EventHouse = object->Owner_HouseClass();
 		return(true);
 	}
-	else if (Event == TEVENT_SPY_AS_HOUSE) {
-		if (event != Event || object == NULL || Data.House == HOUSE_NONE || HouseClass::House_From_HousesType(Data.House) == NULL || object->GetDisguiseHouse(true) == NULL || object->GetDisguiseHouse(true)->HeapID != HouseClass::House_From_HousesType(Data.House)->HeapID) return(false);
-		tripped = true;
-		return(true);
-	}
-	else if (Event == TEVENT_SPY_AS_INFANTRY) {
-		if (event != Event || object == NULL) return(false);
-		ObjectTypeClass * disguise = object->GetDisguise(true);
-		if (disguise->Fetch_RTTI() != RTTI_INFANTRYTYPE || Data.Value == -1 || disguise->Fetch_Heap_ID() != Data.Value) return(false);
-		tripped = true;
-		return(true);
-	}
 	else if (Event == TEVENT_NEAR_WAYPOINT) {
-		if (event != Event) return(false);
+		if (event != Event || !object) return(false);
 		Coord waypoint_coord(Scen->Get_Waypoint_Coord(Data.Value));
 		if (object->Distance(waypoint_coord) > (CELL_LEPTON_W*5)) {
 			return(false);
@@ -227,9 +246,10 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 		return(true);
 	}
 	else if (Event == TEVENT_ATTACKED_BY) {
-		if (event != Event || source == NULL || Data.House != source->House->HeapID) {
-			return(false);
-		}
+		if (event != Event || !source || !source->House) return false;
+		// Attacked By takes a house array index for non-slot parameters.
+		return Index_IsMP(Data.House) ? FindByPlayerAt(Data.House) == source->House :
+			Data.House == source->House->HeapID;
 	}
 
 	int index;
@@ -312,7 +332,9 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 		}
 	}
 
-	house = HouseClass::House_From_HousesType(Data.House);
+	if (Event_Needs(Event) != NEED_HOUSE) return true;
+	house = EventOwner(Data.House);
+	if (!house && Index_IsMP(Data.House)) return false;
 	if (house != NULL) {
 		switch (Event) {
 			case TEVENT_LOW_POWER:
@@ -361,37 +383,34 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 }
 
 // FUNCTION: GAMEMD 0x0071F390
-void TEventClass::Build_INI_Entry(char * ptr) const
+void TEventClass::Build_INI_Entry(std::string &ptr) const
 {
 	int code = 0;
 	int val = Data.Value;
 	NeedType need = Event_Needs(Event);
 	if (Team != NULL) {
 		code = 1;
-		ptr += strlen(ptr);
-		wsprintf(ptr, "%d,%d,%s", Event, code, (char const *)Team->IniName);
+		IniText::Append(ptr, "%d,%d,%s", Event, code, (char const *)Team->IniName);
 	} else if (need == NEED_NUMBER_AND_TECHNO) {
 		code = 2;
-		ptr += strlen(ptr);
-		wsprintf(ptr, "%d,%d,%d,%s", Event, code, val, (char const *)String);
+		IniText::Append(ptr, "%d,%d,%d,%s", Event, code, val, (char const *)String);
 	} else {
-		ptr += strlen(ptr);
-		wsprintf(ptr, "%d,%d,%d", Event, code, val);
+		IniText::Append(ptr, "%d,%d,%d", Event, code, val);
 	}
 }
 
 // FUNCTION: GAMEMD 0x0071F4E0
-void TEventClass::Read_INI(void)
+bool TEventClass::Read_INI(IniText::Tokens &fields)
 {
-	Data.Value = 0;
-	Event = TEventType(atoi(strtok(NULL, ",")));
-	int code = atoi(strtok(NULL, ","));
-	char * text = strtok(NULL, ",");
-	int val = atoi(text);
-	char * extra = NULL;
-	if (code == 2) {
-		extra = strtok(NULL, ",");
-	}
+	int event;
+	int code;
+	if (!fields.Integer(event) || !fields.Integer(code) || event < 0 || event >= TEVENT_COUNT) return false;
+	char *text = fields.Next();
+	if (!text) return false;
+	char *extra = code == 2 ? fields.Next() : nullptr;
+	if (code == 2 && !extra) return false;
+	Event = static_cast<TEventType>(event);
+	const int val = atoi(text);
 
 	switch (code) {
 		case 0:
@@ -406,7 +425,11 @@ void TEventClass::Read_INI(void)
 			Data.Value = val;
 			String = TStringID<24>(extra);
 			break;
+
+		default:
+			return false;
 	}
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x0071F5B0
@@ -513,6 +536,8 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_ENTER_YELLOW:
 		case TEVENT_ENTER_RED:
 		case TEVENT_SPIED:
+		case TEVENT_SPY_AS_HOUSE:
+		case TEVENT_SPY_AS_INFANTRY:
 		case TEVENT_PLAYER_ENTERED:
 		case TEVENT_DISCOVERED:
 		case TEVENT_DESTROYED:
@@ -634,8 +659,6 @@ HRESULT STDMETHODCALLTYPE TEventClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TEventClass(NoInitClass());
-
 		Swizzle_Pointer(&Next);
 		Swizzle_Pointer(&Team);
 		Swizzle_Pointer(&EventHouse);
@@ -648,11 +671,7 @@ HRESULT STDMETHODCALLTYPE TEventClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0071F930
 HRESULT STDMETHODCALLTYPE TEventClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x0071F950
@@ -673,6 +692,7 @@ bool TEventClass::Is_Time_Based(void) const
 bool TEventClass::Is_To_Flag_As_Tripped(void) const
 {
 	switch (Event) {
+		case TEVENT_SPIED: case TEVENT_SPY_AS_HOUSE: case TEVENT_SPY_AS_INFANTRY:
 		case TEVENT_PLAYER_ENTERED: case TEVENT_ATTACKED: case TEVENT_BRIDGE_DESTROYED: case TEVENT_ATTACKED_BY: case TEVENT_ENTERED_OR_OVERFLOWN:
 			return(false);
 	}

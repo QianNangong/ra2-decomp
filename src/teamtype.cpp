@@ -536,11 +536,7 @@ void TeamTypeClass::Write_All(CCINIClass & ini, INIScopeType scope)
 // FUNCTION: GAMEMD 0x006F1B90
 HRESULT STDMETHODCALLTYPE TeamTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x006F1BB0
@@ -548,8 +544,6 @@ HRESULT STDMETHODCALLTYPE TeamTypeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TeamTypeClass(NoInitClass());
-
 		Swizzle_Pointer(&House);
 		Swizzle_Pointer(&Tag);
 		Swizzle_Pointer(&Script);
@@ -616,6 +610,7 @@ void TeamTypeClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x006F1E20
 bool TeamTypeClass::Can_Recruit(FootClass * foot, HouseClass * house) const
 {
+	if (!foot || foot->IsSinking || (foot->IsRocking && !foot->IsAttackedByLocomotor)) return false;
 	if (foot->Team != NULL && this == foot->Team->Class) {
 		return(false);
 	}

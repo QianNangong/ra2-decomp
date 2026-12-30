@@ -125,6 +125,5 @@ class VoxelPaletteLibrary
 };
 
 extern "C" {
-extern short VoxelPixelDeltaTable[VOXEL_BITMAP_WIDTH][2];
 extern unsigned char VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE];
 }

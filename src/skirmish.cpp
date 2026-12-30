@@ -4,12 +4,17 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/game_driver.h"
+#include "dbgprint.h"
+#endif
 #include "skirmish.h"
 #include "_rules.h"
 #include "globals.h"
 #include "houstype.h"
 #include "init.h"
 #include "multiplayer.h"
+#include "msgbox.h"
 #include "netshare.h"
 #include "tiprequest.h"
 #include "rules.h"
@@ -228,6 +233,23 @@ inline int Skirmish_Spot_Limit(int count)
 	return(count);
 }
 
+void Read_Skirmish_Sliders(HWND window)
+{
+	if (HWND speed = GetDlgItem(window, IDC_GAME_SPEED_SLIDER)) {
+		Session.Options.GameSpeed = OptionsClass::MAX_SPEED_SETTING - 1 - SendMessage(speed, TBM_GETPOS, 0, 0);
+		Options.GameSpeed = Session.Options.GameSpeed;
+	}
+	if (HWND credits = GetDlgItem(window, IDC_SKIRMISH_CREDITS)) {
+		Session.Options.Credits = SendMessage(credits, TBM_GETPOS, 0, 0);
+	}
+	if (HWND units = GetDlgItem(window, IDC_SKIRMISH_UNITCOUNT)) {
+		Session.Options.UnitCount = SendMessage(units, TBM_GETPOS, 0, 0);
+	}
+	Session.Skirmish.GameSpeed = Session.Options.GameSpeed;
+	Session.Skirmish.Credits = Session.Options.Credits;
+	Session.Skirmish.UnitCount = Session.Options.UnitCount;
+}
+
 // FUNCTION: GAMEMD 0x006ACEE0
 void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int code)
 {
@@ -385,18 +407,7 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 			}
 			Session.Assign_Random_Choices();
 
-			handle = GetDlgItem(window, IDC_GAME_SPEED_SLIDER);
-			if (handle) {
-				Session.Options.GameSpeed = 6 - SendMessage(handle, TBM_GETPOS, 0, 0);
-				Options.GameSpeed = Session.Options.GameSpeed;
-			}
-			handle = GetDlgItem(window, IDC_SKIRMISH_CREDITS);
-			if (handle) Session.Options.Credits = SendMessage(handle, TBM_GETPOS, 0, 0);
-			handle = GetDlgItem(window, IDC_SKIRMISH_UNITCOUNT);
-			if (handle) Session.Options.UnitCount = SendMessage(handle, TBM_GETPOS, 0, 0);
-			Session.Skirmish.GameSpeed = Session.Options.GameSpeed;
-			Session.Skirmish.Credits = Session.Options.Credits;
-			Session.Skirmish.UnitCount = Session.Options.UnitCount;
+			Read_Skirmish_Sliders(window);
 
 			handle = GetDlgItem(window, IDC_SHORT_GAME);
 			if (handle) Session.Options.ShortGame = SendMessage(handle, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -429,16 +440,12 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 		case IDC_MULTIMAP: {
 			int old_scen = Session.Options.ScenarioIndex;
 			int old_mode = Session.Options.MPModeIndex;
-			strcpy((char *)buffer, Session.ScenarioFileName);
-			wcscpy(buffer, Session.Options.ScenarioDescription);
 			Play_Dialog_Move_Out(window);
 			ShowWindow(window, SW_HIDE);
 			if (Scenario_Dialog(MainWindow) == IDCANCEL) {
 				Session.Options.MPModeIndex = old_mode;
 				Session.Options.ScenarioIndex = old_scen;
 				Set_Scenario_Info_From_Index(old_scen);
-				Update_Network_Dialog_Preview(window);
-				ShowWindow(window, SW_SHOW);
 				if (Session.Scenarios[Session.Options.ScenarioIndex]->Is_Random_Map()) {
 					delete MultiplayerMapPreview;
 					MultiplayerMapPreview = new MapPreviewClass;
@@ -456,17 +463,14 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 				Fill_Start_Combos(window);
 				Fill_Team_Combos(window);
 				Skirmish_Update_Player_Count(window, old_scen, Session.Options.ScenarioIndex);
-				ShowWindow(window, SW_SHOW);
 				if (Set_Scenario_Info_From_Index(Session.Options.ScenarioIndex)) {
 					Set_Game_Mode_Item_Text(window, MultiplayerGameMode::Get(Session.Options.MPModeIndex));
 					Set_Skirmish_Dialog_Text(window);
 					Skirmish_Enable_Team_Combos(NULL);
 					if (Session.Scenarios[Session.Options.ScenarioIndex]->Is_Random_Map()) {
-						if (MultiplayerMapPreview != NULL) {
-							delete MultiplayerMapPreview;
-							MultiplayerMapPreview = new MapPreviewClass;
-							MultiplayerMapPreview->Read_PCX_Preview("RandMap.img");
-						}
+						delete MultiplayerMapPreview;
+						MultiplayerMapPreview = new MapPreviewClass;
+						MultiplayerMapPreview->Read_PCX_Preview("RandMap.img");
 						if (MultiplayerMapPreview->Get_Preview_Surface() == NULL) {
 							Update_Network_Dialog_Preview(window);
 						}
@@ -479,6 +483,7 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 					Session.Options.MPModeIndex = old_mode;
 				}
 			}
+			OwnerDraw::Display_Dialog(window);
 			break;
 		}
 
@@ -642,6 +647,37 @@ namespace OwnerDraw {
 	bool Dialog_Message_Handler(void);
 }
 
+// Resolve saved indices before creating controls. The last map may have
+// disappeared, or the game mode may no longer have any compatible maps.
+static bool Select_Skirmish_Map()
+{
+	auto *mode = MultiplayerGameMode::Get(Session.Skirmish.MPGameMode);
+	if (!mode) mode = First_Game_Mode();
+	int index = Session.Skirmish.ScenIndex;
+	if (mode && (index < 0 || index >= Session.Scenarios.Count() ||
+		!Session.Scenarios[index] || !mode->IsMapAllowed(Session.Scenarios[index]))) {
+		index = mode->FirstValidMapIndex();
+		if (index == -1 && mode != First_Game_Mode()) {
+			mode = First_Game_Mode();
+			if (mode) index = mode->FirstValidMapIndex();
+		}
+	}
+	if (!mode || index < 0 || index >= Session.Scenarios.Count() || !Session.Scenarios[index]) {
+		WWMessageBox().Process(StringTable::LoadString("TXT_UNABLE_READ_SCENARIO", NULL, __FILE__, __LINE__),
+			StringTable::LoadString("TXT_OK", NULL, __FILE__, __LINE__), NULL, NULL);
+		return false;
+	}
+	auto *previous = Session.MPGameMode;
+	Session.MPGameMode = mode;
+	if (!Set_Scenario_Info_From_Index(index)) {
+		Session.MPGameMode = previous;
+		return false;
+	}
+	Session.Skirmish.MPGameMode = Session.Options.MPModeIndex = mode->MPModeIndex;
+	Session.Skirmish.ScenIndex = Session.Options.ScenarioIndex = index;
+	return true;
+}
+
 // FUNCTION: GAMEMD 0x006AE2C0
 bool Skirmish_Mode_Dialog(void)
 {
@@ -654,12 +690,42 @@ bool Skirmish_Mode_Dialog(void)
 	}
 
 	Load_Coop_Game_Setup_Art();
+	if (!Select_Skirmish_Map()) {
+		Free_Coop_Game_Setup_Art();
+		return false;
+	}
 
 	HWND dialog = OwnerDraw::Begin_Dialog(IDD_SKIRMISH_GAME, Skirmish_Dialog_Proc, 0);
 	if (dialog) {
 		SkirmishDialog = dialog;
 		SetWindowLong(dialog, DWL_USER, (LONG)&result);
 		OwnerDraw::Display_Dialog(dialog);
+#ifdef RA2_GAME_TESTS
+		if (GameTest::Finished) {
+			GameTest::Capture(L"skirmish-returned.png");
+			GameTest::Click_Control(IDC_CANCEL);
+			if (result != IDC_CANCEL) result = IDC_CANCEL;
+		} else if (GameTest::Skirmish) {
+			GameTest::Capture(L"lobby-first.png");
+			for (int i = 0; i < MAX_PLAYERS - 1; ++i) {
+				int id = AI_Combo_ID(i);
+				SendDlgItemMessage(dialog, id, CB_SETCURSEL, i == 0 ? 2 : 0, 0);
+				SendMessage(dialog, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)GetDlgItem(dialog, id));
+			}
+			OwnerDraw::Dialog_Message_Handler();
+			GameTest::Capture(L"skirmish.png");
+			if (GameTest::Menus) {
+				if (GameTest::Check_Sliders(dialog)) DebugString("TEST skirmish sliders correct\n");
+				GameTest::Click_Control(IDC_MULTIMAP);
+				GameTest::Capture(L"map-cancel.png");
+				GameTest::Click_Control(IDC_MULTIMAP);
+				GameTest::Capture(L"map-accepted.png");
+			}
+			GameTest::Click_Control(IDC_START_GAME);
+			if (result == IDC_START_GAME) DebugString("TEST skirmish started with one computer\n");
+			else result = IDC_CANCEL;
+		}
+#endif
 		while (result != IDC_START_GAME && result != IDC_CANCEL) {
 			if (OwnerDraw::Dialog_Message_Handler() == IDOK) {
 				break;
@@ -678,12 +744,10 @@ bool Skirmish_Mode_Dialog(void)
 	Free_Coop_Game_Setup_Art();
 	Session.Write_MultiPlayer_Settings();
 
-	if (result == IDC_CANCEL) {
-		Darken_Surface(NULL, true);
-	}
-
-	if (result == IDC_START_GAME) return true;
-	return false;
+	// Prepare the shell offscreen. The next dialog presents its own
+	// background and title together with the first animation step.
+	if (result == IDC_CANCEL) Darken_Surface(NULL, false);
+	return result == IDC_START_GAME;
 }
 
 namespace OwnerDraw {
@@ -773,9 +837,6 @@ BOOL CALLBACK Skirmish_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 	return FALSE;
 }
 
-MultiplayerGameMode * First_Game_Mode(void);
-int Game_Mode_Total(void);
-MultiplayerGameMode * Get_Current_Game_Mode(void);
 void Clear_Vector(DynamicVectorClass<NodeNameType *> * vector);
 void Fill_Side_Combos(HWND dialog);
 void Init_Color_Entries(void);
@@ -785,13 +846,25 @@ void __fastcall Fill_Start_Combos(HWND dialog);
 void Init_Team_Entries(void);
 void __fastcall Fill_Team_Combos(HWND dialog);
 void __fastcall Select_Player_Side(HWND dialog, int side);
-void __fastcall Select_Player_Color(HWND dialog, int side);
-void __fastcall Select_Player_Start(HWND dialog, int slot);
-void __fastcall Select_Player_Team(HWND dialog, int slot);
+void Reserve_Skirmish_Color(int slot, int wanted);
 void __fastcall Set_Start_Entry_Count(int count);
 void __fastcall Set_Game_Mode_Item_Text(HWND dialog, MultiplayerGameMode * mode);
 void __fastcall Set_Skirmish_Dialog_Text(HWND dialog);
 void Set_Scenario_Preview_Info(void);
+
+// Avoid resizing the native drop list and its scrollbar on every
+// CB_ADDSTRING. Only touch player controls while creating the lobby.
+// Restore redraw before applying the map's per-slot visibility.
+static void Set_Player_Combo_Redraw(HWND dialog, BOOL enable)
+{
+	for (int i = 0; i < MAX_PLAYERS; ++i) {
+		if (i) SendDlgItemMessage(dialog, AI_Combo_ID(i - 1), WM_SETREDRAW, enable, 0);
+		SendDlgItemMessage(dialog, Player_Side_Combo_ID(i), WM_SETREDRAW, enable, 0);
+		SendDlgItemMessage(dialog, Player_Color_Combo_ID(i), WM_SETREDRAW, enable, 0);
+		SendDlgItemMessage(dialog, Player_Start_Combo_ID(i), WM_SETREDRAW, enable, 0);
+		SendDlgItemMessage(dialog, Player_Team_Combo_ID(i), WM_SETREDRAW, enable, 0);
+	}
+}
 
 // FUNCTION: GAMEMD 0x006AE6E0
 int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lparam)
@@ -805,6 +878,7 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 		SendMessage(handle, OD_SETASCIIONLY, TRUE, 0);
 	}
 
+	Set_Player_Combo_Redraw(window, FALSE);
 	for (int slot = 0; slot < MAX_PLAYERS - 1; slot++) {
 		HWND combo = GetDlgItem(window, AI_Combo_ID(slot));
 		SendMessage(combo, CB_RESETCONTENT, 0, 0);
@@ -820,21 +894,25 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 		SendMessage(combo, CB_SETCURSEL, 0, 0);
 	}
 
+	MultiplayerGameMode *mode = Session.MPGameMode;
+	MultiMission *map = Session.Scenarios[Session.Options.ScenarioIndex];
+	// Reserve the occupied colors in player order, then build each list
+	// once. Selecting through the interactive handlers here would rebuild
+	// all eight lists even when clearing an already empty slot.
+	const int spots = RandomMapWaypointCount(Session.Options.ScenarioIndex);
 	Fill_Side_Combos(window);
+	Select_Player_Side(window, 0);
 	Init_Color_Entries();
-	Fill_Color_Combos(window);
+	Reserve_Skirmish_Color(0, Session.Color2 == LOBBY_RANDOM ? LOBBY_RANDOM : Session.Color);
 	Init_Start_Entries();
+	Set_Start_Entry_Count(Skirmish_Spot_Limit(spots));
 	Fill_Start_Combos(window);
 	Init_Team_Entries();
 	Fill_Team_Combos(window);
-	Select_Player_Side(window, 0);
-	Select_Player_Color(window, 0);
-	Select_Player_Start(window, 0);
-	Select_Player_Team(window, 0);
 
 	for (int i = 1; i < ARRAY_SIZE(Session.Skirmish.SlotData); i++) {
 		int id = AI_Combo_ID(i - 1);
-		int type = Session.Skirmish.SlotData[i][0];
+		int type = i < spots ? Session.Skirmish.SlotData[i][0] : SKIRMISH_SLOT_EMPTY;
 		int level;
 		if (type == SKIRMISH_SLOT_EMPTY) {
 			level = SKIRMISH_AI_NONE;
@@ -860,9 +938,6 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 		int team = Player_Team_Combo_ID(i);
 		if (level == SKIRMISH_AI_NONE) {
 			Select_Side_Combo(window, country, LOBBY_RANDOM);
-			Select_Color_Combo(window, color, LOBBY_RANDOM);
-			Select_Start_Combo(window, start, LOBBY_RANDOM);
-			Select_Team_Combo(window, team, LOBBY_RANDOM);
 			HWND countryItem = GetDlgItem(window, country);
 			HWND colorItem = GetDlgItem(window, color);
 			HWND startItem = GetDlgItem(window, start);
@@ -873,50 +948,13 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 			EnableWindow(teamItem, FALSE);
 		} else {
 			Select_Side_Combo(window, country, Session.Skirmish.SlotData[i][1]);
-			Select_Color_Combo(window, color, Session.Skirmish.SlotData[i][2]);
+			Reserve_Skirmish_Color(i, Session.Skirmish.SlotData[i][2]);
 		}
 	}
 
-	if (Session.Skirmish.MPGameMode <= 0 || Session.Skirmish.MPGameMode > Game_Mode_Total()) {
-		Session.Skirmish.MPGameMode = First_Game_Mode()->MPModeIndex;
-	}
-	Session.Options.MPModeIndex = Session.Skirmish.MPGameMode;
-
-	MultiplayerGameMode * mode = Get_Current_Game_Mode();
-	Session.Skirmish.MPGameMode = mode->MPModeIndex;
-	Session.Options.MPModeIndex = mode->MPModeIndex;
-	Init_Team_Entries();
-	Fill_Team_Combos(window);
-	Select_Player_Team(window, 0);
-
-	if (Session.Skirmish.ScenIndex < 0 || Session.Skirmish.ScenIndex >= Session.Scenarios.Count()) {
-		Session.Skirmish.ScenIndex = 0;
-	}
-	Session.Options.ScenarioIndex = Set_Scenario_Info_From_Index(Session.Skirmish.ScenIndex) ? Session.Skirmish.ScenIndex : 0;
-
-	MultiMission * map = Session.Scenarios[Session.Options.ScenarioIndex];
-	if (!mode->IsMapAllowed(map)) {
-		int index = mode->FirstValidMapIndex();
-		if (index == -1) {
-			mode = First_Game_Mode();
-			Session.Skirmish.MPGameMode = mode->MPModeIndex;
-			Session.Options.MPModeIndex = mode->MPModeIndex;
-			index = mode->FirstValidMapIndex();
-		}
-		map = Session.Scenarios[index];
-		Session.Skirmish.ScenIndex = index;
-		Session.Options.ScenarioIndex = index;
-		strcpy(Session.ScenarioFileName, map->Get_Filename());
-	}
-
-	Session.MPGameMode = mode;
-	Set_Start_Entry_Count(Skirmish_Spot_Limit(RandomMapWaypointCount(Session.Options.ScenarioIndex)));
-	Fill_Start_Combos(window);
-	Fill_Team_Combos(window);
-	Skirmish_Reset_Team_Combos(window, 0);
+	Fill_Color_Combos(window);
+	Set_Player_Combo_Redraw(window, TRUE);
 	Skirmish_Update_Player_Count(window, -1, Session.Options.ScenarioIndex);
-
-	Session.MPGameMode = mode;
 	mode->ActivateMode();
 	Skirmish_Enable_Team_Combos(window);
 	Set_Game_Mode_Item_Text(window, mode);

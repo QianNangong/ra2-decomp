@@ -151,7 +151,7 @@ int NullModemClass::Init (int port, int irq, char *dev_name, int baud, char pari
 
 	if (!Connection) {
 		DebugString("Creating connection class\n");
-		Connection = new NullModemConnClass (NumSend, NumReceive, MaxLen,
+		Connection = new NullModemConnClass (NumSend, NumReceive, MaxLen - sizeof(CommHeaderType),
 			MagicNum);
 
 		Connection->Set_Retry_Delta (RetryDelta);
@@ -491,12 +491,12 @@ int NullModemClass::Service (void)
 
 	length = header->Length;
 
-	if (length > MaxLen) {
+	if (length < sizeof(CommHeaderType) || length > MaxLen) {
 #if (CONN_DEBUG)
 		printf( "length too lonnng\n" );
 #endif
 
-		DebugString("Serial packet length too long by %d bytes\n", length - MaxLen);
+		DebugString("Invalid serial packet length %d\n", length);
 
 		pos += sizeof ( short );
 		memmove (RXBuf, RXBuf + pos, RXCount - pos);

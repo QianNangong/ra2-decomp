@@ -30,6 +30,7 @@ class WaypointClass;
 
 class DisplayClass: public MapClass
 {
+	friend struct SaveFields;
 		typedef MapClass BASECLASS;
 
 		friend class TabClass;
@@ -120,6 +121,7 @@ class DisplayClass: public MapClass
 		ObjectClass * Prev_Object(ObjectClass * object) const;
 		bool Is_Spot_Free(Coord const & coord, bool bridge=false) const;
 		Coord Closest_Free_Spot(Coord const & coord, bool any=false) const;
+		static bool Can_Repair_Or_Sell(void);
 		void Sell_Mode_Control(int control);
 		void Waypoint_Mode_Control(int control, bool edit_selected_path=false);
 		void Power_Mode_Control(int control);

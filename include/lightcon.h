@@ -25,6 +25,7 @@ class LightConvertClass : public ConvertClass
 
 		void Add_Reference(void) {ReferenceCount++;}
 		void Remove_Reference(void) {ReferenceCount--;}
+		int Shade_Count(void) const {return IntensityLevels;}
 
 	private:
 

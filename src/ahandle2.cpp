@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "saverefs.h"
 #include "globals.h"
 #include "geometry.h"
 #include "ahandle.h"
@@ -95,9 +96,9 @@ int AircraftTrackerClass::GetVectorIndex(Cell pos)
 {
 	int x = (pos.X < 0) ? 0 : pos.X;
 	int y = (pos.Y < 0) ? 0 : pos.Y;
-	int qx = x / (Map.MapRect.Width / TRACKER_GRID_SIZE);
+	int qx = x / MAX(1, Map.MapRect.Width / TRACKER_GRID_SIZE);
 	int cx = (qx > TRACKER_GRID_SIZE - 1) ? TRACKER_GRID_SIZE - 1 : qx;
-	int qy = y / (Map.MapRect.Height / TRACKER_GRID_SIZE);
+	int qy = y / MAX(1, Map.MapRect.Height / TRACKER_GRID_SIZE);
 	int cy = (qy > TRACKER_GRID_SIZE - 1) ? TRACKER_GRID_SIZE - 1 : qy;
 	return cx + cy * TRACKER_GRID_SIZE;
 }
@@ -214,8 +215,11 @@ void AircraftTrackerClass::Detach(AbstractClass *)
 void AircraftTrackerClass::Add(TechnoClass * foot)
 {
 	Cell cell = foot->Get_Cell();
+	const Cell previous = foot->GetLastFlightMapCoords();
+	if (previous != CELL_NONE && previous != cell) Remove(foot);
 	foot->SetLastFlightMapCoords(cell);
-	TrackerVectors[GetVectorIndex(cell)].Add(foot);
+	auto & bin = TrackerVectors[GetVectorIndex(cell)];
+	if (bin.ID(foot) < 0) bin.Add(foot);
 }
 
 // FUNCTION: GAMEMD 0x00413590
@@ -239,30 +243,22 @@ void AircraftTrackerClass::Remove(TechnoClass * foot)
 {
 	Cell cell = foot->GetLastFlightMapCoords();
 	foot->SetLastFlightMapCoords(CELL_NONE);
-	TrackerVectors[GetVectorIndex(cell)].Delete(foot);
+	while (CurrentVector.Delete(foot)) {}
+	if (cell != CELL_NONE && TrackerVectors[GetVectorIndex(cell)].Delete(foot)) return;
+	// Limbo can run after the original cell has been cleared.
+	for (auto & bin : TrackerVectors) {
+		while (bin.Delete(foot)) {}
+	}
 }
 
 // FUNCTION: GAMEMD 0x004136C0
 HRESULT AircraftTrackerClass::Load(IStream * stream)
 {
-	int i;
-	int j;
-	int count;
-	TechnoClass * techno;
-	HRESULT hr;
-	for (i = 0; i < ARRAY_SIZE(TrackerVectors); i++) {
-		hr = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(hr)) return(hr);
-		for (j = 0; j < count; j++) {
-			hr = stream->Read(&techno, sizeof(techno), NULL);
-			if (FAILED(hr)) return(hr);
-			TrackerVectors[i].Add(techno);
-		}
-		for (j = 0; j < count; j++) {
-			Swizzler.Swizzle((void **)&TrackerVectors[i][j]);
-		}
+	for (auto &bin : TrackerVectors) {
+		HRESULT hr = save::ReadReferences(stream, bin);
+		if (FAILED(hr)) return hr;
 	}
-	return(S_OK);
+	return S_OK;
 }
 
 // FUNCTION: GAMEMD 0x004137A0
@@ -292,10 +288,10 @@ HRESULT AircraftTrackerClass::Save(IStream * stream)
 	HRESULT hr;
 	for (i = 0; i < ARRAY_SIZE(TrackerVectors); i++) {
 		count = TrackerVectors[i].Count();
-		hr = stream->Write(&count, sizeof(count), NULL);
+		hr = save::WriteCount(stream, count);
 		if (FAILED(hr)) return(hr);
 		for (j = 0; j < count; j++) {
-			hr = stream->Write(&TrackerVectors[i][j], sizeof(TechnoClass *), NULL);
+			hr = save::Write(stream, TrackerVectors[i][j]);
 			if (FAILED(hr)) return(hr);
 		}
 	}

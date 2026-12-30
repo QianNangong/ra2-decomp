@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#include <vector>
 #include "face.h"
 #include "techtype.h"
 
@@ -33,7 +34,7 @@ class BuildingTypeClass : public TechnoTypeClass
 
 		void const * BuildupData;
 
-		bool BuildupLoaded;
+		bool BuildupLoaded = false;
 
 		int BuildCat;
 
@@ -140,29 +141,29 @@ class BuildingTypeClass : public TechnoTypeClass
 
 		int Upgrades;
 
-		ShapeSet const * DeployingAnim;
-		bool DeployingAnimLoaded;
+		ShapeSet const * DeployingAnim = nullptr;
+		bool DeployingAnimLoaded = false;
 
-		ShapeSet const * UnderDoorAnim;
-		bool UnderDoorAnimLoaded;
+		ShapeSet const * UnderDoorAnim = nullptr;
+		bool UnderDoorAnimLoaded = false;
 
-		ShapeSet const * Rubble;
-		bool RubbleLoaded;
+		ShapeSet const * Rubble = nullptr;
+		bool RubbleLoaded = false;
 
-		ShapeSet const * RoofDeployingAnim;
-		bool RoofDeployingAnimLoaded;
+		ShapeSet const * RoofDeployingAnim = nullptr;
+		bool RoofDeployingAnimLoaded = false;
 
-		ShapeSet const * UnderRoofDoorAnim;
-		bool UnderRoofDoorAnimLoaded;
+		ShapeSet const * UnderRoofDoorAnim = nullptr;
+		bool UnderRoofDoorAnimLoaded = false;
 
-		ShapeSet const * DoorAnim;
+		ShapeSet const * DoorAnim = nullptr;
 
-		ShapeSet const * SpecialZOverlay;
+		ShapeSet const * SpecialZOverlay = nullptr;
 
 		int SpecialZOverlayZAdjust;
 
-		ShapeSet const * BibShape;
-		bool BibShapeLoaded;
+		ShapeSet const * BibShape = nullptr;
+		bool BibShapeLoaded = false;
 
 		int NormalZAdjust;
 
@@ -230,7 +231,12 @@ class BuildingTypeClass : public TechnoTypeClass
 
 		bool ShowOccupantPips;
 
-		Point2D MuzzleFlash[10];
+		static constexpr int MaxOccupantSlots = 65535;
+		std::vector<Point2D> MuzzleFlash;
+		Point2D Occupant_Muzzle(int index) const
+		{
+			return static_cast<unsigned>(index) < MuzzleFlash.size() ? MuzzleFlash[index] : Point2D(0, 0);
+		}
 
 		Point2D DamageFireOffset[8];
 
@@ -484,9 +490,14 @@ class BuildingTypeClass : public TechnoTypeClass
 
 		static int SizeWidth[BSIZE_COUNT];
 		static int SizeHeight[BSIZE_COUNT];
+		static Cell const * Foundation_Occupation(BSizeType size)
+		{
+			return OccupyLists[unsigned(size) < BSIZE_COUNT ? size : BSIZE_11];
+		}
 
 	private:
 
+		void Release_Buildup(void);
 		static Cell const OccupyLists[BSIZE_COUNT][30];
 
 		static Cell const ExitLists[BSIZE_COUNT][30];

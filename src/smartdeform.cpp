@@ -131,17 +131,11 @@ struct DeformPointStruct {
 	bool CanForce;
 };
 
-extern "C" {
-DeformPointStruct * DeformPoints = NULL;
-
-extern int DeformPointXAdd;
-extern int DeformPointYAdd;
-
-extern int DeformPointWidth;
-extern int DeformPointHeight;
-
-extern bool Asm_Ripple_Deform_Points(int startpointx, int startpointy, int general_direction, bool forced);
-}
+static DeformPointStruct * DeformPoints = NULL;
+static int DeformPointXAdd;
+static int DeformPointYAdd;
+static int DeformPointWidth;
+static int DeformPointHeight;
 
 struct UndoInfoStruct {
 	UndoInfoStruct(void)

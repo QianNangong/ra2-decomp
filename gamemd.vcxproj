@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32"><Configuration>Debug</Configuration><Platform>Win32</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32"><Configuration>Release</Configuration><Platform>Win32</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{7352190C-48B2-4051-BE9F-185C247C8234}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformMinVersion>6.1.7600.0</WindowsTargetPlatformMinVersion>
+    <NuGetTargetMoniker>native,Version=v0.0</NuGetTargetMoniker>
+    <RuntimeIdentifiers>win;win-x86</RuntimeIdentifiers>
+    <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)\build\modern\nuget\</BaseIntermediateOutputPath>
+    <RestorePackagesPath>$(MSBuildProjectDirectory)\build\modern\packages</RestorePackagesPath>
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectCapability Include="PackageReferences" />
+    <PackageReference Include="YY-Thunks" Version="1.2.3" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)build\modern\$(Configuration)\</OutDir>
+    <OutDir Condition="'$(RA2GameTests)'=='true'">$(ProjectDir)build\modern\Smoke\</OutDir>
+    <OutDir Condition="'$(RA2LanTests)'=='true'">$(ProjectDir)build\modern\Lan\bin\</OutDir>
+    <IntDir>$(OutDir)obj\</IntDir>
+    <TargetName>gamemd-modern</TargetName>
+    <LinkIncremental>false</LinkIncremental>
+    <RA2RequireLauncher Condition="'$(RA2RequireLauncher)' == ''">0</RA2RequireLauncher>
+    <RA2RequireCD Condition="'$(RA2RequireCD)' == ''">0</RA2RequireCD>
+    <RA2GameDir Condition="'$(RA2GameDir)' == ''">$(ProjectDir)Command &amp; Conquer Red Alert II</RA2GameDir>
+    <PythonExe Condition="'$(PythonExe)' == ''">python</PythonExe>
+    <LocalDebuggerWorkingDirectory>$(OutDir)</LocalDebuggerWorkingDirectory>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <CallingConvention>FastCall</CallingConvention>
+      <TreatWChar_tAsBuiltInType>false</TreatWChar_tAsBuiltInType>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <DebugInformationFormat>OldStyle</DebugInformationFormat>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <WarningLevel>Level2</WarningLevel>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <Optimization Condition="'$(Configuration)'=='Release'">MaxSpeed</Optimization>
+      <Optimization Condition="'$(Configuration)'=='Debug'">Disabled</Optimization>
+      <PreprocessorDefinitions>WIN32;WINVER=0x0601;_WIN32_WINNT=0x0601;_USE_32BIT_TIME_T;NDEBUG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;RA2_REQUIRE_LAUNCHER=$(RA2RequireLauncher);RA2_REQUIRE_CD=$(RA2RequireCD);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)build\modern\include;$(ProjectDir)build\modern\include\vqalib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <MinimumRequiredVersion>6.01</MinimumRequiredVersion>
+      <TargetMachine>MachineX86</TargetMachine>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <GenerateMapFile>true</GenerateMapFile>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>false</EnableCOMDATFolding>
+      <AdditionalDependencies>$(ProjectDir)build\modern\binkw32.lib;$(ProjectDir)build\modern\artwork.res;comsupp.lib;imm32.lib;winmm.lib;wsock32.lib;dsound.lib;dxguid.lib;version.lib;comctl32.lib;d2d1.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <Manifest>
+      <EnableDpiAwareness>true</EnableDpiAwareness>
+      <AdditionalManifestFiles>$(ProjectDir)src\resources\modern.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
+    </Manifest>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(RA2GameTests)'=='true'">
+    <ClCompile>
+      <OmitFramePointers>false</OmitFramePointers>
+      <PreprocessorDefinitions>RA2_GAME_TESTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(RA2LanTests)'=='true'">
+    <ClCompile>
+      <PreprocessorDefinitions>RA2_LAN_TESTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="tests\game_lan.cpp" Condition="'$(RA2LanTests)'=='true'" />
+    <ClCompile Include="tests\game_driver.cpp;tests\game_checks.cpp;tests\game_models.cpp;tests\focus.cpp" Condition="'$(RA2GameTests)'=='true'" />
+    <ClCompile Include="src\*.cpp" />
+    <ClCompile Include="src\vqalib\*.cpp"><ObjectFileName>$(IntDir)vqalib\</ObjectFileName></ClCompile>
+    <ClCompile Include="src\wpaudio\*.cpp"><ObjectFileName>$(IntDir)wpaudio\</ObjectFileName></ClCompile>
+    <ClInclude Include="include\**\*.h;include\**\*.hh" />
+    <ResourceCompile Include="src\resources\gamemd.rc" />
+  </ItemGroup>
+  <Target Name="PrepareHeaders" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(RA2LanTests)'=='true' and '$(RA2GameTests)'!='true'" Text="RA2LanTests requires RA2GameTests=true for private desktop isolation." />
+    <Error Condition="'$(Platform)' != 'Win32' or !$([System.Text.RegularExpressions.Regex]::IsMatch('$(VCToolsVersion)', '^14\.5[0-9]\.'))" Text="Install the VS 2026 v145 (14.5x) Win32 MSVC toolset with ATL." />
+    <Error Condition="'$(Internal_YY_Thunks_File)' != 'YY_Thunks_for_Win7.obj'" Text="The Win7 YY-Thunks object is required. Restore the NuGet package (msbuild /restore) and check WindowsTargetPlatformMinVersion." />
+    <Message Text="Toolset $(PlatformToolset), $(Internal_YY_Thunks_File), compiler $(VCToolsInstallDir)bin\Hostx64\x86\cl.exe" Importance="High" />
+    <Exec Command="&quot;$(PythonExe)&quot; tools\modern\prepare.py --game-dir &quot;$(RA2GameDir)&quot;" WorkingDirectory="$(ProjectDir)" />
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

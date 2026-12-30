@@ -5,6 +5,7 @@
 
 #include "always.h"
 #include "rawfile.h"
+#include <climits>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -50,22 +51,17 @@ RawFileClass::RawFileClass(char const * filename) :
 // FUNCTION: GAMEMD 0x0065CAC0
 char const * RawFileClass::Set_Name(char const * filename)
 {
-	if (Filename != NULL && Allocated) {
-		free((char *)Filename);
-		Filename = NULL;
-		Allocated = false;
-	}
-
-	if (filename == NULL) return(NULL);
-
-	Bias(0);
-	Filename = strdup(filename);
-	if (Filename == NULL) {
+	// Set_Name(File_Name()) is valid, including for a file inside a MIX.
+	char *copy = filename ? strdup(filename) : nullptr;
+	if (filename && !copy) {
 		Error(ENOMEM, false, filename);
-		return(NULL);
+		return nullptr;
 	}
-	Allocated = true;
-	return(Filename);
+	if (Allocated) free(const_cast<char *>(Filename));
+	Bias(0);
+	Filename = copy;
+	Allocated = copy != nullptr;
+	return Filename;
 }
 
 // FUNCTION: GAMEMD 0x0065CB30
@@ -120,6 +116,22 @@ int RawFileClass::Open(int rights)
 	return(true);
 }
 
+// Keep the logical asset name independent of the archive's OS handle.
+// Reopening or creating an override must never write to the containing MIX.
+bool RawFileClass::Open_Region(char const *path, int offset, int length)
+{
+	if (!path || offset < 0 || length < 0 || offset > INT_MAX - length) return false;
+	RawFileClass file(path);
+	if (!file.Open(READ) || file.Size() < offset + length || file.Seek(offset, SEEK_SET) != offset) return false;
+	Close();
+	Handle = file.Handle;
+	file.Handle = NULL_HANDLE;
+	Rights = READ;
+	BiasStart = offset;
+	BiasLength = length;
+	return true;
+}
+
 // FUNCTION: GAMEMD 0x0065CBF0
 bool RawFileClass::Is_Available(int forced)
 {
@@ -128,9 +140,9 @@ bool RawFileClass::Is_Available(int forced)
 	if (Is_Open()) return(true);
 
 	if (forced) {
-		RawFileClass::Open(READ);
+		if (!RawFileClass::Open(READ)) return false;
 		RawFileClass::Close();
-		return(true);
+		return true;
 	}
 
 	for (;;) {
@@ -187,6 +199,7 @@ int RawFileClass::Read(void * buffer, int size)
 			total += bytesread;
 			if (Game::IsReadingAudioFile) break;
 			Error(GetLastError(), true, Filename);
+			if (!bytesread) break;
 			continue;
 		}
 		buffer = (char *)buffer + bytesread;
@@ -338,8 +351,9 @@ unsigned int RawFileClass::Get_Date_Time(void)
 	if (GetFileInformationByHandle(Handle, &info)) {
 		WORD dosdate;
 		WORD dostime;
-		FileTimeToDosDateTime(&info.ftLastWriteTime, &dosdate, &dostime);
-		return((dosdate << 16) | dostime);
+		if (FileTimeToDosDateTime(&info.ftLastWriteTime, &dosdate, &dostime)) {
+			return (static_cast<unsigned>(dosdate) << 16) | dostime;
+		}
 	}
 	return(0);
 }

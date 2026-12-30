@@ -130,7 +130,6 @@ HRESULT STDMETHODCALLTYPE ParasiteClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) ParasiteClass(NoInitClass());
 		if (GrappleAnim != NULL) {
 			AnimPtrTracker.Add(this);
 		}
@@ -515,10 +514,18 @@ void ParasiteClass::TryInfect(FootClass * target)
 {
 	Clear_Grapple();
 	DamageDeliveryTimer = 0;
+	if (!Owner || !Owner->IsActive) return;
 	if (!CanInfect(target)) {
-		if (!Owner->Unlimbo(Map[Owner->LastAdjacencyCell].Center_Coord(), DIR_N)) {
-			Owner->Delete_Me();
-			return;
+		const Cell previous = Owner->LastAdjacencyCell;
+		if (previous == CELL_NONE || !Map.In_Radar(previous) || !Owner->Unlimbo(Map[previous].Center_Coord(), DIR_N)) {
+			const auto type = Owner->Techno_Type_Class();
+			const Cell origin = previous != CELL_NONE && Map.In_Radar(previous) ? previous : Owner->Get_Cell();
+			const Cell nearby = Map.Nearby_Location(origin, type->Speed, -1, type->MZone, false,
+				Point2D(1, 1), false, false, false, true, CELL_NONE, false, false);
+			if (nearby == CELL_NONE || !Owner->Unlimbo(Map[nearby].Center_Coord(), DIR_N)) {
+				Owner->Delete_Me();
+				return;
+			}
 		}
 		Owner->RemoveSight(false, false, false, NULL);
 		Map.RevealArea3(Coord(Owner->Position), Owner->LastSightRange - 3, Owner->LastSightRange + 2, false);

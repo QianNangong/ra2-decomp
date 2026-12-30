@@ -17,8 +17,8 @@ CStreamClass::CStreamClass(void) :
 	IsWriting(false),
 	CurOffset(0),
 	DataBuffer(new unsigned char[BUFFER_SIZE]),
-	StreamBuffer(new unsigned char[BUFFER_SIZE]),
-	LZODictionary(new unsigned char[BUFFER_SIZE])
+	StreamBuffer(new unsigned char[COMPRESSED_CAPACITY]),
+	LZODictionary(new unsigned char[BUFFER_SIZE]())
 {
 	BlockHead.CompSize = BUFFER_SIZE - 1;
 }
@@ -31,11 +31,11 @@ CStreamClass::~CStreamClass(void)
 		Unlink_Stream(unk);
 	}
 
-	delete [] LZODictionary;
+	delete [] static_cast<unsigned char *>(LZODictionary);
 	LZODictionary = NULL;
-	delete [] DataBuffer;
+	delete [] static_cast<unsigned char *>(DataBuffer);
 	DataBuffer = NULL;
-	delete [] StreamBuffer;
+	delete [] static_cast<unsigned char *>(StreamBuffer);
 	StreamBuffer = NULL;
 }
 
@@ -94,42 +94,31 @@ HRESULT CStreamClass::Link_Stream(IUnknown *stream)
 		return(E_FAIL);
 	}
 
-	HRESULT hr = stream->QueryInterface(__uuidof(IStream), (void **)&stream);
-	if (FAILED(hr)) {
-		StreamPtr.Attach(NULL, false);
-	} else {
-		StreamPtr.Attach((IStream *)stream, false);
-	}
-
-	if (FAILED(hr) && (hr != E_NOINTERFACE)) {
-		_com_issue_error(hr);
-	}
-
-	return(S_OK);
+	IStream *target = nullptr;
+	const HRESULT hr = stream->QueryInterface(IID_IStream, reinterpret_cast<void **>(&target));
+	if (FAILED(hr)) return hr;
+	StreamPtr.Attach(target, false);
+	CurOffset = 0;
+	IsReading = false;
+	IsWriting = false;
+	return S_OK;
 }
 
 // FUNCTION: GAMEMD 0x004A2AB0
 HRESULT CStreamClass::Unlink_Stream(IUnknown **stream)
 {
-	Compress();
-
-	if (StreamPtr == NULL) {
-		return(E_FAIL);
+	if (stream) *stream = nullptr;
+	if (!StreamPtr) return E_FAIL;
+	if (IsWriting) {
+		const HRESULT hr = Commit(STGC_DEFAULT);
+		if (FAILED(hr)) return hr;
 	}
-
-	if (stream != NULL) {
+	if (stream) {
 		StreamPtr->AddRef();
 		*stream = StreamPtr;
 	}
-
-	HRESULT hr = StreamPtr->Commit(0);
-	if (SUCCEEDED(hr)) {
-		StreamPtr.Release();
-	} else {
-		return(hr);
-	}
-
-	return(S_OK);
+	StreamPtr.Release();
+	return S_OK;
 }
 
 // FUNCTION: GAMEMD 0x004A2B60
@@ -187,7 +176,8 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 			return(hr);
 		}
 
-		if (read != sizeof(BlockHead)) {
+		if (read != sizeof(BlockHead) || BlockHead.CompSize < 3 || BlockHead.CompSize > COMPRESSED_CAPACITY
+				|| !BlockHead.UncompSize || BlockHead.UncompSize > BUFFER_SIZE) {
 			return(E_FAIL);
 		}
 
@@ -202,8 +192,10 @@ HRESULT CStreamClass::Read(void *pv, ULONG cb, ULONG *pcbRead)
 		}
 		lzo_byte *out = (lzo_byte *)DataBuffer;
 		lzo_byte *in = (lzo_byte *)StreamBuffer;
-		unsigned int out_len = BUFFER_SIZE;
-		lzo1x_decompress(in, inlen, out, &out_len, 0);
+		unsigned int out_len = BlockHead.UncompSize;
+		if (lzo1x_decompress(in, inlen, out, &out_len, nullptr) != LZO_E_OK || out_len != BlockHead.UncompSize) {
+			return E_FAIL;
+		}
 		CurOffset = BlockHead.UncompSize;
 	}
 
@@ -323,7 +315,9 @@ HRESULT CStreamClass::CopyTo(IStream *pstm, ULARGE_INTEGER cb, ULARGE_INTEGER *p
 // FUNCTION: GAMEMD 0x004A2EE0
 HRESULT CStreamClass::Commit(DWORD grfCommitFlags)
 {
-	return(StreamPtr->Commit(grfCommitFlags));
+	if (!StreamPtr) return E_FAIL;
+	const HRESULT hr = Compress();
+	return FAILED(hr) ? hr : StreamPtr->Commit(grfCommitFlags);
 }
 
 // FUNCTION: GAMEMD 0x004A2F10
@@ -360,9 +354,11 @@ HRESULT CStreamClass::Clone(IStream **ppstm)
 HRESULT CStreamClass::Compress(void *in_buffer, ULONG length)
 {
 	HRESULT hr;
-	unsigned int out_len = length;
-	lzo1x_1_compress((lzo_byte *)in_buffer, length, (lzo_byte *)StreamBuffer, &out_len, (lzo_byte *)LZODictionary);
-	BlockHead.UncompSize = BUFFER_SIZE;
+	if (!StreamPtr || !in_buffer || !length || length > BUFFER_SIZE) return E_INVALIDARG;
+	unsigned int out_len = COMPRESSED_CAPACITY;
+	if (lzo1x_1_compress((lzo_byte *)in_buffer, length, (lzo_byte *)StreamBuffer,
+			&out_len, (lzo_byte *)LZODictionary) != LZO_E_OK || out_len > COMPRESSED_CAPACITY) return E_FAIL;
+	BlockHead.UncompSize = length;
 	length = 0;
 	BlockHead.CompSize = out_len;
 
@@ -389,9 +385,9 @@ HRESULT CStreamClass::Compress(void)
 		if (StreamPtr == NULL) {
 			return(E_FAIL);
 		}
-		if (CurOffset > 0) {
-			return(Compress(DataBuffer, CurOffset));
-		}
+		const HRESULT hr = Compress(DataBuffer, CurOffset);
+		if (SUCCEEDED(hr)) CurOffset = 0;
+		return hr;
 	}
 	return(S_OK);
 }

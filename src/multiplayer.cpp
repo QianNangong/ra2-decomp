@@ -278,6 +278,7 @@ int MultiplayerGameMode::FirstValidMapIndex(void)
 	int count = Session.Scenarios.Count();
 	for (int i = 0; i < count; i++) {
 		MultiMission * map = Session.Scenarios[i];
+		if (!map) continue;
 		bool valid;
 		if (map->Is_Random_Map()) {
 			valid = AreRandomMapsAllowed();
@@ -297,6 +298,7 @@ int MultiplayerGameMode::FirstValidMapIndex(void)
 // FUNCTION: GAMEMD 0x005D63E0
 bool MultiplayerGameMode::IsMapAllowed(MultiMission const * map)
 {
+	if (!map) return false;
 	if (map->Is_Random_Map()) {
 		return(AreRandomMapsAllowed());
 	}
@@ -338,11 +340,13 @@ void MultiplayerGameMode::DrawTeamDropdown(HWND hwnd, DynamicVectorClass<MultiMi
 	SendMessage(hwnd, LB_RESETCONTENT, 0, 0);
 	for (int i = 0; i < maps->Count(); i++) {
 		MultiMission const * entry = (*maps)[i];
-		int item = SendMessage(hwnd, OD_ADDSTRINGW, 0, (LPARAM)entry);
+		if (!entry) continue;
+		int item = SendMessage(hwnd, OD_ADDSTRINGW, 0, (LPARAM)entry->Description());
+		if (item < 0) continue;
+		SendMessage(hwnd, LB_SETITEMDATA, item, (LPARAM)entry);
 		if (entry == map) {
 			SendMessage(hwnd, LB_SETCURSEL, item, 0);
 		}
-		SendMessage(hwnd, LB_SETITEMDATA, item, (LPARAM)entry);
 	}
 }
 

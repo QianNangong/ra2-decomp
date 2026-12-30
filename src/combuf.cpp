@@ -160,12 +160,13 @@ int CommBufferClass::Queue_Send(void *buf, int buflen, void *extrabuf,
 	int i;
 	int index;
 
-	if (SendCount==MaxSend || buflen > MaxPacketSize) {
+	if (!buf || buflen <= 0 || extralen < 0 || extralen > MaxExtraSize || (extralen && !extrabuf)) return 0;
+	if (SendCount == MaxSend || buflen > MaxPacketSize) {
 		if (SendCount==MaxSend) {
 			DebugString("Queue_Send - No room in send queue\n");
 			return(0);
 		}
-		DebugString("buflen > MaxPacketSize by %d bytes\n", MaxPacketSize - buflen);
+		DebugString("buflen > MaxPacketSize by %d bytes\n", buflen - MaxPacketSize);
 		return(0);
 	}
 
@@ -212,9 +213,9 @@ int CommBufferClass::UnQueue_Send(void *buf, int *buflen, int index,
 {
 	int i;
 
-	if (SendCount==0 || SendQueue[SendIndex[index]].IsActive==0) {
-		return(0);
-	}
+	auto *queued = Get_Send(index);
+	if (!queued || (buf && (!buflen || *buflen < queued->BufLen)) ||
+		(extrabuf && (!extralen || *extralen < queued->ExtraLen))) return 0;
 
 	if (buf!=NULL) {
 		memcpy(buf,SendQueue[SendIndex[index]].Buffer,
@@ -222,7 +223,7 @@ int CommBufferClass::UnQueue_Send(void *buf, int *buflen, int index,
 		(*buflen) = SendQueue[SendIndex[index]].BufLen;
 	}
 
-	if (extrabuf!=NULL && extralen!=NULL) {
+	if (extrabuf && extralen && queued->ExtraLen) {
 		memcpy(extrabuf,SendQueue[SendIndex[index]].ExtraBuffer,
 			SendQueue[SendIndex[index]].ExtraLen);
 		(*extralen) = SendQueue[SendIndex[index]].ExtraLen;
@@ -254,7 +255,7 @@ int CommBufferClass::UnQueue_Send(void *buf, int *buflen, int index,
 // FUNCTION: GAMEMD 0x0048B720
 SendQueueType * CommBufferClass::Get_Send(int index)
 {
-	if (SendQueue[SendIndex[index]].IsActive==0) {
+	if (index < 0 || index >= SendCount || !SendQueue[SendIndex[index]].IsActive) {
 		return(NULL);
 	}
 	else {
@@ -269,7 +270,8 @@ int CommBufferClass::Queue_Receive(void *buf, int buflen, void *extrabuf,
 	int i;
 	int index;
 
-	if (ReceiveCount==MaxReceive || buflen > MaxPacketSize) {
+	if (!buf || buflen <= 0 || extralen < 0 || extralen > MaxExtraSize || (extralen && !extrabuf)) return 0;
+	if (ReceiveCount == MaxReceive || buflen > MaxPacketSize) {
 		return(0);
 	}
 
@@ -315,9 +317,9 @@ int CommBufferClass::UnQueue_Receive(void *buf, int *buflen, int index,
 {
 	int i;
 
-	if (ReceiveCount==0 || ReceiveQueue[ReceiveIndex[index]].IsActive==0) {
-		return(0);
-	}
+	auto *queued = Get_Receive(index);
+	if (!queued || (buf && (!buflen || *buflen < queued->BufLen)) ||
+		(extrabuf && (!extralen || *extralen < queued->ExtraLen))) return 0;
 
 	if (buf!=NULL) {
 		memcpy(buf,ReceiveQueue[ReceiveIndex[index]].Buffer,
@@ -325,7 +327,7 @@ int CommBufferClass::UnQueue_Receive(void *buf, int *buflen, int index,
 		(*buflen) = ReceiveQueue[ReceiveIndex[index]].BufLen;
 	}
 
-	if (extrabuf!=NULL && extralen!=NULL) {
+	if (extrabuf && extralen && queued->ExtraLen) {
 		memcpy(extrabuf,ReceiveQueue[ReceiveIndex[index]].ExtraBuffer,
 			ReceiveQueue[ReceiveIndex[index]].ExtraLen);
 		(*extralen) = ReceiveQueue[ReceiveIndex[index]].ExtraLen;
@@ -349,7 +351,7 @@ int CommBufferClass::UnQueue_Receive(void *buf, int *buflen, int index,
 // FUNCTION: GAMEMD 0x0048B9E0
 ReceiveQueueType * CommBufferClass::Get_Receive(int index)
 {
-	if (ReceiveQueue[ReceiveIndex[index]].IsActive==0) {
+	if (index < 0 || index >= ReceiveCount || !ReceiveQueue[ReceiveIndex[index]].IsActive) {
 		return(NULL);
 	}
 	else {

@@ -18,6 +18,8 @@
 #include "tracker.h"
 #include "trim.h"
 #include "vector.h"
+#include "ra2enums.h"
+#include "savearchive.h"
 
 #include <cstdio>
 
@@ -76,7 +78,7 @@ void ScriptClass::Compute_CRC(CRCEngine &crc) const
 // FUNCTION: GAMEMD 0x00691500
 TeamMissionClass ScriptClass::Get_Current_Mission(void)
 {
-	if (CurrentLineNumber == -1) {
+	if (!Has_Missions_Remaining()) {
 		return(TeamMissionClass(TMISSION_NONE, 0));
 	}
 	return(Class->MissionList[CurrentLineNumber]);
@@ -85,7 +87,7 @@ TeamMissionClass ScriptClass::Get_Current_Mission(void)
 // FUNCTION: GAMEMD 0x00691540
 TeamMissionClass ScriptClass::Get_Next_Mission(void)
 {
-	if (CurrentLineNumber + 1 >= Class->MissionCount) {
+	if (!Class || CurrentLineNumber < -1 || CurrentLineNumber >= Class->MissionCount - 1) {
 		return(TeamMissionClass(TMISSION_NONE, 0));
 	}
 	return(Class->MissionList[CurrentLineNumber + 1]);
@@ -101,6 +103,7 @@ bool ScriptClass::Stop_Script(void)
 // FUNCTION: GAMEMD 0x006915A0
 bool ScriptClass::Set_Line(int linenum)
 {
+	if (!Class || linenum < -1 || linenum >= Class->MissionCount) return false;
 	CurrentLineNumber = linenum;
 	return(true);
 }
@@ -108,6 +111,7 @@ bool ScriptClass::Set_Line(int linenum)
 // FUNCTION: GAMEMD 0x006915B0
 bool ScriptClass::Next_Mission(void)
 {
+	if (!Class || CurrentLineNumber >= Class->MissionCount) return false;
 	CurrentLineNumber++;
 	return(Has_Missions_Remaining());
 }
@@ -115,7 +119,48 @@ bool ScriptClass::Next_Mission(void)
 // FUNCTION: GAMEMD 0x006915D0
 bool ScriptClass::Has_Missions_Remaining(void)
 {
-	return((unsigned)CurrentLineNumber < (unsigned)Class->MissionCount);
+	return Class && unsigned(CurrentLineNumber) < unsigned(Class->MissionCount);
+}
+
+bool ScriptTypeClass::Requires_Enemy_Reachability() const
+{
+	// A purely defensive or support script never attempts to cross the
+	// map. Replacement scripts and teams can introduce movement later.
+	if (MissionCount <= 0 || MissionCount > MAX_TEAM_MISSIONS) return true;
+	for (int i = 0; i < MissionCount; ++i) {
+		const auto &step = MissionList[i];
+		switch (step.Mission) {
+		case TMISSION_ATTACK:
+		case TMISSION_ATT_WAYPT:
+		case TMISSION_MOVE:
+		case TMISSION_MOVECELL:
+		case TMISSION_SPY:
+		case TMISSION_PATROL:
+		case TMISSION_SCRIPT:
+		case TMISSION_TEAMCHANGE:
+		case TMISSION_ATTACK_BUILDING_WITH_PROPERTY:
+		case TMISSION_MOVETO_BUILDING_WITH_PROPERTY:
+		case TMISSION_SCOUT:
+		case TMISSION_MOVE_TO_ENEMY_APPROACH:
+		case TMISSION_ATT_WAYPT_BUILDING:
+			return true;
+		case TMISSION_DO:
+			switch (step.Data.Mission) {
+			case MISSION_ATTACK:
+			case MISSION_MOVE:
+			case MISSION_QMOVE:
+			case MISSION_HUNT:
+			case MISSION_PATROL:
+			case MISSION_ATTACK_MOVE:
+				return true;
+			}
+			break;
+		default:
+			if (unsigned(step.Mission) >= TMISSION_COUNT) return true;
+			break;
+		}
+	}
+	return false;
 }
 
 // FUNCTION: GAMEMD 0x006915F0
@@ -131,8 +176,6 @@ HRESULT STDMETHODCALLTYPE ScriptClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) ScriptClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 
 		result = S_OK;
@@ -157,6 +200,7 @@ ScriptTypeClass::ScriptTypeClass(char const *name) :
 	Scope(SCOPE_LOCAL),
 	MissionCount(0)
 {
+	for (auto &mission : MissionList) mission = TeamMissionClass(TMISSION_NONE, 0);
 	ScriptTypes.Add(this);
 	HeapID = ScriptTypes.ID(this);
 }
@@ -284,13 +328,9 @@ HRESULT STDMETHODCALLTYPE ScriptTypeClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x00691D90
 HRESULT STDMETHODCALLTYPE ScriptTypeClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) ScriptTypeClass(NoInitClass());
-
-		result = S_OK;
-	}
-	return(result);
+	HRESULT hr = BASECLASS::Load(stream);
+	if (SUCCEEDED(hr) && unsigned(MissionCount) > MAX_TEAM_MISSIONS) return save::Error(stream);
+	return hr;
 }
 
 // FUNCTION: GAMEMD 0x00691DE0

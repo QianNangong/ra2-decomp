@@ -68,7 +68,7 @@ class SpawnManagerClass : public AbstractClass
 
 		void KillNodes(void);
 		bool UpdateTarget(void);
-		void UnlinkPointer(AbstractClass * ptr);
+		void UnlinkPointer(AbstractClass * ptr, bool removed = false);
 		void SetTarget(AbstractClass * target);
 		void ResetTarget(void);
 		int CountLaunchingSpawns(void);

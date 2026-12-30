@@ -62,6 +62,8 @@ class InfantryClass : public FootClass
 		virtual void Compute_CRC(CRCEngine &) const override;
 		virtual bool Is_Ready_To_Random_Animate(void) const override;
 		virtual int What_Weapon_Should_I_Use(AbstractClass * target) const override;
+		virtual WeaponDataStruct const * GetDeployWeapon(void) const override;
+		int Deploy_Weapon_Index(AbstractClass * target) const;
 		virtual bool Ready_To_Commence(void) const override;
 		virtual void On_Movement_Stopped(void) override;
 		virtual void const * Get_Image_Data(void) const override;
@@ -171,6 +173,7 @@ class InfantryClass : public FootClass
 
 	private:
 
+		void Scatter_Impl(Coord const & threat, bool forced, bool nokidding, bool process_now);
 		static DoStruct const MasterDoControls[];
 
 		static char const * const INI_Name;

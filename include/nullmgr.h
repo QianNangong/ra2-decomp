@@ -63,6 +63,18 @@ class NullModemClass : public ConnManClass
 		int Send_Message (void *buf, int buflen, int ack_req = 1);
 		int Get_Message (void *buf, int *buflen);
 
+		template<class Packet>
+		int Get_Message(Packet *buf, int *buflen)
+		{
+			if (!buf || !buflen) return 0;
+			*buflen = sizeof(Packet);
+			if (!Get_Message(static_cast<void *>(buf), buflen)) return 0;
+			if (*buflen < int(sizeof(buf->Command))) return 0;
+			memset(reinterpret_cast<char *>(buf) + *buflen, 0, sizeof(Packet) - *buflen);
+			buf->Name[sizeof(buf->Name) - 1] = 0;
+			return 1;
+		}
+
 		virtual int Send_Private_Message (void *buf, int buflen,
 			int ack_req = 1, int = CONNECTION_NONE) override
 			{return(Send_Message(buf,buflen,ack_req));}

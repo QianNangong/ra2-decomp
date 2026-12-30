@@ -55,7 +55,7 @@ bool HashString::operator != (HashString const & that)
 // FUNCTION: GAMEMD 0x004F4D80
 bool operator==(HashString const & a, HashString const & b)
 {
-	return a == b;
+	return strcmp(a.Str, b.Str) == 0;
 }
 
 // FUNCTION: GAMEMD 0x004F4D90

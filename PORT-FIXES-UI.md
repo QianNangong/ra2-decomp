@@ -1,0 +1,125 @@
+# 显示、地图和联机修复
+
+参考版本为 [Antares 9ae89e3](https://github.com/Phobos-developers/Antares/tree/9ae89e3296ac726b48863c634ea331e19eccf405) 和 [Phobos 34989b8](https://github.com/Phobos-developers/Phobos/tree/34989b89e98b7f20b80d896488457899657335cf)。下面列出在此源码中找到的对应缺陷。修复直接写入游戏与文件读写逻辑，运行时无需扩展 DLL 或地址钩子。
+
+## 窗口、输入和界面
+
+- [Phobos 规划节点悬停修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp#L2816-L2838) 对应 `planmgr.cpp`。规划模式下，鼠标停在原节点时也会根据当前选择重新判断节点是否可用。只有悬停目标改变时才输出节点日志。
+- `-WIN` 窗口可以跨显示器拖动，主窗口移动时沿用 Windows 提供的矩形。恢复窗口位置和更改尺寸时使用所在显示器的工作区，支持左侧、上方显示器的负坐标。缩放后按游戏坐标查找子控件，鼠标移出按钮后在黑边松开会取消点击。
+- 单人战役和遭遇战切换到其他应用时打开暂停菜单，保留原有的音频、计时器和影片暂停流程。切回游戏后要点“继续”才恢复对局。联机失焦不打开本地暂停菜单，主循环继续处理网络消息和推进游戏帧。
+- 保留 `RA2MD.INI` 的 `[Video]` 分辨率，`Windowed=yes` 或 `-WIN` 进入窗口模式。`-1366x768` 等命令行分辨率优先。画面最小为 640×480，两个方向各不超过 4096，缺值或越界时回退到 800×600。自定义尺寸出现在设置列表中。窗口过大时按当前显示器工作区缩放，退出对局时单边尺寸变化也恢复菜单布局。
+- [Antares 的分辨率与鼠标修正](https://github.com/Phobos-developers/Antares/blob/9ae89e3296ac726b48863c634ea331e19eccf405/src/Misc/Bugfixes.cpp) 对应 `mainopt.cpp` 和 `mouse.cpp`。菜单与游戏内设置共用分辨率列表，修正六组动画光标的起始帧和帧数。两种窗口模式都由 Direct2D 1.0 按原比例、最近邻采样显示。输入按实际显示区域换算，留黑区域不接受按下事件。
+- [Antares 的侧栏提示长度修正](https://github.com/Phobos-developers/Antares/blob/9ae89e3296ac726b48863c634ea331e19eccf405/src/Misc/Bugfixes.Buffer.cpp) 对应 `sidebar.cpp`，避免长文本覆盖提示缓冲区。启动图和光标按资源所有权释放，借用的 MIX 数据由缓存管理。
+- [Phobos 的菜单与光标修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp) 对应 `mouse.cpp`、`wwmous.cpp`、`scroll.cpp`、`building.cpp`、`house.cpp`、`object.cpp`、`techno.cpp`。车辆叠在墙面时禁止出售，防空建筑显示攻击光标。只有建筑放置成功才清理侧栏快捷键引用，转属或在地图外销毁对象时刷新侧栏。空对象上的成员调用改用静态入口。
+- [Phobos 侧栏坐标](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Side/Hooks.SidebarGDIPositions.cpp) 和 [触发动作](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/TAction/Hooks.cpp) 对应 `radar.cpp` 和 `movie.cpp`。雷达与侧栏影片遵循阵营位置。动作 100 和 117 可在非战役模式播放影片。战役和遭遇战允许暂停，联机时避免单方解码进度暂停对局。
+
+## 地图、颜色与特效
+
+- [Antares 小地图修正](https://github.com/Phobos-developers/Antares/blob/9ae89e3296ac726b48863c634ea331e19eccf405/src/Misc/Bugfixes.Minimap.cpp)、[Phobos 预览修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.UI.cpp) 和 [地形显示](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/TerrainType/Hooks.cpp) 对应 `preview.cpp`、`preview_codec.cpp`、`radar.cpp`、`cell.cpp` 和 `terrtype.cpp`。地图中 PreviewPack 可位于 Map 之后。预览检查尺寸、起点与压缩块边界，雷达锁成对释放，并遵守地形的 RadarInvisible。
+- [Phobos 激光](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.LaserDraw.cpp)、[轨道炮](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Techno/Hooks.WeaponEffects.cpp) 和 [空袭标识](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Techno/Hooks.Airstrike.cpp) 对应 `laser.cpp`、`techno.cpp`。阵营色激光根据厚度衰减，建筑副武器使用实际开火武器的激光参数。轨道炮尊重建筑瞄准偏移与桥面高度，空袭指示线按较高端点决定深度。
+- [Phobos 波束修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp#L1885-L1947) 对应 `polygon.cpp` 和 `wave.cpp`。声波和磁力束在发射点与目标水平重合时跳过该帧绘制，避免方向计算除以零。光栅化拒绝纵向折返的轮廓。长距离波束超过查表范围时按原函数求值，声波采样始终保留三像素边界，包括深度缓冲区滚动回绕时。
+- `techno.cpp` 中的体素绘制跳过动画中零缩放的图层。建筑地基等到建造完成再绘制。
+
+### 32 位光束与空中阴影
+
+- `src/radbeam.cpp` 用完整的 `Pixel32` 传递辐射、超时空和磁力光束颜色。`src/radbeam_shape.cpp` 按完整距离分段，避免短距离除零、长距离平方溢出及逐段舍入造成的终点偏移。不再编译没有调用方的旧 RGB555 输出转换。VQA 里的 RGB555 和素材里的索引色只用于解码，彩色画布始终使用每像素四字节。
+- `src/dsurface.cpp` 修复横向光束按两字节写入、强光溢出串色、抗锯齿交换相邻像素的问题。每个采样点单独读取对应的深度、亮度和背景，裁剪后仍按原线段插值。亮度 127 保持原色，拖尾透明度按 0 至 255 换算。微弱的红绿蓝分量也能参与叠加。
+- 按 [Phobos 的飞行单位投影](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp#L2917-L2935)、[飞行兵过桥](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp#L1429-L1450) 和 [火箭俯仰角](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/TechnoType/Hooks.MatrixOp.cpp#L995-L1021) 调整阴影。飞机和火箭直接投影到地面或桥面，绘制期间不再改写对象高度和占格状态。非飞机单位使用 Fly 时保留自身离地偏移。喷气单位跨桥时检查桥向和相邻桥面，位于桥下时仍投影到地面。
+- 按 [Phobos 的抬升阴影修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp#L2212-L2225) 和 [机身倾斜修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/TechnoType/Hooks.MatrixOp.cpp#L402-L447)，被磁力武器抬升的载具暂不复用悬浮高度缓存，喷气单位机身与阴影按当前倾角更新。`TiltCrashJumpjet` 在坠落状态生效，不再阻止正常飞行时显示倾斜。
+
+`tests/display.cpp` 的 `CheckBeams` 已实测光束首尾、裁剪深度、水平与垂直光束、反向线段、独立滚动的深度和亮度缓冲、抗锯齿相邻点遮挡、单通道保留、高亮饱和、半透明拖尾和弱光。上述空中阴影代码已通过 v145 x86 编译，暂未逐帧核对过桥、抬升和火箭转向的实景。
+
+### 调色板、光照与体素
+
+- 参考 [Phobos 的场景光照](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Scenario/ScenarioLightingState.cpp) 和 [光源变化检查](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp)。`light.cpp`、`lightcalc.cpp`、`isotype.cpp`、`cell.cpp` 和 `taction.cpp` 分开保存相对色调与亮度。重染地图时保留局部光源，合并同地格的辐射更新，释放已无引用的地形转换器。核爆和心灵控制器的高度光照也用于飞机。
+- 参考 [Phobos 的变色逻辑](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Techno/Hooks.Tint.cpp)、[墙体绘制](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/OverlayType/Hooks.cpp) 和 [矿脉调色板](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.VeinholeMonster.cpp)。车辆、步兵和伪装目标优先采用对应类型的调色板。墙体按所属方换色，缺少自定义调色板时继续使用默认方案。空袭着色只用于目标，铁幕和力场护盾分别选色。建筑动画保存所属建筑引用，飞行单位的附着动画随其改变图层，部署动画的影子落在地面。
+- 参考 [Phobos 的半透明混色](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/BlittersFix.cpp) 和 [体素照明修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp)。普通及 RLE 精灵混色按 RGB 通道分别计算，25%、50%、75% 三档均避免相同颜色越混越暗。体素弹丸与动画使用车辆相同的双光源计算，体素弹丸支持 `AnimPalette` 及 `FirersPalette`。
+- 车辆部件和缓存仅保存素材索引。车体、炮塔与炮管合并后一次换色为 32 位。已修复向单字节索引行写入四字节像素引起的战车条纹。RLE 缓存按每行实际压缩长度预留空间，空间不足时回滚整项，透明段与深度遮罩保持同步。
+
+### 动画、伪装和资源生命周期
+
+- 参考 [Phobos 的维修与出售模式](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/House/Hooks.cpp)。玩家只剩不计入建筑总数的科技建筑时，也可以切换维修或出售。观察者和已失败的玩家不能开启这两种模式。每个目标仍沿用原有的维修、出售资格检查。
+- 参考 [Phobos 的飞行步兵阴影修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp)。飞行步兵处于隐形、进入隐形、解除隐形三种状态时都不画额外的地面阴影。编译时检查这三种状态及正常飞行和落地两种情况。
+- Bink 标题动画可能先收到重绘消息，再收到第一帧的播放定时器。`bfiofile2.cpp` 现在先解码到 32 位缓冲区，再显示画面。重绘只复用最近解码的完整帧，跳转和循环时清除缓存及字幕进度，避免首次绘制读取尚未解码的 YUV 数据。
+- 参考 [Phobos 的炮塔位置](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Unit/Hooks.cpp)、[炮管动画](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Misc/Hooks.BugFixes.cpp) 和 [音效设置](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Rules/Body.cpp)。SHP 战车按车体朝向应用原有的单值 `TurretOffset`，炮塔起始帧取决于车体朝向数和行走帧数。地图覆盖单位配置时保留独立炮管动画。侧栏部署读取 `[AudioVisual]` 下的 `DeploySound`。
+- 参考 [Phobos 的伪装与降落伞](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Techno/Hooks.cpp) 和 [军衔图标](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Techno/Body.Visuals.cpp)。按可见外形和阵营显示军衔，伪装成树的车辆不会向敌方泄露军衔。观察者以及能看见伪装闪烁的玩家保留真实单位标记。`[General]` 支持 `EnemyInsignia` 和 `DisguiseBlinkingVisibility`，后者可按国家覆盖。被超时空武器攻击的单位会在鼠标移开后收起血条。
+- 参考 [Phobos 的尾迹](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/Anim/Hooks.cpp) 和 [体素动画坐标](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/VoxelAnim/Hooks.cpp)。尾迹继承动画、飞机或弹丸的所属方，体素动画使用当前位置生成尾迹。弹丸保留开火时的阵营引用，开火单位离场后仍能为尾迹和降落伞换色。降落伞使用 `ShouldUseCellDrawer=no` 时保留动画本身的调色板。
+- 参考 [Phobos 的地形缓存修正](https://github.com/Phobos-developers/Phobos/blob/34989b89e98b7f20b80d896488457899657335cf/src/Ext/TerrainType/Body.cpp)。地形、建筑、图标和选择标记区分共享 SHP 与自行读取的文件缓冲区。载入时校验 SHP 帧目录，重启任务时由缓存统一释放共享对象。存档不再写入本进程的图像所有权标记。地形与建筑复用同一套占地表，修正 3×5、4×2 等占地尺寸缺少结束标记的问题。
+
+- 地形配置 `Foundation=0x0` 使用空的占地列表。非剧院覆盖物也可以按需载入 SHP。任务选择界面的多个字体实例分别持有各自的调色板转换器，避免销毁一个实例后影响另一个实例。建筑深度图 `BUILDNGZ.SHA` 在私有副本中校正深度，保留原始缓存数据。
+
+## 文件和联机
+
+- [Antares 的长列表、触发器和字符串表修正](https://github.com/Phobos-developers/Antares/blob/9ae89e3296ac726b48863c634ea331e19eccf405/src/Misc/Bugfixes.Buffer.cpp) 对应 `ini_text.cpp`、`ini.cpp`、`ccini.cpp`、`findmake.h`、`trigtype.cpp`、`tevent.cpp`、`taction.cpp` 和 `csf_reader.h`。动态读取完整行、末行及长列表。触发器检查项数和字段完整性，避免负计数死循环或部分初始化。CSF 一次读取，标签、文本、附加值及各长度均校验后再生效。
+- 本次迁移另修正了 LZO 块读写、压缩流尾块和联机文件分块的长度处理。`combuf.cpp`、`connect.cpp`、`ipxgconn.cpp` 在拷贝前检查容量和排队索引。`sendfile.cpp` 检查来源、文件名、超时、重复确认及块号，完整写入临时文件后替换目标。
+- 原版地图继续使用 RGB 三字节 PreviewPack。新版之间使用 RMP2 格式的 32 位缩略图与 RFT2 文件说明。每块最多 192 字节，16 位块号最多容纳 65,536 块。联机须使用相同新版。
+
+## 复查
+
+`python tools/modern/smoke.py --mode logic` 在对局中将玩家的计数建筑数临时设为零，切换维修、出售和旁观状态，并检查失败方无法进入出售模式。规划检查固定鼠标命中的节点，切换到使用其他计划的单位再恢复选择，验证悬停状态随之失效和恢复。
+
+`tests/display.cpp` 的波束测试使用六顶点轮廓，覆盖发射点与目标水平重合时的折返形状、跨越画面顶边的有效形状及不可表示的右边界。测试检查输出行数与缓冲区末尾的哨兵值。
+
+本机 v145 x86 已通过 `tests/check_display.ps1` 和 `--mode logic`。后者使用场景内两辆车验证节点悬停状态，日志包含 `TEST planning hover after selection change passed`。波束用例直接检查扫描行生成，尚未用实战录像复现移动目标与发射点恰好重合的画面。
+
+`python tools/modern/smoke.py --mode movies` 使用实际游戏影片。测试在播放定时器前强制重绘，检查前五帧是否出现整帧绿色，且正常播放完两段影片。启动资源检查还会反复装卸 `PIPS.SHP`，测试截断文件、全部 22 类占地和伪装可见性配置。
+
+窗口和焦点回归使用 `python tools/modern/smoke.py --mode focus`。加 `--borderless` 检查无边框模式，加 `--skirmish` 检查遭遇战。测试在独立的 Windows 桌面中向游戏窗口发送移动、重复失焦和恢复消息，检查菜单、捕获状态、音频锁、计时器及帧推进，并生成 `unfocused.png`。多屏用例传入跨屏、负坐标及主屏右侧和下方的矩形，实际物理显示器之间的拖动仍需在相应设备上复查。
+
+在已生成依赖头文件的 v145 x86 开发者终端运行 `pwsh -NoProfile -File tests/check_display.ps1`。测试覆盖隐藏窗口 Direct2D 显示和调整大小、像素混色、视频行解码、深度与遮罩、视口与鼠标坐标、INI 长行、CSF、压缩和联机分块。SHP 读图测试覆盖截断的帧目录、负偏移、越界像素和未对齐的 RLE 行长度字段。
+
+显示测试逐一核对 65,536 对分量在三档透明度下的结果，比较 513 像素宽的原始及 RLE 行在裁剪、遮罩和深度读写下的输出，验证 256 个索引压缩后占用 386 字节的缓存边界。另检查地图重染时的亮度归一化、光源衰减、波形多边形、无效分辨率和超大窗口。盟军首关实测已复查原先显示为彩条的九辆车。
+
+运行 `python tests/check_map_previews.py` 会从工作区的游戏目录只读读取 MULTI.MIX、multimd.mix、language.mix 和 langmd.mix。也可用第一个参数指定游戏目录。资源通过内存传给测试程序。
+
+本机已验证 269 张地图预览及缩略图往返、9,690 条原版 CSF 标签、2,500 项长列表、跨 64 KiB 的压缩流和异常输入。UDP 回环测试使用真实的游戏包结构与消息队列，逆序传输 84 块、16,125 字节的缩略图并核对像素，另检查重复块、截断块和容量不足。该测试未覆盖双机对局、串口硬件、真实 Windows 7 或所有地图与特效的逐帧画面对照。
+
+## 暂停菜单、确认框和滑块
+
+- `src/ownrdraw.cpp` 按命令 ID 排列局内右栏，避免系统字体改变对话框单位后按钮叠在一起。战役和遭遇战有五个上方按钮，继续任务在底部。设置、存读档和退出确认页将可见的内容作为一组放到左侧面板中央，隐藏控件不占布局空间。
+- `src/txtlabel2.cpp` 在原生尺寸保留对应的 SHP，宽屏保留金属边框厚度和阵营徽标的长宽比，扩展背景并补齐底栏。主菜单逻辑画面固定 800×600。各类弹窗使用自己的模板尺寸和当前阵营的 SHP 计算位置，按钮点击范围与图像一致。
+- `src/ownrdraw.cpp` 的滑块按当前控件宽度重算拖柄，数值区单独留出 50 像素。按下后保存抓取点，使用换算后的鼠标消息更新数值，拖出边界取最小或最大值，松开或失去捕获立即结束。资金按规则的下限和步进换算。开局时 `src/skirmish.cpp` 将界面速度反向映射到游戏计时档位。
+- `src/options.cpp` 按完整类别名归类快捷键，初始选中第一条命令并显示相应说明和快捷键。`src/loaddlg.cpp` 在显示前隐藏只适用于局内的提示，按列表实际宽度给存档名称、遭遇战标记、本地日期和时间留出空间。新建存档位置始终排第一，即使已有档案的时间戳晚于当前时间。
+- `python tools/modern/smoke.py --mode menus --skirmish --resolution 1920x1080` 通过实际窗口消息依次进入主菜单退出确认、取消、选项、键盘、遭遇战和局内菜单。`tests/game_checks.cpp` 核对按钮标题、命中控件、像素和页面返回路径，验证三条滑块拖至两端与中间时的数值和开局参数，随后恢复原设置。局内存档页面只进入和返回。没有可用存档时跳过局内读档和删除页。前端键盘页实测显示 6 个类别，首个类别有 8 条命令，点选第 2 条后显示对应的说明和快捷键，见 `shell-keyboard.png`。
+- `python tools/modern/smoke.py --mode roundtrip --resolution 800x600` 在保存后重启进程，经单人游戏的载入页面找到 `smoke.sav`，先取消默认选中，再通过鼠标消息选择对应行和载入按钮。前端列表中心与左面板中心重合，见 `shell-load.png`。恢复当帧和继续运行后的状态分别与原进程比较。列表仅检查当前版表头，数据损坏的存档仍可能列出，载入时由存档模块校验正文。
+- `python tools/modern/smoke.py --mode menus --resolution 640x480` 用战役界面复查低分辨率布局。退出确认页只验证返回任务，避免执行退出或重开战役。
+
+本机 1920×1080 遭遇战测试中，退出确认框由裁切的 338×265 恢复为背景图的 454×328。局内退出提示中心与左侧面板中心重合。下列九次取值均由按住鼠标移动产生，测试同时确认数字可见，银色拖柄没有进入数值框。
+
+| 滑块 | 左端 | 中间 | 右端 |
+|---|---|---|---|
+| 速度显示值 | 0 | 3 | 6 |
+| 对应的游戏计时档位 | 6 | 3 | 0 |
+| 初始资金 | 5000 | 7500 | 10000 |
+| 初始部队 | 0 | 5 | 10 |
+
+## 自订地图与随机地图
+
+- 选图、预览和出生点读取共用本地文件、MIX 和备用介质的查找顺序。浏览时不为缺失的预览反复弹框，确认选择后才提示重试或取消。取消保留原模式、列表行和地图。遭遇战打开前检查上次的地图与模式是否有效，必要时选取该模式可用的地图。测试将同一张地图放到模拟介质，核对文件长度、预览和出生点，随后模拟在确认前移走文件，验证在提示中取消后选图页仍可用。
+
+- `src/multiplayer.cpp` 显式传入地图名称和对应对象。`src/ownrdraw.cpp` 的自绘列表按 Windows 滚轮设置滚动，触控板产生的小步长可以累积。滚动条与可见行同步，原选中项不变。文本截断为省略号时保留缓冲区终止符，列宽不会越过列表右边缘。
+- `src/mapgen.cpp` 的预览只记录影响地图初始化的气候、宽度、高度和人数。地图种子文件和存档列表支持完整的 Win32 文件名，重新载入时检查人数、地图尺寸、气候及各项范围。光照或植被配置缺少某一列时采用安全的默认值。缓存清理只定位到 `rmcache` 下的地图预览文件。
+- 随机抽样不再改写地图第一个格子。清理保留区时按当前格子下标清理，陆地、湖泊和矿区扩散限制队列容量。多块陆地各自分配出生点，不覆盖已分配给其它玩家的位置。候选格不足时查找其余有效格，无法生成时结束本次预览并恢复编辑。载入对局时由场景加载流程报告失败。
+- `--mode menus --skirmish` 实测 104 行地图名称与相应地图对象一致。进入随机地图后取消，返回的第一帧已有地图名和预览。滚轮两个半格向下再一个整格向上，顶部行号依次为 0、0、3、0。截图见 `map-returned.png` 和 `map-scrolled.png`。
+- `--mode random --borderless --resolution 1366x768` 在双人地图上从预览进入遭遇战并返回。`--mode random --extended` 在同一窗口先生成双人预览，再改为夜间、雪地、超大地图和八人。实测第二次预览有 8 个不同的出生点，确认地图后，实际对局中的 8 个地标坐标均与预览相符。截图见 `random-first-preview.png` 和 `random-preview.png`。
+- `--mode logic` 在测试目录独立写入超过 32 字符文件名的地图种子，实测中文说明、列表文件名和越界配置检查通过，临时文件已清除。
+
+## 页面切换的动画与间隔
+
+原侧栏有 18 个动画帧，每帧间隔 30 毫秒。进出动画各约 540 毫秒。转场时只更新移动中的区域，保留上一页最后的画面。下一页准备好首帧、标题和控件之后才开始入场。自绘控件在视图准备期间不单独提交空背景。遭遇战页先选好模式和颜色，再一次性填入玩家选项，减少重复清空和添加下拉框内容的时间。
+
+[菜单检查](tools/modern/menu_trace.py) 从 `menu-frames.csv` 中读取每帧的提交时间和左右区域指纹。测试覆盖主菜单、单人、战役选择、选项、键盘、遭遇战、自订地图和随机地图。检查点包含每个动画步骤实际提交、画面有变化、间隔内没有额外的清空帧。日志分别记录出场、间隔、入场三段时间，间隔受机器负载影响。动画节奏依据[原始实现](https://github.com/gibbo101/ra2-decomp/blob/0a083716e9b68eeb72e203baa6ed2f28aae4c87f/src/ownrdraw.cpp)，没有用零售程序做同机逐帧计时对照。
+
+本轮在战役、遭遇战和随机地图路径共核对 35 次页面切换。主菜单进入单人的出入场之间为 11 毫秒左右，单人进入遭遇战为 109 至 128 毫秒，遭遇战进入选图为 11 至 13 毫秒。检查程序能够识别旧加速版漏帧和人为插入的空画面。
+
+## 局内删除和覆盖确认
+
+局内确认框保留当前存档页的背景、阵营和位置，弹框期间暂停父窗口重绘。关闭时先恢复原画面，再更新需要改变的列表行，避免把红色主菜单框架覆盖到蓝色战役面板上。裁剪后为空的绘制区域也要完成窗口验证，避免缩小画面时列表不断触发重绘。
+
+`--mode delete` 在新建的测试目录中经界面保存、覆盖、取消删除、确认删除并继续任务。1920×1080 用单档，3440×1440 加 `--extended` 用双档。验证包括遮挡区域恢复、点击命中、取消时文件保持不变、删除一份后的剩余档案内容和选中状态、删除最后一份后回到游戏。截图可对照 `delete-page.png`、`delete-confirm.png`、`delete-restored.png` 和 `delete-remaining.png`。
+
+两种分辨率的 `delete-page.png` 与 `delete-restored.png` 均逐字节一致。再次打开的两张确认框截图也分别一致。双档测试核对了剩余存档的文件内容和自动选中行。
+
+## 双显示器复测
+
+[正式版测试](tools/modern/player_test.py) 在私有桌面把游戏窗口从横坐标 0 到 1920 的显示器移到 1920 到 3840 的显示器。主菜单、选图、遭遇战、保存、重启载入和退出确认时均检查所在屏幕。两轮进程通过鼠标消息操作控件并正常退出。测试还在 [focus.cpp](tests/focus.cpp) 通过 `WM_MOVING` 验证左侧、上侧和跨边界的移动矩形不会被钳回主屏。

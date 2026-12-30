@@ -7,6 +7,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "light.h"
+#include "_convert.h"
+#include "terrain_light.h"
+#include <vector>
 #include "_map.h"
 #include "_milsectmr.h"
 #include "cell.h"
@@ -62,6 +65,36 @@ DynamicVectorClass<LightSourceClass::PendingCellClass *> LightSourceClass::Pendi
 
 bool LightSourceClass::Recalc = true;
 
+namespace {
+// Keep one deferred update per cell even when many radiation sites overlap.
+std::vector<int> pendingSlots;
+int pendingCursor = 0;
+
+template<class Visitor>
+void Visit_Lit_Cells(const LightSourceClass &light, Visitor visitor)
+{
+	if (light.Visibility <= 0 || light.DetailLevel > Options.DetailLevel) return;
+	const int radius = light.Visibility / CELL_LEPTON + 1;
+	const int x = light.Position.X / CELL_LEPTON;
+	const int y = light.Position.Y / CELL_LEPTON;
+	const int firstX = MAX(0, x - radius);
+	const int firstY = MAX(0, y - radius);
+	const int lastX = MIN(MAP_CELL_W - 1, x + radius);
+	const int lastY = MIN(MAP_CELL_H - 1, y + radius);
+	for (int row = firstY; row <= lastY; ++row) {
+		for (int col = firstX; col <= lastX; ++col) {
+			const int index = col + row * MAP_CELL_W;
+			if (index >= Map.Array.Length() || !Map.Array[index]) continue;
+			const int dx = col * CELL_LEPTON + CELL_LEPTON / 2 - light.Position.X;
+			const int dy = row * CELL_LEPTON + CELL_LEPTON / 2 - light.Position.Y;
+			const int amount = TerrainLight::Falloff(dx, dy, light.Visibility);
+			if (amount) visitor(index, amount);
+		}
+	}
+}
+}
+
+
 // FUNCTION: GAMEMD 0x00554760
 LightSourceClass::LightSourceClass(Coord coord, int visibility, int intensity, int red, int green, int blue) :
 	BASECLASS(),
@@ -84,6 +117,7 @@ LightSourceClass::LightSourceClass(void) :
 	RedTint(0),
 	GreenTint(0),
 	BlueTint(0),
+	DetailLevel(2),
 	Position(COORD_NONE),
 	Visibility(0),
 	IsEnabled(false)
@@ -112,14 +146,13 @@ void LightSourceClass::Reset(void)
 	Recalc = false;
 
 	while (LightSources.Count() != 0) {
-		delete LightSources[0];
-		LightSources.Delete_Index(0);
+		delete LightSources[LightSources.Count() - 1];
 	}
 
-	while (PendingCells.Count() != 0) {
-		delete PendingCells[0];
-		PendingCells.Delete_Index(0);
-	}
+	for (int i = 0; i < PendingCells.Count(); ++i) delete PendingCells[i];
+	PendingCells.Clear();
+	pendingSlots.clear();
+	pendingCursor = 0;
 
 	Recalc = true;
 }
@@ -145,7 +178,7 @@ void LightSourceClass::Disable(bool defer)
 // FUNCTION: GAMEMD 0x00554AA0
 void LightSourceClass::ChangeLevels(int intensity, int red, int green, int blue, bool defer)
 {
-	if (Intensity != intensity || RedTint != red || RedTint != blue) {
+	if (Intensity != intensity || RedTint != red || GreenTint != green || BlueTint != blue) {
 		Intensity = intensity;
 		RedTint = red;
 		GreenTint = green;
@@ -159,107 +192,123 @@ void LightSourceClass::ChangeLevels(int intensity, int red, int green, int blue,
 // FUNCTION: GAMEMD 0x00554AF0
 void LightSourceClass::Recalculate_Affected_Cells(bool defer)
 {
-	if (Recalc && Options.DetailLevel >= DetailLevel) {
-		if (defer && PendingCells.Count() != 0) {
-			LightSourceClass::Process_Lighting(0, true);
-		}
-
-		Cell center = Position.As_Cell();
-		int radius = Visibility / CELL_LEPTON + 1;
-
-		for (int y = -radius; y <= radius; y++) {
-			for (int x = -radius; x <= radius; x++) {
-				Cell test_cell = center + Cell(x, y);
-				if (test_cell.X >= 0 && test_cell.X < MAP_CELL_W && test_cell.Y >= 0 && test_cell.Y < MAP_CELL_H && Map.Is_Valid(test_cell)) {
-					Coord cell_coord = test_cell.As_Coord();
-					int dx = cell_coord.X - Position.X;
-					int dy = cell_coord.Y - Position.Y;
-					int dist = dx * dx + dy * dy;
-
-					if (int(fastmath::sqrt(dist)) <= Visibility) {
-						if (defer) {
-							PendingCells.Add(new PendingCellClass(test_cell));
-						} else {
-							Map[test_cell].Init_Drawer();
-						}
-					}
-				}
-			}
-		}
-
-		Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+	if (!Recalc || DetailLevel > Options.DetailLevel || Visibility <= 0) return;
+	if (!defer && Has_Pending_Updates()) Process_Lighting(0, true);
+	if (defer && pendingSlots.size() != static_cast<size_t>(Map.Array.Length())) {
+		if (Has_Pending_Updates()) Process_Lighting(0, true);
+		pendingSlots.assign(Map.Array.Length(), -1);
 	}
+	Visit_Lit_Cells(*this, [&](int index, int) {
+		auto *cell = Map.Array[index];
+		if (!defer) {
+			cell->Init_Drawer();
+			return;
+		}
+		int &slot = pendingSlots[index];
+		if (slot < 0) {
+			auto *pending = new PendingCellClass(cell->CellID);
+			if (PendingCells.Add(pending)) slot = PendingCells.Count() - 1;
+			else delete pending;
+		} else {
+			PendingCells[slot]->Converter = nullptr;
+			pendingCursor = MIN(pendingCursor, slot);
+		}
+	});
+	if (!defer) Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+}
+
+bool LightSourceClass::Has_Pending_Updates(void)
+{
+	return PendingCells.Count() != 0;
 }
 
 // FUNCTION: GAMEMD 0x00554D50
 void LightSourceClass::Process_Lighting(int time_budget_ms, bool force)
 {
-	static unsigned _update_frames;
+	static unsigned frames;
+	const unsigned start = MillisecondTimer;
+	const int first = pendingCursor;
+	while (pendingCursor < PendingCells.Count()) {
+		if (!force && pendingCursor != first && (pendingCursor - first) % 16 == 0 &&
+			int(unsigned(MillisecondTimer) - start) >= time_budget_ms) return;
 
-	double update_start_time = MillisecondTimer;
-
-	static unsigned _update_interval = 50;
-	static unsigned _last_update_frame;
-	static int _pending_index = 0;
-	static int _pending_remaining = 0;
-	static bool _commit_ready = false;
-
-	_update_frames++;
-
-	if (PendingCells.Count() && !_commit_ready) {
-		if (_pending_index <= 0) {
-			_pending_remaining = PendingCells.Count();
-			_pending_index = _pending_remaining - 1;
-		}
-		for (; _pending_index >= 0; _pending_index--) {
-			if (!force && ((unsigned)_pending_index % 16) == 15) {
-				if (MillisecondTimer - update_start_time >= time_budget_ms) {
-					break;
-				}
+		PendingCellClass *pending = PendingCells[pendingCursor++];
+		if (pending->Converter) continue;
+		int intensity, ambient, brightness, tile, alt;
+		Map[pending->CellID].Pick_Drawer(pending->Converter, intensity, ambient, brightness, tile, alt);
+		pending->Intensity = intensity;
+		pending->Ambient = ambient;
+		pending->Brightness = brightness;
+		pending->TileBrightness = tile;
+		pending->AltBrightness = alt;
+	}
+	if (Has_Pending_Updates()) {
+		for (int i = 0; i < PendingCells.Count(); ++i) {
+			auto *p = PendingCells[i];
+			const int index = p->CellID.X + p->CellID.Y * MAP_CELL_W;
+			if (index >= 0 && index < Map.Array.Length() && Map.Array[index] && p->Converter) {
+				Map.Array[index]->Init_Drawer(p->Converter, p->Intensity, p->Ambient, p->Brightness, p->TileBrightness, p->AltBrightness);
 			}
+			if (index >= 0 && index < int(pendingSlots.size())) pendingSlots[index] = -1;
+			delete p;
+		}
+		PendingCells.Clear();
+		pendingCursor = 0;
+		Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+	}
+	if (++frames % 50 == 0) IsometricTileTypeClass::Free_Unused_Drawers(1, false);
+}
 
-			if (PendingCells[_pending_index]->Converter != NULL) {
-				_pending_remaining--;
-			} else {
-				LightConvertClass * drawer;
-				int intensity, ambient, brightness, tile_brightness, alt_brightness;
-				Map[PendingCells[_pending_index]->CellID].Pick_Drawer(drawer, intensity, ambient, brightness, tile_brightness, alt_brightness);
-				PendingCells[_pending_index]->Converter = drawer;
-				PendingCells[_pending_index]->Intensity = intensity;
-				PendingCells[_pending_index]->Ambient = ambient;
-				PendingCells[_pending_index]->Brightness = brightness;
-				PendingCells[_pending_index]->TileBrightness = tile_brightness;
-				PendingCells[_pending_index]->AltBrightness = alt_brightness;
-				_pending_remaining--;
-			}
-		}
-		if (_pending_remaining <= 0) {
-			_commit_ready = true;
-		}
+void LightSourceClass::Retint_Map(int red, int green, int blue)
+{
+	if (Has_Pending_Updates()) Process_Lighting(0, true);
+	if (!TileDrawers.Count()) IsometricTileTypeClass::Init_Drawers();
+	auto *neutral = TileDrawers[0];
+	if (neutral->UseIonLighting || neutral->NormalRedTint != NORMAL_LIGHT ||
+		neutral->NormalGreenTint != NORMAL_LIGHT || neutral->NormalBlueTint != NORMAL_LIGHT) {
+		neutral->Apply_Tint(NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT, false);
 	}
 
-	double time_left = time_budget_ms - (MillisecondTimer - update_start_time);
+	auto acquire = [](int r, int g, int b, int &intensity) {
+		intensity = TerrainLight::Normalize(r, g, b);
+		auto *drawer = IsometricTileTypeClass::Find_Or_Make_Drawer(r, g, b);
+		if (drawer && drawer->UseIonLighting) drawer->Apply_Tint(-1, -1, -1, false);
+		return drawer;
+	};
+	int globalIntensity;
+	auto *global = acquire(red, green, blue, globalIntensity);
+	if (!global) return;
 
-	if (_commit_ready) {
-		if (force || time_left >= time_budget_ms - 1) {
-			for (int i = 0; i < PendingCells.Count(); i++) {
-				PendingCellClass * pending = PendingCells[i];
-				Map[pending->CellID].Init_Drawer(pending->Converter, pending->Intensity, pending->Ambient, pending->Brightness, pending->TileBrightness, pending->AltBrightness);
-				delete pending;
+	// Accumulate from the sources before normalizing. Re-tinting the old
+	// palette would scale the brightness twice and erase local color.
+	std::vector<int> slots(Map.Array.Length(), -1);
+	std::vector<TerrainLight::Contribution> contributions;
+	for (int i = 0; i < LightSources.Count(); ++i) {
+		const auto *light = LightSources[i];
+		if (!light || !light->Is_Enabled()) continue;
+		Visit_Lit_Cells(*light, [&](int index, int amount) {
+			int &slot = slots[index];
+			if (slot < 0) {
+				slot = int(contributions.size());
+				contributions.emplace_back();
 			}
-			PendingCells.Clear();
-			_commit_ready = false;
-			Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+			contributions[slot].Add(*light, amount);
+		});
+	}
+	for (int index = 0; index < Map.Array.Length(); ++index) {
+		auto *cell = Map.Array[index];
+		if (!cell) continue;
+		if (slots[index] < 0) {
+			cell->Init_Drawer(global, globalIntensity, 0);
+		} else {
+			const auto &local = contributions[slots[index]];
+			int intensity;
+			auto *drawer = acquire(red + local.Red, green + local.Green, blue + local.Blue, intensity);
+			cell->Init_Drawer(drawer, intensity, local.Ambient);
 		}
+		cell->Recalc_Light();
 	}
-
-	time_left = time_budget_ms - (MillisecondTimer - update_start_time);
-
-	if (time_left > 0.0 && _update_frames > (_last_update_frame + _update_interval)) {
-		bool more_to_free = IsometricTileTypeClass::Free_Unused_Drawers(MIN(time_left * 0.5, 1.0), false);
-		_last_update_frame = _update_frames;
-		_update_interval = more_to_free ? 1 : 50;
-	}
+	IsometricTileTypeClass::Free_Unused_Drawers(0, true);
 }
 
 // FUNCTION: GAMEMD 0x00555070
@@ -279,23 +328,13 @@ HRESULT STDMETHODCALLTYPE LightSourceClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x005550C0
 HRESULT STDMETHODCALLTYPE LightSourceClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) LightSourceClass(NoInitClass());
-
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x00555110
 HRESULT STDMETHODCALLTYPE LightSourceClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x00555130

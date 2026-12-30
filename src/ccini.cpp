@@ -437,6 +437,7 @@ BSizeType CCINIClass::Get_BSizeType(char const * section, char const * entry, BS
 {
 	char buffer[32];
 
+	if (unsigned(defvalue) >= ARRAY_SIZE(_foundations)) defvalue = BSIZE_FIRST;
 	Get_String(section, entry, _foundations[defvalue].Name, buffer, sizeof(buffer));
 	for (int index = 0; index < ARRAY_SIZE(_foundations); index++) {
 		if (!strcmpi(buffer, _foundations[index].Name)) {
@@ -449,7 +450,7 @@ BSizeType CCINIClass::Get_BSizeType(char const * section, char const * entry, BS
 // FUNCTION: GAMEMD 0x00474E10
 bool CCINIClass::Put_BSizeType(char const * section, char const * entry, BSizeType value)
 {
-	if (value != BSIZE_NONE) {
+	if (unsigned(value) < ARRAY_SIZE(_foundations)) {
 		return(Put_String(section, entry, _foundations[value].Name));
 	}
 	return(false);
@@ -571,16 +572,17 @@ bool CCINIClass::Put_BuildCat(char const * section, char const * entry, int valu
 // FUNCTION: GAMEMD 0x004750D0
 int CCINIClass::Get_Owners(char const * section, char const * entry, int defvalue) const
 {
-	char buffer[128];
+	IniText::Tokens tokens(Get_Value(section, entry));
 	int ownable = defvalue;
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		ownable = 0;
-		char * name = strtok(buffer, ",");
+		char * name = tokens.Next();
 
 		while (name) {
-			ownable |= Owner_From_Name(name);
-			name = strtok(NULL, ",");
+			const int index = HouseTypeClass::From_Name(name);
+			if (static_cast<unsigned>(index) < 32) ownable |= (1u << index);
+			name = tokens.Next();
 		}
 	}
 	return(ownable);
@@ -589,9 +591,7 @@ int CCINIClass::Get_Owners(char const * section, char const * entry, int defvalu
 // FUNCTION: GAMEMD 0x00475150
 bool CCINIClass::Put_Owners(char const * section, char const * entry, int value)
 {
-	char buffer[128];
-
-	buffer[0] = '\0';
+	std::string buffer;
 
 	if (value == 0) {
 		return(true);
@@ -599,16 +599,16 @@ bool CCINIClass::Put_Owners(char const * section, char const * entry, int value)
 
 	for (HousesType house = HOUSE_FIRST; house < HouseTypes.Count(); house++) {
 		HouseTypeClass * type = HouseTypes[house];
-		if ((value & (1 << type->House)) != 0) {
-			if (buffer[0] != '\0') {
-				strcat(buffer, ",");
+		if (static_cast<unsigned>(type->House) < 32 && (value & (1u << type->House))) {
+			if (!buffer.empty()) {
+				buffer += ',';
 			}
-			strcat(buffer, type->Name());
+			buffer += type->Name();
 		}
 	}
 
-	if (buffer[0] != '\0') {
-		return(Put_String(section, entry, buffer));
+	if (!buffer.empty()) {
+		return(Put_String(section, entry, buffer.c_str()));
 	}
 	return(true);
 }
@@ -616,16 +616,17 @@ bool CCINIClass::Put_Owners(char const * section, char const * entry, int value)
 // FUNCTION: GAMEMD 0x00475260
 int CCINIClass::Get_Houses(char const * section, char const * entry, int defvalue) const
 {
-	char buffer[128];
+	IniText::Tokens tokens(Get_Value(section, entry));
 	int ownable = defvalue;
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		ownable = 0;
-		char * name = strtok(buffer, ",");
+		char * name = tokens.Next();
 
 		while (name) {
-			ownable |= (1 << HouseClass::FindIndexByName(name));
-			name = strtok(NULL, ",");
+			const int index = HouseClass::FindIndexByName(name);
+			if (static_cast<unsigned>(index) < 32) ownable |= (1u << index);
+			name = tokens.Next();
 		}
 	}
 	return(ownable);
@@ -634,9 +635,7 @@ int CCINIClass::Get_Houses(char const * section, char const * entry, int defvalu
 // FUNCTION: GAMEMD 0x004752E0
 bool CCINIClass::Put_Houses(char const * section, char const * entry, int value)
 {
-	char buffer[128];
-
-	buffer[0] = '\0';
+	std::string buffer;
 
 	if (value == 0) {
 		return(true);
@@ -644,16 +643,16 @@ bool CCINIClass::Put_Houses(char const * section, char const * entry, int value)
 
 	for (int house = 0; house < Houses.Count(); house++) {
 		HouseClass * ptr = Houses[house];
-		if ((value & (1 << ptr->HeapID)) != 0) {
-			if (buffer[0] != '\0') {
-				strcat(buffer, ",");
+		if (static_cast<unsigned>(ptr->HeapID) < 32 && (value & (1u << ptr->HeapID))) {
+			if (!buffer.empty()) {
+				buffer += ',';
 			}
-			strcat(buffer, ptr->IniName);
+			buffer += ptr->IniName;
 		}
 	}
 
-	if (buffer[0] != '\0') {
-		return(Put_String(section, entry, buffer));
+	if (!buffer.empty()) {
+		return(Put_String(section, entry, buffer.c_str()));
 	}
 	return(true);
 }
@@ -857,30 +856,30 @@ bool CCINIClass::Put_CrateType(char const * section, char const * entry, CrateTy
 // FUNCTION: GAMEMD 0x00475A60
 int CCINIClass::Get_Buildings(char const * section, char const * entry, int defvalue) const
 {
-	char buffer[128];
+	IniText::Tokens tokens(Get_Value(section, entry));
 	int pre;
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		pre = 0;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 			if (!strcmpi(token, "POWER")) {
-				pre |= 1L << (32 - 1);
+				pre |= 1u << (32 - 1);
 			}
 			if (!strcmpi(token, "FACTORY")) {
-				pre |= 1L << (32 - 2);
+				pre |= 1u << (32 - 2);
 			}
 			if (!strcmpi(token, "BARRACKS")) {
-				pre |= 1L << (32 - 3);
+				pre |= 1u << (32 - 3);
 			}
 			if (!strcmpi(token, "RADAR")) {
-				pre |= 1L << (32 - 4);
+				pre |= 1u << (32 - 4);
 			}
 			StructType building = BuildingTypeClass::From_Name(token);
-			if (building != STRUCT_NONE) {
-				pre |= (1L << building);
+			if (static_cast<unsigned>(building) < 32) {
+				pre |= (1u << building);
 			}
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 	} else {
 		pre = defvalue;
@@ -892,46 +891,46 @@ int CCINIClass::Get_Buildings(char const * section, char const * entry, int defv
 // FUNCTION: GAMEMD 0x00475B70
 bool CCINIClass::Put_Buildings(char const * section, char const * entry, int value)
 {
-	char buffer[128] = "";
+	std::string buffer;
 	int maxi = (32 < BuildingTypes.Count()) ? 32 : BuildingTypes.Count();
 
 	for (StructType index = STRUCT_FIRST; index < maxi; index++) {
-		if ((value & (1L << index)) != 0) {
+		if ((value & (1u << index)) != 0) {
 
-			if (buffer[0] != '\0') {
-				strcat(buffer, ",");
+			if (!buffer.empty()) {
+				buffer += ',';
 			}
-			strcat(buffer, BuildingTypes[index]->IniName);
+			buffer += BuildingTypes[index]->IniName;
 		}
 	}
 
-	return(Put_String(section, entry, buffer));
+	return(Put_String(section, entry, buffer.c_str()));
 }
 
 // FUNCTION: GAMEMD 0x00475C70
 bool CCINIClass::Put_VocType_List(char const * section, char const * entry, TypeList<int> value)
 {
-	char buffer[128] = "";
+	std::string buffer;
 	for (int index = 0; index < value.Count(); index++) {
-		if (buffer[0]) {
-			strcat(buffer, ",");
+		if (!buffer.empty()) {
+			buffer += ',';
 		}
-		strcat(buffer, Voc_Name(value[index]));
+		buffer += Voc_Name(value[index]);
 	}
-	return(Put_String(section, entry, buffer));
+	return(Put_String(section, entry, buffer.c_str()));
 }
 
 // FUNCTION: GAMEMD 0x00475D70
 TypeList<int> CCINIClass::Get_IntList(const char * section, const char * entry, TypeList<int> defvalue) const
 {
-	char buffer[MAX_LINE_LENGTH];
+	IniText::Tokens tokens(Get_Value(section, entry));
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		TypeList<int> list;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 			list.Add(atoi(token));
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(list);
 	}
@@ -941,27 +940,25 @@ TypeList<int> CCINIClass::Get_IntList(const char * section, const char * entry, 
 // FUNCTION: GAMEMD 0x00475F30
 bool CCINIClass::Put_IntList(char const * section, char const * entry, TypeList<int> const & value)
 {
-	char buffer[MAX_LINE_LENGTH] = "";
-	char number[12];
+	std::string buffer;
 
 	for (int index = 0; index < value.Count(); index++) {
-		if (buffer[0]) {
-			strcat(buffer, ",");
+		if (!buffer.empty()) {
+			buffer += ',';
 		}
-		sprintf(number, "%d", value[index]);
-		strcat(buffer, number);
+		buffer += std::to_string(value[index]);
 	}
-	return(Put_String(section, entry, buffer));
+	return(Put_String(section, entry, buffer.c_str()));
 }
 
 // FUNCTION: GAMEMD 0x00476020
 TypeList<int> CCINIClass::Get_Target_List(const char * section, const char * entry, TypeList<int> defvalue) const
 {
-	char buffer[MAX_LINE_LENGTH];
+	IniText::Tokens tokens(Get_Value(section, entry));
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		TypeList<int> list;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 			TargetClass trgt;
 			InfantryType inf = InfantryTypeClass::From_Name(token);
@@ -976,7 +973,7 @@ TypeList<int> CCINIClass::Get_Target_List(const char * section, const char * ent
 			if (trgt.Is_Valid()) {
 				list.Add((trgt.RTTI << 24) | (trgt.ID & 0x00FFFFFF));
 			}
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(list);
 	}
@@ -987,32 +984,34 @@ TypeList<int> CCINIClass::Get_Target_List(const char * section, const char * ent
 // FUNCTION: GAMEMD 0x00476240
 bool CCINIClass::Put_Target_List(const char * section, const char * entry, TypeList<int> const & value)
 {
-	char buffer[MAX_LINE_LENGTH] = "";
+	std::string buffer;
 
 	for (int index = 0; index < value.Count(); index++) {
-		if (buffer[0]) {
-			strcat(buffer, ",");
-		}
 		TargetClass target;
 		target.Decode(value[index]);
 		TechnoTypeClass *ttype = target.As_TechnoType();
-		strcat(buffer, ttype->Name());
+		if (!ttype) continue;
+		if (!buffer.empty()) buffer += ',';
+		buffer += ttype->Name();
 	}
-	return(Put_String(section, entry, buffer));
+	return(Put_String(section, entry, buffer.c_str()));
 }
 
 // FUNCTION: GAMEMD 0x00476340
 TPoint3D<float> CCINIClass::Get_Vector(char const * section, char const * entry, TPoint3D<float> const & defvalue) const
 {
-	char buffer[MAX_LINE_LENGTH];
+	IniText::Tokens tokens(Get_Value(section, entry));
 	TPoint3D<float> point = defvalue;
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
-		char * token = strtok(buffer, ",");
+	if (!tokens.Empty()) {
+		char * token = tokens.Next();
+		if (!token) return defvalue;
 		point.X = atof(token);
-		token = strtok(NULL, ",");
+		token = tokens.Next();
+		if (!token) return defvalue;
 		point.Y = atof(token);
-		token = strtok(NULL, ",");
+		token = tokens.Next();
+		if (!token) return defvalue;
 		point.Z = atof(token);
 		return(point);
 	}
@@ -1022,15 +1021,18 @@ TPoint3D<float> CCINIClass::Get_Vector(char const * section, char const * entry,
 // FUNCTION: GAMEMD 0x00476420
 TPoint3D<int> CCINIClass::Get_Offset(char const * section, char const * entry, TPoint3D<int> const & defvalue) const
 {
-	char buffer[MAX_LINE_LENGTH];
+	IniText::Tokens tokens(Get_Value(section, entry));
 	TPoint3D<int> point = defvalue;
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
-		char * token = strtok(buffer, ",");
+	if (!tokens.Empty()) {
+		char * token = tokens.Next();
+		if (!token) return defvalue;
 		point.X = atoi(token);
-		token = strtok(NULL, ",");
+		token = tokens.Next();
+		if (!token) return defvalue;
 		point.Y = atoi(token);
-		token = strtok(NULL, ",");
+		token = tokens.Next();
+		if (!token) return defvalue;
 		point.Z = atoi(token);
 		return(point);
 	}
@@ -1040,11 +1042,11 @@ TPoint3D<int> CCINIClass::Get_Offset(char const * section, char const * entry, T
 // FUNCTION: GAMEMD 0x004764F0
 TypeList<TechnoTypeClass *> CCINIClass::Get_TechnoType_List(const char * section, const char * entry, TypeList<TechnoTypeClass *> defvalue) const
 {
-	char buffer[MAX_LINE_LENGTH];
+	IniText::Tokens tokens(Get_Value(section, entry));
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		TypeList<TechnoTypeClass *> list;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 			for (int index = 0; index < TechnoTypes.Count(); index++) {
 				if (!strcmpi(token, TechnoTypes[index]->Name())) {
@@ -1052,7 +1054,7 @@ TypeList<TechnoTypeClass *> CCINIClass::Get_TechnoType_List(const char * section
 					break;
 				}
 			}
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(list);
 	}
@@ -1062,25 +1064,25 @@ TypeList<TechnoTypeClass *> CCINIClass::Get_TechnoType_List(const char * section
 // FUNCTION: GAMEMD 0x004766F0
 bool CCINIClass::Put_TechnoType_List(char const * section, char const * entry, TypeList<TechnoTypeClass *> const & value)
 {
-	char buffer[MAX_LINE_LENGTH] = "";
+	std::string buffer;
 
 	for (int index = 0; index < value.Count(); index++) {
-		if (buffer[0]) {
-			strcat(buffer, ",");
+		if (!buffer.empty()) {
+			buffer += ',';
 		}
-		strcat(buffer, value[index]->Name());
+		buffer += value[index]->Name();
 	}
-	return(Put_String(section, entry, buffer));
+	return(Put_String(section, entry, buffer.c_str()));
 }
 
 // FUNCTION: GAMEMD 0x004767C0
 TypeList<int> CCINIClass::Get_House_List(const char * section, const char * entry, TypeList<int> defvalue) const
 {
-	char buffer[128];
+	IniText::Tokens tokens(Get_Value(section, entry));
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		TypeList<int> list;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 			int house = (int)HouseTypeClass::From_Name(token);
 			if (house != HOUSE_NONE) {
@@ -1095,7 +1097,7 @@ TypeList<int> CCINIClass::Get_House_List(const char * section, const char * entr
 					}
 				}
 			}
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(list);
 	}
@@ -1105,45 +1107,44 @@ TypeList<int> CCINIClass::Get_House_List(const char * section, const char * entr
 // FUNCTION: GAMEMD 0x00476A20
 bool CCINIClass::Put_House_List(char const * section, char const * entry, TypeList<HousesType> value)
 {
-	char buffer[128] = "";
+	std::string buffer;
 
 	for (int index = 0; index < value.Count(); index++) {
-		if (buffer[0]) {
-			strcat(buffer, ",");
+		if (!buffer.empty()) {
+			buffer += ',';
 		}
-		strcat(buffer, HouseTypes[value[index]]->Name());
+		buffer += HouseTypes[value[index]]->Name();
 	}
-	return(Put_String(section, entry, buffer));
+	return(Put_String(section, entry, buffer.c_str()));
 }
 
 // FUNCTION: GAMEMD 0x00476B20
 TypeList<RGBClass> CCINIClass::Get_RGBClass_List(const char * section, const char * entry, TypeList<RGBClass> defvalue) const
 {
-	char buffer[MAX_LINE_LENGTH];
+	IniText::Tokens tokens(Get_Value(section, entry));
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		TypeList<RGBClass> list;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 			RGBClass c(0,0,0);
 			bool valid = true;
 
 			if (token && *token) {
-				c.Set_Red(atoi(token + 1));
+				c.Set_Red(atoi(*token == '(' || *token == '[' ? token + 1 : token));
 			} else {
 				valid = false;
 			}
 
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 			if (token && *token) {
 				c.Set_Green(atoi(token));
 			} else {
 				valid = false;
 			}
 
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 			if (token && *token) {
-				token[strlen(token) - 1] = '\0';
 				c.Set_Blue(atoi(token));
 			} else {
 				valid = false;
@@ -1153,7 +1154,7 @@ TypeList<RGBClass> CCINIClass::Get_RGBClass_List(const char * section, const cha
 				list.Add(c);
 			}
 
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(list);
 	}
@@ -1269,11 +1270,11 @@ bool CCINIClass::Put_LayerType(char const * section, char const * entry, LayerTy
 // FUNCTION: GAMEMD 0x004770E0
 TypeList<int> CCINIClass::Get_BuildingType_List(CCINIClass const & ini, char const * section, char const * entry, TypeList<int> defvalue)
 {
-	char buffer[128];
+	IniText::Tokens tokens(ini.Get_Value(section, entry));
 
-	if (ini.Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		TypeList<int> list;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 
 			bool isgroup = false;
@@ -1308,7 +1309,7 @@ TypeList<int> CCINIClass::Get_BuildingType_List(CCINIClass const & ini, char con
 				}
 			}
 
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(list);
 	}
@@ -1319,14 +1320,14 @@ TypeList<int> CCINIClass::Get_BuildingType_List(CCINIClass const & ini, char con
 // FUNCTION: GAMEMD 0x00477440
 void CCINIClass::Get_Int3(char const * section, char const * entry, int * first, int * second, int * third) const
 {
-	char buffer[MAX_LINE_LENGTH] = "";
+	IniText::Tokens tokens(Get_Value(section, entry));
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
-		char * token = strtok(buffer, ",");
+	if (!tokens.Empty()) {
+		char * token = tokens.Next();
 		if (token) *first = atoi(token);
-		token = strtok(NULL, ",");
+		token = tokens.Next();
 		if (token) *second = atoi(token);
-		token = strtok(NULL, ",");
+		token = tokens.Next();
 		if (token) *third = atoi(token);
 	}
 }
@@ -1340,15 +1341,12 @@ bool CCINIClass::Put_Int3(char const * section, char const * entry, int first, i
 	return(Put_String(section, entry, buffer));
 }
 
-static char const * _vhpscan[3] = {"None", "Normal", "Strong"};
-
 // FUNCTION: GAMEMD 0x00477590
 int CCINIClass::Get_VHPScan(char const * section, char const * entry, int defvalue) const
 {
-	char buffer[128];
-
-	Get_String(section, entry, _vhpscan[defvalue], buffer, sizeof(buffer));
-	char * token = strtok(buffer, ",");
+	IniText::Tokens tokens(Get_Value(section, entry));
+	const char *token = tokens.Next();
+	if (!token) return defvalue;
 	if (!strcmpi(token, "None")) {
 		return(VHPSCAN_NONE);
 	}
@@ -1364,17 +1362,17 @@ int CCINIClass::Get_VHPScan(char const * section, char const * entry, int defval
 // FUNCTION: GAMEMD 0x00477640
 AbilityFlagsType CCINIClass::Get_Abilities(char const * section, char const * entry, AbilityFlagsType const & defvalue) const
 {
-	char buffer[128];
+	IniText::Tokens tokens(Get_Value(section, entry));
 
-	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
+	if (!tokens.Empty()) {
 		AbilityFlagsType abilities;
-		char * token = strtok(buffer, ",");
+		char * token = tokens.Next();
 		while (token != NULL && *token != '\0') {
 			AbilityType ability = Ability_From_Name(token);
 			if (ability != ABILITY_NONE) {
 				abilities[ability] = true;
 			}
-			token = strtok(NULL, ",");
+			token = tokens.Next();
 		}
 		return(abilities);
 	}

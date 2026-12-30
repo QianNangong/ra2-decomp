@@ -8,6 +8,7 @@
 
 template<class T>
 class BasicTimerClass {
+	friend struct SaveFields;
 	public:
 
 		BasicTimerClass(int set=0);
@@ -62,6 +63,7 @@ inline int BasicTimerClass<T>::operator () (void) const
 
 template<class T>
 class TTimerClass : public BasicTimerClass<T> {
+	friend struct SaveFields;
 		typedef BasicTimerClass<T> BASECLASS;
 
 		using BASECLASS::Started;
@@ -157,6 +159,7 @@ inline bool TTimerClass<T>::Is_Active(void) const
 
 template<class T>
 class CDTimerClass : public BasicTimerClass<T> {
+	friend struct SaveFields;
 		typedef BasicTimerClass<T> BASECLASS;
 
 		using BASECLASS::Started;
@@ -264,6 +267,7 @@ inline bool CDTimerClass<T>::Is_Active(void) const
 template<class T>
 class ProgressTimerClass : protected CDTimerClass<T>
 {
+	friend struct SaveFields;
 		typedef CDTimerClass<T> BASECLASS;
 
 		using BASECLASS::DelayTime;

@@ -1,4 +1,10 @@
-# ra2-decomp: Claude context
+# ra2-decomp for Windows
+
+This fork focuses on the original playing experience, stable MSVC 14.5x builds, Windows 7 compatibility, Direct2D, field-based saves and tested gameplay fixes. Start with [README](README.md), [MODERN.md](MODERN.md) and [CONTRIBUTING.md](CONTRIBUTING.md). Preserve commercial data and local player settings. Run game tests with staged assets and private saves.
+
+## Historical VC6 reconstruction
+
+The following notes record the upstream matching workflow. They apply to the archived VC6 work at [0a08371](https://github.com/gibbo101/ra2-decomp/tree/0a083716e9b68eeb72e203baa6ed2f28aae4c87f).
 
 A matching decompilation of Red Alert 2: Yuri's Revenge (`gamemd.exe` 1.001), modelled on
 Byte Tactics (Total Annihilation). Every function matches (19,347 MATCH, 6 RECONSTRUCTED),

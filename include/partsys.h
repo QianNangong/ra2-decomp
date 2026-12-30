@@ -22,6 +22,7 @@ class HouseClass;
 
 class ParticleSystemClass : public ObjectClass
 {
+	friend struct SaveFields;
 		typedef ObjectClass BASECLASS;
 
 	public:

@@ -4,8 +4,13 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "geometry.h"
 #include "jumpjet.h"
+#include "shadow_plane.h"
+#include "tactical.h"
+#include "fire.hh"
+#include "movement.h"
 #include "_map.h"
 #include "_rules.h"
 #include "building.h"
@@ -97,11 +102,13 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::Link_To_Object(void * object)
 	Wobbles = foot->TClass->JumpjetWobbles;
 	Deviation = foot->TClass->JumpjetDeviation;
 	NoWobbles = foot->TClass->JumpjetNoWobbles;
-	FacingClass turning(TurnRate);
-	Facing = turning;
-	Facing.Set_Desired(DIR_E);
-	Facing.Set(DIR_E);
-	return(BASECLASS::Link_To_Object(object));
+	Facing.Set_ROT(TurnRate);
+	const HRESULT result = BASECLASS::Link_To_Object(object);
+	if (SUCCEEDED(result)) {
+		foot->PrimaryFacing.Set_ROT(TurnRate);
+		Unlimbo();
+	}
+	return result;
 }
 
 // FUNCTION: GAMEMD 0x0054AE50
@@ -123,18 +130,21 @@ CoordStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Destination(void)
 // FUNCTION: GAMEMD 0x0054AEC0
 boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 {
+	if (CurrentState == UNKNOWN) return false;
 	LayerType layer = In_Which_Layer();
-	if (Is_Moving() || Is_Moving_Now()) {
+	if (Is_Moving() || Is_Moving_Now() || LinkedTo->IsRocking) {
 		Movement_AI();
 		if (!LinkedTo->IsActive) return false;
 		if (LinkedTo->House->IonSensitivesShouldBeOffline()) {
 			if (CurrentState != GROUNDED && CurrentState != CRASHING) LinkedTo->Crash(NULL);
 		}
-		if (LinkedTo->IsRocking && CurrentState != CRASHING && CurrentState != UNKNOWN && LinkedTo->Get_Height_AGL() > 0) {
+		if (LinkedTo->IsRocking && CurrentState != CRASHING && CurrentState != UNKNOWN &&
+			(LinkedTo->Get_Height_AGL() > 0 || LinkedTo->Strength <= 0)) {
 			Coord position = LinkedTo->Center_Coord();
 			FootClass * moving = LinkedTo;
 			Coord center = Map[moving->Center_Coord().As_Cell()].Center_Coord();
-			if (!LinkedTo->IsAttackedByLocomotor || (position.X == center.X && position.Y == center.Y)) {
+			if (!LinkedTo->IsAttackedByLocomotor || LinkedTo->Strength <= 0
+				|| (position.X == center.X && position.Y == center.Y)) {
 				FlightLevel = -5;
 				CurrentState = CRASHING;
 				if (LinkedTo->Fetch_RTTI() == RTTI_INFANTRY) ((InfantryClass *)LinkedTo)->Do_Action(DO_AIR_DEATH_START, false, false);
@@ -150,6 +160,7 @@ boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 		case UNKNOWN: goto done;
 		}
 done:
+		if (!LinkedTo->IsActive || LinkedTo->IsInLimbo) return false;
 		if (LinkedTo->IsSelected && LinkedTo->House != PlayerPtr) {
 			if (Map.Is_Shrouded(LinkedTo->PositionCoord) || (Scen->Special.IsFogOfWar && Map.Is_Fogged(LinkedTo->PositionCoord))) LinkedTo->Unselect();
 		}
@@ -183,7 +194,7 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Move_To(CoordStruct to)
 			if (LinkedTo->RTTI != RTTI_UNIT || (!LinkedTo->TClass->BalloonHover && LinkedTo->MissionQueue != MISSION_ENTER && LinkedTo->Get_Mission() != MISSION_ENTER)) {
 				HeadToCoord = free;
 			}
-			if (LinkedTo->MissionQueue != MISSION_ENTER && LinkedTo->Get_Mission() != MISSION_ENTER) {
+			if (!LinkedTo->IsAttackedByLocomotor && LinkedTo->MissionQueue != MISSION_ENTER && LinkedTo->Get_Mission() != MISSION_ENTER) {
 				LinkedTo->NavCom = &Map[HeadToCoord];
 			}
 			IsMoving = true;
@@ -236,7 +247,23 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Stop_Moving(void)
 // FUNCTION: GAMEMD 0x0054B6E0
 void STDMETHODCALLTYPE JumpjetLocomotionClass::Do_Turn(DirStruct coord)
 {
-	LinkedTo->PrimaryFacing.Set(coord);
+	// Flying direction belongs to the locomotor. In cruise it must continue
+	// following the route even when a target asks the unit to turn.
+	if (CurrentState == CRUISING || CurrentState == CRASHING) return;
+	Facing.Set_Desired(coord);
+	LinkedTo->PrimaryFacing.Set_Desired(coord);
+}
+
+void STDMETHODCALLTYPE JumpjetLocomotionClass::Unlimbo()
+{
+	Facing.Set(LinkedTo->PrimaryFacing.Current());
+	Facing.Set_Desired(LinkedTo->PrimaryFacing.Desired());
+}
+
+FireErrorType STDMETHODCALLTYPE JumpjetLocomotionClass::Can_Fire()
+{
+	if (CurrentState == CRASHING || CurrentState == UNKNOWN || LinkedTo->IsRocking) return FIRE_CANT;
+	return BASECLASS::Can_Fire();
 }
 
 // FUNCTION: GAMEMD 0x0054B710
@@ -252,13 +279,11 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) JumpjetLocomotionClass(NoInitClass());
-
-		bool haspiggy;
-		stream->Read(&haspiggy, sizeof(haspiggy), NULL);
+		bool haspiggy = false;
+		if (FAILED(save::Read(stream, haspiggy))) return STG_E_READFAULT;
 
 		if (haspiggy) {
-			result = OleLoadFromStream(stream, IID_ILocomotion, (void**)&Piggybacker);
+			result = save::LoadObject(stream, IID_ILocomotion, (void**)&Piggybacker);
 		}
 	}
 	return(result);
@@ -272,12 +297,12 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::Save(IStream * stream, BOOL cl
 		bool haspiggy;
 		if (Piggybacker != NULL) {
 			haspiggy = true;
-			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
+			if (FAILED(save::Write(stream, haspiggy))) return STG_E_WRITEFAULT;
 			IPersistStreamPtr ptr(Piggybacker);
-			result = OleSaveToStream(ptr, stream);
+			result = save::SaveObject(stream, ptr);
 		} else {
 			haspiggy = false;
-			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
+			if (FAILED(save::Write(stream, haspiggy))) return STG_E_WRITEFAULT;
 		}
 	}
 	return(result);
@@ -322,13 +347,12 @@ void JumpjetLocomotionClass::Process_Grounded(void)
 	}
 }
 
-static inline DirType & Direction_To(DirType & dir, Coord const & coord1, Coord const & coord2)
+static void Face_Destination(FacingClass & facing, Coord const & from, Coord const & dest)
 {
-	if (coord1.X == coord2.X && coord1.Y == coord2.Y) {
-		dir.Facing = 0;
+	// A purely vertical move has no heading. Keep the last order on arrival.
+	if (from.X != dest.X || from.Y != dest.Y) {
+		facing.Set_Desired(DirType(fastmath::atan2(double(from.Y) - dest.Y, double(dest.X) - from.X)));
 	}
-	dir = DirType(fastmath::atan2((double)coord1.Y - (double)coord2.Y, (double)coord2.X - (double)coord1.X));
-	return dir;
 }
 
 // FUNCTION: GAMEMD 0x0054BA30
@@ -373,8 +397,7 @@ void JumpjetLocomotionClass::Process_Ascent(void)
 	}
 	if (height > limit) {
 		TargetSpeed = Speed;
-		DirType dir;
-		Facing.Set_Desired(Direction_To(dir, LinkedTo->PositionCoord, HeadToCoord));
+		Face_Destination(Facing, LinkedTo->PositionCoord, HeadToCoord);
 
 		TechnoClass * contact = LinkedTo->Radio_Link(0);
 		if (contact != NULL && contact->Fetch_RTTI() == RTTI_BUILDING) {
@@ -403,8 +426,9 @@ void JumpjetLocomotionClass::Process_Hover(void)
 		if (Point2D(headto) == Point2D(position)) {
 			if (LinkedTo->TarCom == NULL) {
 				FootClass * foot = LinkedTo;
-				if (foot != NULL && foot->Fetch_RTTI() == RTTI_UNIT && ((UnitClass *)foot)->Class->IsSimpleDeployer && !LinkedTo->IsAttackedByLocomotor) {
-					if (foot->Techno_Type_Class()->DeployToLand && !foot->InAir && !LinkedTo->IsAttackedByLocomotor) {
+				if (foot->Fetch_RTTI() == RTTI_UNIT && static_cast<UnitClass *>(foot)->Class->IsSimpleDeployer &&
+					foot->Techno_Type_Class()->DeployToLand && !LinkedTo->IsAttackedByLocomotor) {
+					if (!foot->InAir) {
 						FlightLevel = Height;
 						bool down = LinkedTo->IsDown;
 						LinkedTo->Mark(MARK_UP);
@@ -430,8 +454,7 @@ void JumpjetLocomotionClass::Process_Hover(void)
 				LinkedTo->Next_Planning_Node();
 			}
 		} else {
-			DirType dir;
-			Facing.Set_Desired(Direction_To(dir, LinkedTo->PositionCoord, HeadToCoord));
+			Face_Destination(Facing, LinkedTo->PositionCoord, HeadToCoord);
 			if (LinkedTo->Get_Cell_Ptr()->Jumpjet == NULL && Map[LinkedTo->LastFlightMapCoords].Jumpjet == LinkedTo) {
 				Map[LinkedTo->LastFlightMapCoords].TryAssignJumpjet(NULL);
 			}
@@ -454,8 +477,7 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 		AircraftTracker.Update(LinkedTo, LinkedTo->LastFlightMapCoords, cell);
 	}
 
-	DirType dir;
-	Facing.Set_Desired(Direction_To(dir, position, HeadToCoord));
+	Face_Destination(Facing, position, HeadToCoord);
 	DirType turn = Facing.Difference();
 	bool balloon = LinkedTo->Techno_Type_Class()->BalloonHover;
 
@@ -517,12 +539,12 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 			}
 		}
 	} else if (distance < Speed) {
-		TargetSpeed = Speed / 8;
+		TargetSpeed = MAX(1, Speed / 8);
 		if (LinkedTo->TarCom == NULL) {
 			FlightLevel = Height / 2;
 		}
 	} else if (distance < Speed * 2) {
-		TargetSpeed = Speed / 4;
+		TargetSpeed = MAX(1, Speed / 4);
 		if (LinkedTo->TarCom == NULL) {
 			FlightLevel = Height / 2;
 		}
@@ -532,8 +554,8 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 				TargetSpeed = 1.0;
 			}
 		}
-	} else if (distance < Speed * 50 / TurnRate) {
-		TargetSpeed = Speed / 2;
+	} else if (TurnRate > 0 && distance < Speed * 50 / TurnRate) {
+		TargetSpeed = MAX(1, Speed / 2);
 		if (LinkedTo->TarCom == NULL) {
 			FlightLevel = Height * 0.75;
 		}
@@ -687,10 +709,11 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 		Facing.Set_Desired(Facing.Current() + DirType((Dir256)0x2D));
 	}
 
-	int bridge_height = Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT;
-	bool hit_bridge = Map[coord].IsUnderBridge && oldz >= bridge_height && coord.Z < bridge_height;
+	const bool inside = Map.In_Radar(coord.As_Cell());
+	const int bridge_height = inside ? Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT : 0;
+	const bool hit_bridge = inside && Map[coord].IsUnderBridge && oldz >= bridge_height && coord.Z < bridge_height;
 
-	if (Map.In_Radar(coord.As_Cell())) {
+	if (inside) {
 		Map.Remove(LinkedTo);
 		LinkedTo->Mark(MARK_UP);
 		LinkedTo->Set_Coord(coord);
@@ -698,50 +721,52 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 		Map.Submit(LinkedTo);
 	}
 
-	bool destroyed = false;
-	if (LinkedTo->HeightAGL <= 0 || hit_bridge) {
-		if (LinkedTo->IsBeingManipulated) {
-			bool landed = false;
-			Cell cell = LinkedTo->Center_Coord().As_Cell();
-			ObjectClass * obj = Map[cell].Cell_Occupier();
-			if (obj == LinkedTo) {
-				obj = obj->Next;
-			}
-			if (obj != NULL && (obj->RTTI == RTTI_UNIT || obj->RTTI == RTTI_BUILDING)) {
-				destroyed = true;
-			} else {
-				if (obj == NULL) {
-					landed = true;
-				} else {
-					if (obj->RTTI == RTTI_INFANTRY) {
-						while (obj != NULL) {
-							ObjectClass * next = obj->Next;
-							VocClass::PlayAt(obj->Class_Of()->CrushSound, LinkedTo->PositionCoord);
-							if (LinkedTo->BeingManipulatedBy != NULL) {
-								obj->Record_The_Kill(LinkedTo->BeingManipulatedBy);
-							} else if (LinkedTo->ChronoWarpedByHouse != NULL) {
-								obj->Record_House_Kill(LinkedTo->ChronoWarpedByHouse);
-							} else {
-								obj->Record_The_Kill(LinkedTo);
-							}
-							obj->Mark(MARK_UP);
-							obj->Limbo();
-							obj->Delete_Me();
-							obj = next;
-						}
-						landed = true;
-					} else {
-						if (LinkedTo->BeingManipulatedBy != NULL) {
-							obj->Take_Damage(obj->Strength, 0, Rule->CrushWarhead, LinkedTo->BeingManipulatedBy, true, false, NULL);
-						} else if (LinkedTo->ChronoWarpedByHouse != NULL) {
-							obj->Take_Damage(obj->Strength, 0, Rule->CrushWarhead, LinkedTo, true, false, LinkedTo->ChronoWarpedByHouse);
-						} else {
-							obj->Take_Damage(obj->Strength, 0, Rule->CrushWarhead, LinkedTo, true, false, NULL);
-						}
-						landed = true;
-					}
-				}
+	bool destroyed = !inside || LinkedTo->Strength <= 0;
+	if (inside && (LinkedTo->HeightAGL <= 0 || hit_bridge)) {
+		if (LinkedTo->IsBeingManipulated && !destroyed) {
+			// Each layer has its own chain. Removing a crushed occupant can
+			// detach its Next link, so keep the successor before dealing damage.
+			CellClass & cell = Map[coord];
+			for (ObjectClass * next = cell.Cell_Occupier(hit_bridge); next;) {
+				ObjectClass * victim = next;
+				next = victim->Next;
+				if (victim == LinkedTo || !victim->IsActive || victim->IsInLimbo) continue;
 
+				switch (victim->RTTI) {
+					case RTTI_UNIT:
+					case RTTI_BUILDING:
+					case RTTI_AIRCRAFT:
+						destroyed = true;
+						break;
+					case RTTI_INFANTRY:
+						VocClass::PlayAt(victim->Class_Of()->CrushSound, victim->Get_Coord());
+						if (LinkedTo->BeingManipulatedBy) {
+							victim->Record_The_Kill(LinkedTo->BeingManipulatedBy);
+						} else if (LinkedTo->ChronoWarpedByHouse) {
+							victim->Record_House_Kill(LinkedTo->ChronoWarpedByHouse);
+						} else {
+							victim->Record_The_Kill(LinkedTo);
+						}
+						victim->Mark(MARK_UP);
+						victim->Limbo();
+						victim->Delete_Me();
+						break;
+					case RTTI_TERRAIN:
+						if (!victim->Class_Of()->IsImmune) {
+							TechnoClass * source = LinkedTo->BeingManipulatedBy;
+							HouseClass * owner = source ? source->House : LinkedTo->ChronoWarpedByHouse;
+							int damage = victim->Strength;
+							victim->Take_Damage(damage, 0, Rule->CrushWarhead, source ? source : LinkedTo,
+								true, false, owner ? owner : LinkedTo->House);
+						}
+						break;
+					default:
+						break;
+				}
+				if (!LinkedTo->IsActive || LinkedTo->IsInLimbo) return;
+			}
+
+			if (!destroyed) {
 				CellClass * cellptr = &Map[LinkedTo->Get_Coord()];
 				bool water = cellptr->Land_Type() == LAND_WATER && !hit_bridge;
 				bool beach = cellptr->Land_Type() == LAND_BEACH && !hit_bridge;
@@ -751,7 +776,7 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 				}
 
 				if ((LinkedTo->Techno_Type_Class()->JumpJet && !cellptr->Is_Clear_To_Move(SPEED_WHEEL, true, true, -1, MZONE_NORMAL, -1, true)) || move != MOVE_OK) {
-					if (water && !beach) {
+					if (water) {
 						LinkedTo->IsSinking = true;
 						LinkedTo->Stun();
 						if (LinkedTo->SlaveManager != NULL) {
@@ -767,7 +792,9 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 					} else {
 						destroyed = true;
 					}
-				} else if ((LinkedTo->Speed == 5.0 || LinkedTo->Speed == 7.0) && (!water || beach)) {
+				} else if (!water && (LinkedTo->TClass->Speed == SPEED_FLOAT
+					|| (LinkedTo->TClass->Speed == SPEED_CREEP && !beach))) {
+					// The TibSun header names RA2's FloatBeach speed type SPEED_CREEP.
 					destroyed = true;
 				} else {
 					if (LinkedTo->Get_Cell_Ptr()->Jumpjet == LinkedTo) {
@@ -783,16 +810,17 @@ void JumpjetLocomotionClass::Process_Crashing(void)
 					LinkedTo->BeingManipulatedBy = NULL;
 					LinkedTo->ChronoWarpedByHouse = NULL;
 				}
-			} else if (hit_bridge && landed) {
+			} else if (hit_bridge && !destroyed) {
 				LinkedTo->IsOnBridge = true;
 			}
 		}
 	}
 
-	if ((LinkedTo->HeightAGL <= 0 || hit_bridge) && (!LinkedTo->IsAttackedByLocomotor || destroyed)) {
-		if (LinkedTo->Get_Cell_Ptr()->Jumpjet == LinkedTo) {
+	if ((!inside || LinkedTo->HeightAGL <= 0 || hit_bridge) && (!LinkedTo->IsAttackedByLocomotor || destroyed)) {
+		if (inside && LinkedTo->Get_Cell_Ptr()->Jumpjet == LinkedTo) {
 			LinkedTo->Get_Cell_Ptr()->TryAssignJumpjet(NULL);
 		}
+		if (LinkedTo->TClass->SensorsSight) LinkedTo->RemoveSensorsAt(CELL_NONE);
 		AircraftTracker.Remove(LinkedTo);
 		CurrentState = UNKNOWN;
 		TargetSpeed = 0;
@@ -828,18 +856,14 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	if (need_to_mark) LinkedTo->Mark(MARK_UP);
 	else LinkedTo->IsDown = false;
 
-	if (TargetSpeed > CurrentSpeed) {
-		CurrentSpeed += Accel;
-		CurrentSpeed = MIN(CurrentSpeed, Speed);
-	}
-	if (TargetSpeed < CurrentSpeed) {
-		CurrentSpeed -= Accel * 1.5;
-		CurrentSpeed = MAX(CurrentSpeed, 0);
-	}
-	LinkedTo->Set_Speed(CurrentSpeed / Speed);
+	// Recompute from the immutable type rather than compounding crate and
+	// veterancy modifiers each frame. A zero multiplier may be temporary.
+	Speed = Movement::Step(LinkedTo->TClass->JumpjetSpeed, LinkedTo->Movement_Speed_Multiplier());
+	CurrentSpeed = Movement::Jet_Speed(CurrentSpeed, TargetSpeed, Speed, Accel);
 	bool at_destination = LinkedTo->Get_Cell() == HeadToCoord.As_Cell();
-	if ((CurrentState == HOVERING || CurrentState == CRUISING) && !NoWobbles) {
-		CurrentWobble += DEG_TO_RAD(360) / (15.0 / Wobbles);
+	if ((CurrentState == HOVERING || CurrentState == CRUISING) && !NoWobbles
+		&& Movement::Powered(LinkedTo->Deactivated, LinkedTo->IsUnderEMP())) {
+		CurrentWobble += DEG_TO_RAD(360) * Wobbles / 15.0;
 	} else CurrentWobble = 0;
 
 	int desired_height = fastmath::sin(CurrentWobble) * Deviation + FlightLevel;
@@ -854,6 +878,9 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	} else height_diff = height - ground_height;
 
 	bool moved = false;
+	// Process_Crashing applies the vertical fall. Avoid climbing over obstacles
+	// or descending twice while the crash is in progress.
+	if (CurrentState == CRASHING) desired_height = height_diff;
 	if (height_diff < desired_height) {
 		int height_agl = LinkedTo->HeightAGL;
 		if (Map[LinkedTo->Get_Coord()].IsUnderBridge && !LinkedTo->IsOnBridge) {
@@ -873,16 +900,19 @@ void JumpjetLocomotionClass::Movement_AI(void)
 		height_diff = MAX(height_diff, 0);
 		moved = true;
 	}
-	if (LinkedTo->Get_Cell() != HeadToCoord.As_Cell()) {
+	if (!LinkedTo->IsRocking && CurrentState != CRASHING && !at_destination) {
 		if (height_diff < desired_height / 2) CurrentSpeed = 0;
-		if (height_diff < desired_height / 4) CurrentSpeed = 0;
 	}
+	LinkedTo->Set_Speed(Speed ? MIN(1.0, CurrentSpeed / Speed) : 0.0);
 	if (moved) {
 		LinkedTo->Height = height;
 		if (need_to_mark) LinkedTo->Mark(MARK_UP);
 	}
 	Coord new_coord = Move_Coord(LinkedTo->PositionCoord, Facing.Current(), CurrentSpeed);
 	LinkedTo->Set_Coord(new_coord);
+	if (LinkedTo->TClass->SensorsSight && CurrentState != CRASHING && !LinkedTo->IsRocking) {
+		LinkedTo->AddSensorsAt(new_coord.As_Cell());
+	}
 	if (!LinkedTo->IsAttackedByLocomotor) {
 		if (LinkedTo != NULL && LinkedTo->Fetch_RTTI() == RTTI_INFANTRY
 			&& As_Infantry(LinkedTo)->Class->JumpJetTurn
@@ -932,7 +962,7 @@ int JumpjetLocomotionClass::Desired_Flight_Level(void) const
 		coord = Adjacent_Cell(coord, (FacingType)Facing.Current().As_Dir8());
 		int adjacent_height = Map[coord].Occupier_Height();
 		if (Map[coord].IsUnderBridge) {
-			height += BRIDGE_LEPTON_HEIGHT;
+			adjacent_height += BRIDGE_LEPTON_HEIGHT;
 		}
 		if (adjacent_height > height) {
 			return(adjacent_height);
@@ -995,10 +1025,12 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::End_Piggyback(ILocomotion ** p
 		}
 		LinkedTo->BeingManipulatedBy = NULL;
 		LinkedTo->ChronoWarpedByHouse = NULL;
+		LinkedTo->PrimaryFacing.Set_ROT(LinkedTo->TClass->ROT);
 	}
 	if (Piggybacker != NULL) {
 		*pointer = Piggybacker;
 		Piggybacker.Detach();
+		Restore_Power(*pointer);
 		return(S_OK);
 	}
 	return(S_FALSE);
@@ -1056,10 +1088,37 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::QueryInterface(REFIID riid, LP
 	return(result);
 }
 
+Point2DStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Shadow_Point(void)
+{
+	// Carried units already have an offset from the carrier's bridge check.
+	if (!LinkedTo) return Point2D(0, 0);
+	if (LinkedTo->IsInTransport) return BASECLASS::Shadow_Point();
+	const Coord position = LinkedTo->Get_Coord();
+	const int altitude = position.Z - Map.Get_Height_GL(position);
+	const int deck = ShadowPlane::Height(Map[position], altitude);
+	return Point2D(0, Tactical::Z_Lepton_To_Pixel(altitude - deck));
+}
+
+Matrix3DStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Shadow_Matrix(int * key)
+{
+	// A vehicle lifted by a locomotor weapon may temporarily use this
+	// locomotor. Its tilted shadow must not reuse a level hover frame.
+	Matrix3D matrix;
+	matrix = BASECLASS::Shadow_Matrix(key);
+	if (ShadowPlane::Tilt(CurrentState == CRASHING, LinkedTo->TClass->TiltCrashJumpjet,
+		fabs(LinkedTo->AngleRotatedSideways) >= 0.005 || fabs(LinkedTo->AngleRotatedForwards) >= 0.005)) {
+		if (key) *key = -1;
+		matrix.Rotate_Y(LinkedTo->AngleRotatedForwards);
+		matrix.Rotate_X(LinkedTo->AngleRotatedSideways);
+	}
+	return (Matrix3DStruct &)matrix;
+}
+
 // FUNCTION: GAMEMD 0x0054DCC0
 Matrix3DStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Draw_Matrix(int * key)
 {
-	if (LinkedTo->TClass->TiltCrashJumpjet && ((float)fabs(LinkedTo->AngleRotatedSideways) >= 0.005 || (float)fabs(LinkedTo->AngleRotatedForwards) >= 0.005)) {
+	if (ShadowPlane::Tilt(CurrentState == CRASHING, LinkedTo->TClass->TiltCrashJumpjet,
+		fabs(LinkedTo->AngleRotatedSideways) >= 0.005 || fabs(LinkedTo->AngleRotatedForwards) >= 0.005)) {
 		if (key) {
 			*key = -1;
 		}

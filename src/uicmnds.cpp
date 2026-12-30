@@ -201,16 +201,6 @@ void Deploy_Command(void)
 	ObjectClass * object;
 	bool played = false;
 	if (CurrentObject.Count() <= 0) return;
-	if (CurrentObject[0] != NULL) {
-		BuildingClass * first = (BuildingClass *)CurrentObject[0];
-		if (Is_Target_Building(first) && first->GetOccupantCount() > 0 && first->House->Is_Player_Control()) {
-			object = CurrentObject[0];
-			if (object && (object->AbstractFlags & ABSTRACT_TECHNO) && ((TechnoClass *)object)->ClickedEvent(EventClass::DEPLOY)) {
-				VocClass::PlayGlobal(Rule->DeploySound, 1.0f, AUDIO_PAN_CENTER);
-			}
-			return;
-		}
-	}
 	bool deployed = false;
 	bool undeployed = false;
 	int count = CurrentObject.Count();
@@ -236,6 +226,12 @@ void Deploy_Command(void)
 	}
 	for (int j = 0; j < count; j++) {
 		object = CurrentObject[j];
+		if (object && object->RTTI == RTTI_BUILDING) {
+			auto *building = static_cast<BuildingClass *>(object);
+			if (building->House->Is_Player_Control() && building->Can_Unload_By_Command() &&
+					building->ClickedEvent(EventClass::DEPLOY)) played = true;
+			continue;
+		}
 		if (object && (object->Can_Player_Move() || object->Can_Player_Fire()) && (object->AbstractFlags & ABSTRACT_TECHNO)) {
 			TechnoClass * techno = (TechnoClass *)object;
 			if (techno->Can_Attack_Now() && techno->Can_Deploy_Now() && !techno->Berzerk) {
@@ -261,35 +257,23 @@ void Deploy_Command(void)
 // FUNCTION: GAMEMD 0x00730D60
 void Guard_Command(void)
 {
+	if (!PlayerPtr) return;
 	if (Planning_Active()) {
 		Planning_Refuse_No_Guard_Area();
 		return;
 	}
-	if (CurrentObject.Count() > 0) {
-		bool ok = true;
-		int count = CurrentObject.Count();
-		for (int i = 0; i < count; i++) {
-			ObjectClass * object = CurrentObject[i];
-			if (object && (object->AbstractFlags & ABSTRACT_TECHNO)) {
-				if (object->Can_Player_Move() && object->Can_Player_Fire() && object->RTTI != RTTI_BUILDING) {
-					ok = ((TechnoClass *)object)->Player_Assign_Mission(MISSION_GUARD_AREA, (AbstractClass *)object->Get_Target_Cell_Ptr(), NULL, NULL);
-					if (!ok) {
-						return;
-					}
-				} else if (object->RTTI == RTTI_UNIT) {
-					if (As_Unit(object)->SlaveManager || As_Unit(object)->Class->Harvester) {
-						ok = ((TechnoClass *)object)->Player_Assign_Mission(MISSION_GUARD_AREA, (AbstractClass *)object->Get_Target_Cell_Ptr(), NULL, NULL);
-						if (!ok) {
-							return;
-						}
-					}
-				}
-			}
-		}
-		if (ok) {
-			VocClass::PlayGlobal(Rule->GuardSound, 1.0f, AUDIO_PAN_CENTER);
-		}
+	bool sent = false;
+	for (int i = 0; i < CurrentObject.Count(); ++i) {
+		ObjectClass *object = CurrentObject[i];
+		if (!object || !(object->AbstractFlags & ABSTRACT_TECHNO) || object->RTTI == RTTI_BUILDING) continue;
+		auto *unit = static_cast<TechnoClass *>(object);
+		// Guard is also an order for unarmed support units and harvesters.
+		// A mixed selection must not send orders to another player's units.
+		if (unit->House != PlayerPtr || !unit->Can_Player_Move() || unit->Berzerk) continue;
+		if (!unit->Player_Assign_Mission(MISSION_GUARD_AREA, unit->Get_Target_Cell_Ptr())) return;
+		sent = true;
 	}
+	if (sent) VocClass::PlayGlobal(Rule->GuardSound, 1.0f, AUDIO_PAN_CENTER);
 }
 
 // FUNCTION: GAMEMD 0x00730EA0
@@ -1483,12 +1467,15 @@ void __fastcall Set_Tab_Building(BuildingClass * building)
 }
 
 // FUNCTION: GAMEMD 0x00734270
+void TechnoClass::ClearSidebarTabObjects(void)
+{
+	SidebarStructureTabObject = NULL;
+	SidebarDefenseTabObject = NULL;
+}
+
 void TechnoClass::ClearSidebarTabObject(void)
 {
-	if (this == NULL) {
-		SidebarStructureTabObject = NULL;
-		SidebarDefenseTabObject = NULL;
-	} else if (this == (TechnoClass *)SidebarStructureTabObject) {
+	if (this == (TechnoClass *)SidebarStructureTabObject) {
 		SidebarStructureTabObject = NULL;
 	} else if (this == (TechnoClass *)SidebarDefenseTabObject) {
 		SidebarDefenseTabObject = NULL;

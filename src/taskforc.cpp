@@ -251,11 +251,7 @@ TaskForceClass * TaskForceClass::Find_Or_Make(char const * name)
 // FUNCTION: GAMEMD 0x006E8680
 HRESULT STDMETHODCALLTYPE TaskForceClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x006E86A0
@@ -263,8 +259,6 @@ HRESULT STDMETHODCALLTYPE TaskForceClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TaskForceClass(NoInitClass());
-
 		for (int i = 0; i < MAX_TEAM_CLASSCOUNT; i++) {
 			Swizzle_Pointer(&Members[i].Class);
 		}

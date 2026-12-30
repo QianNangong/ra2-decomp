@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "geometry.h"
 #include "teleport.h"
 #include "foot.h"
@@ -98,7 +99,8 @@ CoordStruct STDMETHODCALLTYPE TeleportLocomotionClass::Destination(void)
 // FUNCTION: GAMEMD 0x00718100
 void STDMETHODCALLTYPE TeleportLocomotionClass::Move_To(CoordStruct to)
 {
-	if (!LinkedTo->IsUnderEMP() && !LinkedTo->IsParalyzed() && !LinkedTo->IsBeingWarpedOut() && !LinkedTo->IsWarpingIn()) {
+	if (Is_Powered() && !LinkedTo->Deactivated && !LinkedTo->IsUnderEMP() && !LinkedTo->IsParalyzed()
+		&& !LinkedTo->IsBeingWarpedOut() && !LinkedTo->IsWarpingIn()) {
 		Coord dest = to;
 		if (LinkedTo->UnlimboingInfantry && LinkedTo->RTTI == RTTI_INFANTRY) {
 			CellClass & cell = Map[dest];
@@ -112,6 +114,7 @@ void STDMETHODCALLTYPE TeleportLocomotionClass::Move_To(CoordStruct to)
 			LinkedTo->Assign_Destination(NULL, true);
 		}
 	} else {
+		Stop_Moving();
 		LinkedTo->NavCom = NULL;
 	}
 }
@@ -127,87 +130,74 @@ void STDMETHODCALLTYPE TeleportLocomotionClass::Stop_Moving(void)
 // FUNCTION: GAMEMD 0x00718260
 bool TeleportLocomotionClass::Clear_Arrival(Coord to, bool occupy)
 {
-	if (!occupy) {
-		ObjectClass * obj;
-		if (Map[to].IsUnderBridge) {
-			obj = Map[to].Cell_Bridge_Occupier();
-		} else {
-			obj = Map[to].Cell_Occupier();
-		}
-		int overlay = Map[to].Overlay;
-		bool skip = false;
-		while (obj != NULL) {
-			if (!obj->IsIronCurtained() && obj->RTTI == RTTI_INFANTRY && LinkedTo->RTTI == RTTI_INFANTRY) {
-				if (to == obj->Center_Coord()) {
-					int damage = obj->Techno_Type_Class()->MaxStrength;
-					obj->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);
-				}
-			} else if (!obj->IsIronCurtained() && obj->Is_Foot()) {
-				int damage = obj->Techno_Type_Class()->MaxStrength;
-				obj->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);
-			} else if (obj->IsIronCurtained()) {
-				int damage = LinkedTo->Techno_Type_Class()->MaxStrength;
-				LinkedTo->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);
-			} else if (!obj->Is_Foot()) {
-				skip = true;
-			}
-			obj = obj->Next;
-		}
+	if (!LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->Strength <= 0 || LinkedTo->IsSinking) {
+		return true;
+	}
 
-		if (Map[to].IsUnderBridge) {
-			if (!Map[to].IsBridgeTraversable) {
-				skip = true;
-			}
-		}
-
-		CellClass * cptr = &Map[Cell(LinkedTo->Center_Coord())];
-		bool bridge = cptr->Is_Bridge_Here;
-		if ((overlay != OVERLAY_NONE && !OverlayTypes[overlay]->IsTiberium && !bridge) || skip) {
-			MZoneType mzone = LinkedTo->Techno_Type_Class()->MZone;
-			if (mzone == MZONE_FLYER) {
-				mzone = MZONE_NORMAL;
-			} else if (mzone == MZONE_DESTROYER) {
-				mzone = MZONE_NORMAL;
-			} else if (mzone == MZONE_AMPHIBIOUS_DESTROYER) {
-				mzone = MZONE_AMPHIBIOUS;
-			}
-			Cell nearby = Map.Nearby_Location(Cell(to), SPEED_TRACK, Map.Get_Cell_Zone(&cptr->CellID, mzone, bridge), mzone, Map[Cell(to)].IsUnderBridge, Point2D(1, 1), false, false, false, true, Cell(0, 0));
-			Coord offset = to - Map[to].Center_Coord();
-			LinkedTo->ChronoDestCoords = offset + Map[nearby].Center_Coord();
-			return(false);
-		}
-	} else {
-		if (LastCoords != COORD_NONE) {
-			LinkedTo->Clear_Occupy_Bit(LastCoords);
-		} else {
-			LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
-		}
+	if (occupy) {
+		LinkedTo->Clear_Occupy_Bit(LastCoords != COORD_NONE ? LastCoords : LinkedTo->PositionCoord);
 		LastCoords = LinkedTo->ChronoDestCoords;
 		LastCoords.Z = Map.Get_Height_GL(LastCoords);
-		if (Map[LastCoords].IsUnderBridge && !LinkedTo->IsOnBridge) {
-			LinkedTo->IsOnBridge = true;
-			LastCoords.Z += BRIDGE_LEPTON_HEIGHT;
-		} else {
-			LinkedTo->IsOnBridge = false;
+		LinkedTo->IsOnBridge = Map[LastCoords].IsUnderBridge;
+		if (LinkedTo->IsOnBridge) LastCoords.Z += BRIDGE_LEPTON_HEIGHT;
+		LinkedTo->Set_Occupy_Bit(LastCoords);
+		return true;
+	}
+
+	if (!Map.In_Radar(to.As_Cell())) {
+		LinkedTo->ChronoDestCoords = LinkedTo->PositionCoord;
+		return true;
+	}
+	CellClass & destination = Map[to];
+	const bool bridge = destination.Is_Bridge_Here();
+	bool blocked = destination.IsUnderBridge && !destination.IsBridgeTraversable;
+	for (auto next = destination.Cell_Occupier(destination.IsUnderBridge); next;) {
+		auto obj = next;
+		next = obj->Next;
+		if (obj == LinkedTo || !obj->IsActive || obj->IsInLimbo) continue;
+
+		if (obj->IsIronCurtained()) {
+			int damage = LinkedTo->TClass->MaxStrength;
+			LinkedTo->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);
+			return true;
 		}
-		LinkedTo->Set_Occupy_Bit(LastCoords);
+		if (!obj->Is_Foot()) {
+			blocked = true;
+			continue;
+		}
+		if (obj->RTTI == RTTI_INFANTRY && LinkedTo->RTTI == RTTI_INFANTRY && to != obj->Center_Coord()) continue;
+		int damage = obj->Techno_Type_Class()->MaxStrength;
+		obj->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);
+		if (!LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->Strength <= 0 || LinkedTo->IsSinking) return true;
 	}
-	if (LastCoords != COORD_NONE) {
-		LinkedTo->Set_Occupy_Bit(LastCoords);
-	} else {
-		LinkedTo->Set_Occupy_Bit(LinkedTo->PositionCoord);
+
+	const int overlay = destination.Overlay;
+	if (!blocked && (bridge || overlay == OVERLAY_NONE || OverlayTypes[overlay]->IsTiberium)) return true;
+
+	// Search in the destination's movement zone. The source may be on
+	// the opposite side of a river or on a different bridge layer.
+	MZoneType mzone = LinkedTo->TClass->MZone;
+	if (mzone == MZONE_FLYER || mzone == MZONE_DESTROYER) mzone = MZONE_NORMAL;
+	if (mzone == MZONE_AMPHIBIOUS_DESTROYER) mzone = MZONE_AMPHIBIOUS;
+	const int zone = Map.Get_Cell_Zone(&destination.CellID, mzone, bridge);
+	const Cell nearby = Map.Nearby_Location(to.As_Cell(), LinkedTo->TClass->Speed, zone, mzone, destination.IsUnderBridge);
+	if (nearby == CELL_NONE || nearby == to.As_Cell()) {
+		LinkedTo->ChronoDestCoords = LinkedTo->PositionCoord;
+		return true;
 	}
-	return(true);
+	LinkedTo->ChronoDestCoords = Map[nearby].Center_Coord() + (to - destination.Center_Coord());
+	return false;
 }
 
 // FUNCTION: GAMEMD 0x007187A0
 void TeleportLocomotionClass::Check_Landing(Coord to)
 {
-	ObjectClass * obj = Map[to].Cell_Occupier();
+	ObjectClass * obj = Map[to].Cell_Occupier(LinkedTo->IsOnBridge);
 	while (obj != NULL) {
-		if (obj->IsIronCurtained()) {
+		if (obj != LinkedTo && obj->IsIronCurtained()) {
 			int damage = LinkedTo->Techno_Type_Class()->MaxStrength;
 			LinkedTo->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false, NULL);
+			return;
 		}
 		obj = obj->Next;
 	}
@@ -219,15 +209,11 @@ void TeleportLocomotionClass::Check_Landing(Coord to)
 		}
 	}
 
-	bool powered = false;
-	if (LinkedTo->Techno_Type_Class()->Speed == SPEED_HOVER) {
-		powered = true;
-		if (LinkedTo->Techno_Type_Class()->PoweredUnit) {
-			if (!LinkedTo->House->Has_Powered_Center(LinkedTo->Techno_Type_Class())) {
-				powered = false;
-			}
-		}
-	}
+	const auto type = LinkedTo->TClass;
+	const bool amphibious = type->MZone == MZONE_AMPHIBIOUS || type->MZone == MZONE_AMPHIBIOUS_CRUSHER
+		|| type->MZone == MZONE_AMPHIBIOUS_DESTROYER || type->MZone == MZONE_WATER_BEACH;
+	const bool powered = amphibious || (type->Speed == SPEED_HOVER && !LinkedTo->Deactivated && !LinkedTo->IsUnderEMP()
+		&& (!type->PoweredUnit || LinkedTo->House->Has_Powered_Center(type)));
 
 	if (Map[Cell(to)].Land_Type() == LAND_WATER && !powered && !LinkedTo->Techno_Type_Class()->Naval && LinkedTo->RTTI != RTTI_INFANTRY && !Map[to].IsUnderBridge && Map[to].Land_Type() != LAND_ROAD) {
 		LinkedTo->IsSinking = true;
@@ -298,12 +284,10 @@ bool TeleportLocomotionClass::Pick_Arrival(Coord const & coord)
 				}
 			}
 
-			Coord old = LastCoords;
 			LastCoords = Map[crd].Closest_Free_Spot(crd, any_spot, isbridge);
-			if (LinkedTo->Can_Enter_Cell(&Map[LastCoords.As_Cell()])) {
+			if (LastCoords != COORD_NONE && LinkedTo->Can_Enter_Cell(&Map[LastCoords.As_Cell()]) != MOVE_OK) {
 				LastCoords = COORD_NONE;
 			}
-			Map[old].Center_Coord();
 
 			if (LastCoords == COORD_NONE) {
 				ObjectClass * obj = (ObjectClass *)LinkedTo->NavCom;
@@ -319,8 +303,10 @@ bool TeleportLocomotionClass::Pick_Arrival(Coord const & coord)
 				}
 			}
 		} else if (LinkedTo->IsImmobilized) {
-			LinkedTo->Set_Occupy_Bit(LastCoords);
+			// A Chronosphere chooses and clears its actual cell at arrival.
+			LastCoords = LinkedTo->PositionCoord;
 		} else {
+			LastCoords = COORD_NONE;
 			MZoneType mzone = LinkedTo->Techno_Type_Class()->MZone;
 			Cell cell = coord.As_Cell();
 			if (cell != CELL_NONE) {
@@ -330,10 +316,9 @@ bool TeleportLocomotionClass::Pick_Arrival(Coord const & coord)
 				}
 			}
 			if (cell != CELL_NONE) {
-				LinkedTo->Clear_Occupy_Bit(LastCoords);
 				LastCoords = Coord(Map[cell].Center_Coord().As_Cell());
 				LastCoords.Z = Map.Get_Height_GL(LastCoords);
-				LinkedTo->Set_Occupy_Bit(LastCoords);
+				if (Map[cell].IsUnderBridge) LastCoords.Z += BRIDGE_LEPTON_HEIGHT;
 			}
 		}
 	} else {
@@ -411,7 +396,7 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 
 				int distance = (LinkedTo->Center_Coord() - LastCoords).Length();
 				Timer = 0;
-				if (Rule->ChronoTrigger) {
+				if (Rule->ChronoTrigger && Rule->ChronoDistanceFactor > 0) {
 					Timer = distance / Rule->ChronoDistanceFactor;
 				}
 				Timer = (Timer > Rule->ChronoMinimumDelay) ? Timer : Rule->ChronoMinimumDelay;
@@ -432,7 +417,6 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 				LinkedTo->Mark(MARK_UP);
 				Chrono_Out_Sound(LinkedTo);
 
-				LinkedTo->Set_Coord(LastCoords);
 				Cell cellid = LastCoords.As_Cell();
 				CellClass * cell = &Map[cellid];
 				LinkedTo->Set_Coord(LastCoords);
@@ -442,11 +426,21 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 					LinkedTo->IsOnBridge = false;
 				}
 				LinkedTo->Set_Height_AGL(0);
-				LinkedTo->Mark(MARK_DOWN);
+				// Like Walk, finish boarding before adding a passenger to the
+				// transport's cell chain. A successful entry goes straight to Limbo.
+				TechnoClass *contact = LinkedTo->Get_Mission() == MISSION_ENTER && LinkedTo->HasAnyLink()
+					? LinkedTo->Radio_Link(0) : nullptr;
+				const bool boarding = contact && contact->Is_Foot() && contact->PositionCell == cellid
+					&& contact->Techno_Type_Class()->MaxPassengers > 0;
+				if (!boarding) LinkedTo->Mark(MARK_DOWN);
 				Chrono_In_Sound(LinkedTo);
 				LinkedTo->Per_Cell_Process(PCP_END);
 				Stop_Moving();
+				if (!LinkedTo->IsActive || LinkedTo->IsInLimbo) return false;
+				// The transport can fill up or move before the passenger arrives.
+				if (boarding) LinkedTo->Mark(MARK_DOWN);
 				cell->Goodie_Check(LinkedTo);
+				if (!LinkedTo->IsActive || LinkedTo->IsInLimbo) return false;
 				LinkedTo->Assign_Destination(NULL, true);
 				new AnimClass(Rule->WarpOut, LinkedTo->PositionCoord);
 				LinkedTo->TeleportState = TELEPORT_IDLE;
@@ -492,6 +486,7 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 	}
 
 	if (State == TELEPORT_CLEAR_ARRIVAL) {
+		if (!LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->Strength <= 0 || LinkedTo->IsSinking) return false;
 		Clear_Arrival(LinkedTo->ChronoDestCoords, true);
 		LinkedTo->Set_Coord(LastCoords);
 		LinkedTo->Set_Height_AGL(0);
@@ -511,8 +506,9 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 		if (LinkedTo->TeleportState == TELEPORT_IDLE) {
 			Check_Landing(LastCoords);
 		}
-		if (LinkedTo->IsActive) {
+		if (LinkedTo->IsActive && !LinkedTo->IsInLimbo && LinkedTo->Strength > 0 && !LinkedTo->IsSinking) {
 			LinkedTo->Per_Cell_Process(PCP_END);
+			if (!LinkedTo->IsActive || LinkedTo->IsInLimbo) return false;
 			Stop_Moving();
 			LinkedTo->BeingManipulatedBy = NULL;
 			LinkedTo->ChronoWarpedByHouse = NULL;
@@ -572,13 +568,11 @@ HRESULT STDMETHODCALLTYPE TeleportLocomotionClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) TeleportLocomotionClass(NoInitClass());
-
-		bool haspiggy;
-		stream->Read(&haspiggy, sizeof(haspiggy), NULL);
+		bool haspiggy = false;
+		if (FAILED(save::Read(stream, haspiggy))) return STG_E_READFAULT;
 
 		if (haspiggy) {
-			result = OleLoadFromStream(stream, IID_ILocomotion, (void**)&Piggybacker);
+			result = save::LoadObject(stream, IID_ILocomotion, (void**)&Piggybacker);
 		}
 	}
 	return(result);
@@ -592,12 +586,12 @@ HRESULT STDMETHODCALLTYPE TeleportLocomotionClass::Save(IStream * stream, BOOL c
 		bool haspiggy;
 		if (Piggybacker != NULL) {
 			haspiggy = true;
-			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
+			if (FAILED(save::Write(stream, haspiggy))) return STG_E_WRITEFAULT;
 			IPersistStreamPtr ptr(Piggybacker);
-			result = OleSaveToStream(ptr, stream);
+			result = save::SaveObject(stream, ptr);
 		} else {
 			haspiggy = false;
-			stream->Write(&haspiggy, sizeof(haspiggy), NULL);
+			if (FAILED(save::Write(stream, haspiggy))) return STG_E_WRITEFAULT;
 		}
 	}
 	return(result);
@@ -654,6 +648,7 @@ HRESULT STDMETHODCALLTYPE TeleportLocomotionClass::End_Piggyback(ILocomotion ** 
 	if (Piggybacker != NULL) {
 		*pointer = Piggybacker;
 		Piggybacker.Detach();
+		Restore_Power(*pointer);
 		return(S_OK);
 	}
 	return(S_FALSE);
@@ -694,7 +689,8 @@ HRESULT STDMETHODCALLTYPE TeleportLocomotionClass::Piggyback_CLSID(GUID * classi
 void STDMETHODCALLTYPE TeleportLocomotionClass::Mark_All_Occupation_Bits(int mark)
 {
 	if (mark == MARK_UP) {
-		LinkedTo->Clear_Occupy_Bit((Coord)Head_To_Coord());
+		LinkedTo->Clear_Occupy_Bit(LastCoords != COORD_NONE ? LastCoords : LinkedTo->PositionCoord);
+		LastCoords = COORD_NONE;
 	}
 }
 

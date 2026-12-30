@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "saverefs.h"
 
 static float const _smoke_speed_decay = 0.35f;
 
@@ -702,33 +703,11 @@ HRESULT STDMETHODCALLTYPE ParticleSystemClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) ParticleSystemClass(NoInitClass());
-
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&Target);
 		Swizzle_Pointer(&Source);
 
-		int count = 0;
-		result = stream->Read(&count, sizeof(count), NULL);
-		if (FAILED(result)) {
-			return(result);
-		}
-
-		while (count--) {
-			ULONG pcbRead;
-			ParticleClass *pptr = NULL;
-			result = stream->Read(&pptr, sizeof(pptr), &pcbRead);
-			if (FAILED(result)) {
-				return(result);
-			}
-			SystemParticles.Add(pptr);
-		}
-
-		for (int index = 0; index < SystemParticles.Count(); index++) {
-			Swizzle_Pointer(&SystemParticles[index]);
-		}
-
-		result = S_OK;
+		result = save::ReadReferences(stream, SystemParticles);
 	}
 	return(result);
 }
@@ -739,13 +718,13 @@ HRESULT STDMETHODCALLTYPE ParticleSystemClass::Save(IStream * stream, BOOL clear
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		int count = SystemParticles.Count();
-		result = stream->Write(&count, sizeof(count), NULL);
+		result = save::WriteCount(stream, count);
 		if (FAILED(result)) {
 			return(result);
 		}
 
 		for (int index = 0; index < count; index++) {
-			result = stream->Write(&SystemParticles[index], sizeof(SystemParticles[index]), NULL);
+			result = save::Write(stream, SystemParticles[index]);
 			if (FAILED(result)) {
 				return(result);
 			}

@@ -35,9 +35,10 @@ int FileStraw::Get(void * source, int slen)
 {
 	if (Valid_File() && source != NULL && slen > 0) {
 		if (!File->Is_Open()) {
-			HasOpened = true;
-			if (!File->Is_Available()) return(0);
+			// Opening the stream also searches fallback media. A local-only
+			// availability probe would reject the map before reading its INI.
 			if (!File->Open(FileClass::READ)) return(0);
+			HasOpened = true;
 		}
 
 		return(File->Read(source, slen));

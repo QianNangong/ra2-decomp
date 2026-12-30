@@ -58,26 +58,25 @@ extern "C" const CLSID CLSID_AirstrikeClass;
 DynamicVectorClass<AirstrikeClass *> Airstrikes;
 
 // FUNCTION: GAMEMD 0x0041D300
-AirstrikeClass::AirstrikeClass(void)
+AirstrikeClass::AirstrikeClass(void) :
+	AirstrikeTeam(0), EliteAirstrikeTeam(0), PlaneCount(0), PlanesLeft(0), PlanesReleased(0), unknown_38(0),
+	IsOnMission(false), IsAttacking(false), TeamDissolveFrame(0), AirstrikeRechargeTime(0),
+	EliteAirstrikeRechargeTime(0), Owner(nullptr), Target(nullptr), AirstrikeTeamType(nullptr),
+	EliteAirstrikeTeamType(nullptr), FirstObject(nullptr)
 {
 	Airstrikes.Add(this);
 }
 
 // FUNCTION: GAMEMD 0x0041D380
-AirstrikeClass::AirstrikeClass(TechnoClass * owner)
+AirstrikeClass::AirstrikeClass(TechnoClass * owner) : AirstrikeClass()
 {
-	Airstrikes.Add(this);
-	IsOnMission = false;
 	Owner = owner;
-	IsAttacking = false;
 	AirstrikeTeam = Owner->Techno_Type_Class()->AirstrikeTeam;
 	EliteAirstrikeTeam = Owner->Techno_Type_Class()->EliteAirstrikeTeam;
 	AirstrikeRechargeTime = Owner->Techno_Type_Class()->AirstrikeRechargeTime;
 	EliteAirstrikeRechargeTime = Owner->Techno_Type_Class()->EliteAirstrikeRechargeTime;
 	AirstrikeTeamType = Owner->Techno_Type_Class()->AirstrikeTeamType;
 	EliteAirstrikeTeamType = Owner->Techno_Type_Class()->EliteAirstrikeTeamType;
-	FirstObject = NULL;
-	Target = NULL;
 }
 
 // FUNCTION: GAMEMD 0x0041D490
@@ -93,49 +92,21 @@ AirstrikeClass::~AirstrikeClass(void)
 }
 
 // FUNCTION: GAMEMD 0x0041D540
-void AirstrikeClass::InvalidatePointer(AbstractClass * ptr)
+void AirstrikeClass::InvalidatePointer(AbstractClass * ptr, bool removed)
 {
-	if (GameActive) {
-		FootClass * foot;
-		TechnoClass * object;
-		if (ptr == NULL) {
-			foot = NULL;
-			object = NULL;
-		} else {
-			foot = (ptr->AbstractFlags & ABSTRACT_FOOT) ? (FootClass *)ptr : NULL;
-			object = (ptr->Fetch_RTTI() == RTTI_BUILDING) ? (TechnoClass *)ptr : NULL;
+	if (!ptr) return;
+	if (ptr == Owner) {
+		if (GameActive && IsAttacking && FirstObject && Owner->House && Owner->House->Is_Player_Control()) {
+			VocClass::PlayAt(Rule->AirstrikeAbortSound, FirstObject->Get_Coord());
 		}
-		if (ptr == Owner) {
-			if (IsAttacking && Owner != NULL && FirstObject != NULL && Owner->House->Is_Player_Control()) {
-				VocClass::PlayAt(Rule->AirstrikeAbortSound, FirstObject->Get_Coord());
-			}
-			ClearTarget();
-			while (FirstObject != NULL) {
-				RemovePlane(FirstObject);
-			}
-			if (Target != NULL && (Target->AbstractFlags & ABSTRACT_TECHNO)) {
-				As_Techno(Target)->Airstrike = NULL;
-			}
-			Target = NULL;
-			return;
-		}
-		if (foot != NULL && foot->Airstrike == this) {
-			RemovePlane(foot);
-			return;
-		}
-		if (object != NULL && object->Airstrike == this) {
-			if (object->Strength <= 0 || !object->IsActive) {
-				ClearTarget();
-			}
-		}
-	} else {
-		if (ptr == Owner) {
-			for (FootClass * foot = FirstObject; foot != NULL; foot = foot->Member) {
-				foot->Airstrike = NULL;
-			}
-		} else if (ptr != NULL && (ptr->AbstractFlags & ABSTRACT_FOOT) && ((FootClass *)ptr)->Airstrike == this) {
-			RemovePlane((FootClass *)ptr);
-		}
+		ClearTarget();
+		while (FirstObject) RemovePlane(FirstObject);
+	} else if (ptr == Target) {
+		// Each controller owns its target link. An overlapping strike may
+		// have been the last to designate this same building.
+		if (removed || !Target->IsActive || Target->Strength <= 0) ClearTarget();
+	} else if (auto *foot = As_Foot(ptr); foot && foot->Airstrike == this) {
+		RemovePlane(foot);
 	}
 }
 
@@ -150,8 +121,6 @@ HRESULT STDMETHODCALLTYPE AirstrikeClass::Load(IStream * stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) AirstrikeClass(NoInitClass());
-
 		Swizzle_Pointer(&Owner);
 		Swizzle_Pointer(&Target);
 		Swizzle_Pointer(&AirstrikeTeamType);
@@ -178,6 +147,7 @@ HRESULT STDMETHODCALLTYPE AirstrikeClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x0041D7E0
 bool AirstrikeClass::CanStartMission(ObjectClass * target)
 {
+	if (!Owner || !target) return false;
 	int recharge = Owner->Veterancy.Is_Elite() ? EliteAirstrikeRechargeTime : AirstrikeRechargeTime;
 	if (!IsOnMission && (int)TeamDissolveFrame + recharge <= ::Frame) {
 		return true;
@@ -207,40 +177,64 @@ void AirstrikeClass::StartMission(ObjectClass * target)
 
 extern int __fastcall Create_Airstrike_Planes(HouseClass * house, int type, int count, MissionType mission, AbstractClass * target, AbstractClass * destination, int infantrytype, int infantrycount, AirstrikeClass * sender);
 
+// TechnoClass::Airstrike belongs to a designator or one of its planes.
+// Derive incoming strikes from the saved mission links so a designation
+// cannot overwrite a building's own controller or another attacker's link.
+bool AirstrikeClass::Is_Targeted(ObjectClass const * object)
+{
+	if (!object || object->RTTI != RTTI_BUILDING) return false;
+	for (int i = Airstrikes.Count() - 1; i >= 0; --i) {
+		const auto *strike = Airstrikes[i];
+		if (strike->Target == object && strike->IsOnMission) return true;
+	}
+	return false;
+}
+
+static void Release_Designation(ObjectClass *target)
+{
+	if (!GameActive || !target || !target->IsActive || AirstrikeClass::Is_Targeted(target)) return;
+	// Detach notifications can also arrive after the derived destructor.
+	if (auto *building = As_Building(target)) {
+		building->StopAirstrikeTimer();
+		building->ColorAdd = building->ColorAddG = building->ColorAddB = 0;
+		building->unknown_int_6FC = 0;
+		building->Mark(MARK_CHANGE);
+	}
+}
+
+void AirstrikeClass::ChangeTarget(ObjectClass * next)
+{
+	if (!next && !Target) return;
+	auto *previous = Target;
+	Target = next;
+	if (previous != next) Release_Designation(previous);
+	if (auto *building = As_Building(next)) {
+		building->StartAirstrikeTimer(100000);
+		const auto color = Rule->Color_Tint(Rule->LaserTargetColor);
+		building->ColorAdd = (color >> 16) & 255;
+		building->ColorAddG = (color >> 8) & 255;
+		building->ColorAddB = color & 255;
+		building->unknown_int_6FC = 1;
+		building->Mark(MARK_CHANGE);
+	}
+}
+
 // FUNCTION: GAMEMD 0x0041D860
 void AirstrikeClass::LaunchPlanes(ObjectClass * target)
 {
-	IsOnMission = true;
-	IsAttacking = true;
-	PlanesReleased = 0;
-	int type = AirstrikeTeamType->HeapID;
-	int infantrytype = Rule->SovParaDropInf[0]->HeapID;
-	int count;
-	if (Owner->Veterancy.Is_Elite()) {
-		count = EliteAirstrikeTeam;
-		type = EliteAirstrikeTeamType->HeapID;
-	} else {
-		count = AirstrikeTeam;
-	}
+	if (!Owner || !target) return;
+	const bool elite = Owner->Veterancy.Is_Elite();
+	const auto *type = elite ? EliteAirstrikeTeamType : AirstrikeTeamType;
+	const int count = elite ? EliteAirstrikeTeam : AirstrikeTeam;
+	if (!type || count <= 0) return;
 	Cell cell(target->Center_Coord());
-	CellClass * cellptr = &Map[cell];
-	PlanesLeft = PlaneCount = Create_Airstrike_Planes(Owner->Owner_HouseClass(), type, count, MISSION_ATTACK, cellptr, NULL, infantrytype, 0, this);
-	if (PlanesLeft != 0) {
-		if (FirstObject != NULL) {
-			VocClass::PlayAt(Rule->AirstrikeAttackVoice, FirstObject->Get_Coord());
-		}
-		Target = target;
-		if (target != NULL && target->Fetch_RTTI() == RTTI_BUILDING) {
-			BuildingClass * building = (BuildingClass *)target;
-			building->Airstrike = this;
-			building->StartAirstrikeTimer(100000);
-			building->ColorAdd = Rule->ColorAdd[Rule->LaserTargetColor].Get_Red();
-			building->ColorAddG = Rule->ColorAdd[Rule->LaserTargetColor].Get_Green();
-			building->ColorAddB = Rule->ColorAdd[Rule->LaserTargetColor].Get_Blue();
-			building->unknown_int_6FC = 1;
-			building->Mark(MARK_CHANGE);
-		}
-	}
+	PlanesReleased = 0;
+	PlaneCount = PlanesLeft = Create_Airstrike_Planes(Owner->Owner_HouseClass(), type->HeapID, count,
+		MISSION_ATTACK, &Map[cell], nullptr, -1, 0, this);
+	IsOnMission = IsAttacking = PlanesLeft > 0;
+	if (!IsOnMission) return;
+	if (FirstObject) VocClass::PlayAt(Rule->AirstrikeAttackVoice, FirstObject->Get_Coord());
+	ChangeTarget(target);
 }
 
 // FUNCTION: GAMEMD 0x0041DA20
@@ -257,32 +251,8 @@ void AirstrikeClass::ResetTarget(ObjectClass * target)
 		}
 	}
 
-	TechnoClass * oldbuilding;
-	TechnoClass * newbuilding;
-	ObjectClass * old = Target;
-	if (old == NULL) {
-		oldbuilding = NULL;
-	} else {
-		oldbuilding = (old->Fetch_RTTI() == RTTI_BUILDING) ? (TechnoClass *)old : NULL;
-	}
-	if (target == NULL) {
-		newbuilding = NULL;
-	} else {
-		newbuilding = (target->Fetch_RTTI() == RTTI_BUILDING) ? (TechnoClass *)target : NULL;
-	}
-	if (oldbuilding != NULL) {
-		oldbuilding->Airstrike = NULL;
-		oldbuilding->StopAirstrikeTimer();
-		oldbuilding->Mark(MARK_CHANGE);
-	}
-	Target = NULL;
-	if (newbuilding != NULL) {
-		newbuilding->Airstrike = this;
-		newbuilding->StartAirstrikeTimer(100000);
-		newbuilding->Mark(MARK_CHANGE);
-	}
+	ChangeTarget(target);
 	FootClass * foot = FirstObject;
-	Target = target;
 	for (int i = 0; i < PlanesLeft; i++) {
 		if (foot != NULL) {
 			if (foot->Ammo > 0) {
@@ -318,24 +288,9 @@ void AirstrikeClass::ClearTarget(void)
 			foot = foot->Member;
 			if (++i > 100) break;
 		}
-		ObjectClass * target = Target;
-		IsAttacking = false;
-		if (target != NULL && target->Fetch_RTTI() == RTTI_BUILDING && ((TechnoClass *)target)->Airstrike == this) {
-			AirstrikeClass * other = NULL;
-			for (int i = 0; i < Airstrikes.Count(); i++) {
-				AirstrikeClass * strike = Airstrikes[i];
-				if (strike != this && strike->Target == target) other = strike;
-			}
-			((TechnoClass *)target)->Airstrike = other;
-			if (other == NULL && GameActive) {
-				target->Mark(MARK_CHANGE);
-			}
-			if (((TechnoClass *)target)->Airstrike == this) {
-				((TechnoClass *)target)->Airstrike = NULL;
-			}
-		}
-		Target = NULL;
 	}
+	IsAttacking = false;
+	ChangeTarget(nullptr);
 }
 
 // FUNCTION: GAMEMD 0x0041DC50
@@ -388,6 +343,8 @@ void AirstrikeClass::EndMission(void)
 	TeamDissolveFrame = ::Frame;
 	IsOnMission = false;
 	IsAttacking = false;
+	// Remember the last target for CanStartMission's recharge check.
+	Release_Designation(Target);
 }
 
 // FUNCTION: GAMEMD 0x0041DD30

@@ -424,17 +424,24 @@ HRESULT STDMETHODCALLTYPE RocketLocomotionClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x00663410
 HRESULT STDMETHODCALLTYPE RocketLocomotionClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) RocketLocomotionClass(NoInitClass());
-	}
-	return(result);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x00663460
 LayerType STDMETHODCALLTYPE RocketLocomotionClass::In_Which_Layer(void)
 {
 	return(LAYER_AIR);
+}
+
+Matrix3DStruct STDMETHODCALLTYPE RocketLocomotionClass::Shadow_Matrix(int * key)
+{
+	Matrix3D matrix;
+	matrix = BASECLASS::Shadow_Matrix(key);
+	if (CurrentPitch != 0.0f) {
+		if (key) *key = -1;
+		matrix.Rotate_Y(CurrentPitch);
+	}
+	return (Matrix3DStruct &)matrix;
 }
 
 // FUNCTION: GAMEMD 0x00663470

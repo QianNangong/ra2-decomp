@@ -64,7 +64,7 @@ AlphaLightingRemapClass::AlphaLightingRemapClass(int count)
 		if (n2 > count - 1) {
 			n2 = count - 1;
 		}
-		Buffer[0][i] = (unsigned char)n2 << 8;
+		Buffer[i >> 8][i & 255] = static_cast<unsigned short>(n2 << 8);
 	}
 }
 

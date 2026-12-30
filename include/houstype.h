@@ -35,6 +35,7 @@ class HouseTypeClass : public AbstractTypeClass
 		HousesType House;
 		SideType Side;
 		int Scheme;
+		int DisguiseBlinkingVisibility;
 		double FirepowerBias;
 		double GroundspeedBias;
 		double AirspeedBias;

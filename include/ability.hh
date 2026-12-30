@@ -40,6 +40,7 @@ enum AbilityType {
 class NoInitClass;
 
 struct AbilityFlagsType {
+	friend struct SaveFields;
 	public:
 		AbilityFlagsType()
 		{

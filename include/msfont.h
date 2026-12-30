@@ -55,6 +55,8 @@ class MSFont
 		// Remaps the glyphs from the font's palette into the visible surface's colours.
 		ConvertClass * Drawer;
 
-		// True when the shapes were loaded from disk and so are freed with the last font.
+		// Only a fallback file read is owned here. The shape cache is shared.
 		bool AllocLoaded;
+		MSFont(const MSFont &) = delete;
+		MSFont &operator=(const MSFont &) = delete;
 };

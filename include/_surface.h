@@ -22,5 +22,3 @@ extern Surface * Unk2Surface;
 extern DSurface * CompositeSurface;
 
 extern Surface * PreviewSurface;
-
-extern bool HicolorFlag;

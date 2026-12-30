@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "saverefs.h"
 #include "geometry.h"
 #include "object.h"
 #include "layer.h"
@@ -99,10 +100,10 @@ HRESULT LayerClass::Save(IStream * stream)
 
 	int count = Count();
 
-	HRESULT result = stream->Write(&count, sizeof(count), NULL);
+	HRESULT result = save::WriteCount(stream, count);
 	if (SUCCEEDED(result)) {
 		for (int index = 0; index < count; index++) {
-			result = stream->Write(&Vector[index], sizeof(int), NULL);
+			result = save::Write(stream, Vector[index]);
 			if (FAILED(result)) {
 				return(result);
 			}
@@ -115,29 +116,5 @@ HRESULT LayerClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x00551B90
 HRESULT LayerClass::Load(IStream * stream)
 {
-	if (stream == NULL) {
-		return(E_POINTER);
-	}
-
-	int count = 0;
-	ObjectClass *obj;
-
-	HRESULT result = stream->Read(&count, sizeof(count), NULL);
-	if (SUCCEEDED(result)) {
-		int index;
-		for (index = 0; index < count; index++) {
-			result = stream->Read(&obj, sizeof(obj), NULL);
-			if (FAILED(result)) {
-				return(result);
-			}
-			Add(obj);
-		}
-
-		for (index = 0; index < count; index++) {
-			Swizzle_Pointer(&Vector[index]);
-		}
-
-		return(S_OK);
-	}
-	return(result);
+	return save::ReadReferences(stream, *this);
 }

@@ -53,7 +53,9 @@ void Windows_Message_Handler(void)
 		if (!Get_Windows_Message(&msg, NULL, 0, 0)) {
 			return;
 		}
+#if RA2_REQUIRE_LAUNCHER
 		CopyProtection::DispatchLauncherMessage(&msg);
+#endif
 
 		if (ToolTips != NULL) {
 			ToolTips->Message_Handler(&msg);

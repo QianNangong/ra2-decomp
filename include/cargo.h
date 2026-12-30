@@ -11,6 +11,7 @@ class MonoClass;
 class ObjectClass;
 
 class CargoClass {
+	friend struct SaveFields;
 		friend class TechnoClass;
 
 	public:

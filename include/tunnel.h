@@ -10,6 +10,7 @@
 
 class TunnelLocomotionClass : public LocomotionClass
 {
+	friend struct SaveFields;
 		typedef LocomotionClass BASECLASS;
 
 	public:

@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "audlist.h"
 #include "geometry.h"
 #include "voc.h"
@@ -691,10 +692,10 @@ bool FUN_007533A0(void)
 HRESULT __fastcall Speech_Save(IStream * stream)
 {
 	unsigned tag = 'VoxS';
-	HRESULT hr = stream->Write(&tag, sizeof(tag), NULL);
+	HRESULT hr = save::Write(stream, tag);
 	if (SUCCEEDED(hr)) {
 		tag = 'VoxE';
-		hr = stream->Write(&tag, sizeof(tag), NULL);
+		hr = save::Write(stream, tag);
 	}
 	return hr;
 }
@@ -713,9 +714,10 @@ HRESULT __fastcall Speech_Load(IStream * stream)
 		AudioStreamerStop(EVAStream);
 	}
 	Flush_Speech();
-	HRESULT hr = stream->Read(&tag, sizeof(tag), NULL);
-	if (SUCCEEDED(hr) && tag == 'VoxS') {
-		hr = stream->Read(&tag, sizeof(tag), NULL);
+	HRESULT hr = save::Read(stream, tag);
+	if (FAILED(hr) || tag != 'VoxS') return STG_E_READFAULT;
+	{
+		hr = save::Read(stream, tag);
 		while (SUCCEEDED(hr)) {
 			if (tag == 'VoxE') {
 				break;
@@ -724,14 +726,14 @@ HRESULT __fastcall Speech_Load(IStream * stream)
 				hr = E_FAIL;
 				break;
 			}
-			hr = stream->Read(buf, sizeof(buf), NULL);
+			hr = save::Read(stream, buf);
 			if (FAILED(hr)) {
 				break;
 			}
 			if (EVAStream && buf[0] >= 0 && buf[0] < VoxArray.Count()) {
 				Speech_Enqueue(VoxArray[buf[0]], buf[1], buf[2]);
 			}
-			hr = stream->Read(&tag, sizeof(tag), NULL);
+			hr = save::Read(stream, tag);
 		}
 	}
 	return hr;
@@ -769,6 +771,7 @@ int Aux_Stream_Hold(void)
 	if (TauntAudioStream) {
 		return ++TauntHoldCount;
 	}
+	return 0;
 }
 
 // FUNCTION: GAMEMD 0x00753540

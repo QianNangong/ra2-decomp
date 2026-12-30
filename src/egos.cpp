@@ -374,9 +374,9 @@ void Show_Who_Was_Responsible (void)
 			EgoList[i]->Render(fresh);
 		}
 
-		unsigned short *bsurf = (unsigned short *)CreditsBackgroundSurface->Lock();
+		Pixel32 *bsurf = (Pixel32 *)CreditsBackgroundSurface->Lock();
 		if (bsurf) {
-			int step = CreditsBackgroundSurface->Stride() / 2;
+			int step = CreditsBackgroundSurface->Stride() / sizeof(Pixel32);
 			int fade_x;
 			int fade_y;
 			int xidx;

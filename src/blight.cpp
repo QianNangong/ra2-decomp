@@ -336,8 +336,6 @@ HRESULT STDMETHODCALLTYPE BuildingLightClass::Load(IStream *stream)
 {
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) BuildingLightClass(NoInitClass());
-
 		Swizzle_Pointer(&Owner);
 		Swizzle_Pointer(&Target);
 	}

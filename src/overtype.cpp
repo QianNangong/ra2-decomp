@@ -170,6 +170,7 @@ void OverlayTypeClass::Init(TheaterType theater)
 		OverlayTypeClass & overlay = *OverlayTypes[index];
 
 		char fullname[_MAX_FNAME+_MAX_EXT];
+		if (overlay.IsTheater || overlay.IsNewTheater) overlay.Release_Image();
 		if (!overlay.DemandLoad) {
 			if (overlay.IsTheater) {
 				_makepath(fullname, NULL, NULL, overlay.GraphicName, Theaters[theater].Suffix);
@@ -185,14 +186,6 @@ void OverlayTypeClass::Init(TheaterType theater)
 				if (overlay.ImageData == NULL) {
 					Generic_Theater_Name(fullname);
 					overlay.ImageData = FileSystem::LoadFile(fullname, true);
-				}
-			}
-		} else {
-			if (overlay.IsTheater || overlay.IsNewTheater) {
-				if (overlay.ImageData != NULL && overlay.ImageAllocated) {
-					delete (ShapeSet *)overlay.ImageData;
-					overlay.ImageData = NULL;
-					overlay.ImageAllocated = false;
 				}
 			}
 		}
@@ -272,8 +265,6 @@ HRESULT STDMETHODCALLTYPE OverlayTypeClass::Load(IStream * stream)
 	char fullname[_MAX_FNAME+_MAX_EXT];
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
-		new (this) OverlayTypeClass(NoInitClass());
-
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
 
@@ -299,11 +290,7 @@ HRESULT STDMETHODCALLTYPE OverlayTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x005FEC10
 HRESULT STDMETHODCALLTYPE OverlayTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
-	HRESULT result = BASECLASS::Save(stream, cleardirty);
-	if (SUCCEEDED(result)) {
-		result = S_OK;
-	}
-	return(result);
+	return BASECLASS::Save(stream, cleardirty);
 }
 
 // FUNCTION: GAMEMD 0x005FEC30
@@ -358,15 +345,12 @@ void const * OverlayTypeClass::Get_Image_Data(void) const
 		_makepath(fullname, NULL, NULL, GraphicName, Theaters[Scen->Theater].Suffix);
 
 	} else {
-		if (IsNewTheater) {
-			_makepath(fullname, NULL, NULL, GraphicName, ".SHP");
-			Theater_Name_Fixup(fullname, Scen->Theater);
-		}
+		_makepath(fullname, NULL, NULL, GraphicName, ".SHP");
+		if (IsNewTheater) Theater_Name_Fixup(fullname, Scen->Theater);
 	}
 
-	CCFileClass file (fullname);
-
-	_this->ImageData = Load_Alloc_Data(file);
+	CCFileClass file(fullname);
+	_this->ImageData = SHPStruct::Load_Allocated(file);
 	if (ImageData != NULL) {
 		_this->ImageAllocated = true;
 	}

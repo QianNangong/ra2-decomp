@@ -87,6 +87,7 @@ IPXGlobalConnClass::~IPXGlobalConnClass(void)
 int IPXGlobalConnClass::Send_Packet (void * buf, int buflen,
 	IPXAddressClass *address, int ack_req, unsigned short port, int packet_id)
 {
+	if (!buf || buflen <= 0 || buflen > Max_Packet_Len() - sizeof(GlobalHeaderType)) return 0;
 	IPXAddressClass dest_addr;
 
 	((GlobalHeaderType *)PacketBuf)->ForwardAddress = 0;
@@ -124,10 +125,11 @@ int IPXGlobalConnClass::Receive_Packet(void * buf, int buflen, IPXAddressClass *
 	GlobalHeaderType * packet;
 	SendQueueType * send_entry;
 	GlobalHeaderType * entry_data;
-	GlobalHeaderType ackpacket;
+	GlobalHeaderType ackpacket{};
 	int i;
 	int resend;
 
+	if (!buf || !address || buflen < int(sizeof(GlobalHeaderType)) || buflen > Max_Packet_Len()) return 0;
 	packet = (GlobalHeaderType *)buf;
 	if (packet->MagicNumber != MagicNum)
 		return (0);
@@ -188,6 +190,8 @@ int IPXGlobalConnClass::Receive_Packet(void * buf, int buflen, IPXAddressClass *
 			send_entry = Queue->Get_Send(i);
 			entry_data = (GlobalHeaderType *)send_entry->Buffer;
 			if (packet->PacketID == entry_data->PacketID && entry_data->Code == PACKET_DATA_ACK) {
+				if (Session.Type == GAME_IPX && (send_entry->ExtraLen != sizeof(IPXAddressClass) ||
+					*reinterpret_cast<IPXAddressClass *>(send_entry->ExtraBuffer) != *address)) continue;
 				send_entry->IsACK = 1;
 				break;
 			}
@@ -203,69 +207,37 @@ int IPXGlobalConnClass::Receive_Packet(void * buf, int buflen, IPXAddressClass *
 int IPXGlobalConnClass::Get_Packet (void * buf, int *buflen,
 	IPXAddressClass *address, unsigned short *product_id)
 {
-	ReceiveQueueType *rec_entry;
-	GlobalHeaderType *packet;
-	int packetlen;
-
-	if (Queue->Num_Receive() == 0) {
-		return(0);
-	}
-
-	rec_entry = Queue->Get_Receive(0);
-
-	if (rec_entry != NULL && rec_entry->IsRead == 0) {
-		rec_entry->IsRead = 1;
-
-		packet = (GlobalHeaderType *)(rec_entry->Buffer);
-		packetlen = rec_entry->BufLen - sizeof(GlobalHeaderType);
-		if (packetlen > 0) {
-			memcpy(buf, rec_entry->Buffer + sizeof(GlobalHeaderType), packetlen);
-		}
-		(*buflen) = packetlen;
-		(*product_id) = packet->ProductID;
-		(*address) = (*((IPXAddressClass *)(rec_entry->ExtraBuffer)));
-
-		return(1);
-	}
-
-	return(0);
+	// A packet larger than the active receiver must be discarded, never
+	// truncated or left blocking the next message.
+	auto *entry = Queue->Get_Receive(0);
+	if (!entry || entry->IsRead) return 0;
+	const int read = Peek_Packet(0, buf, buflen, address, product_id, nullptr);
+	entry->IsRead = 1;
+	return read;
 }
 
 // FUNCTION: GAMEMD 0x0053FFA0
-int IPXGlobalConnClass::Peek_Packet(int index, int buf, int buflen, int address, int product_id, int packet_id)
+int IPXGlobalConnClass::Peek_Packet(int index, void *buf, int *buflen, IPXAddressClass *address,
+	unsigned short *product_id, unsigned int *packet_id)
 {
-	ReceiveQueueType *rec_entry;
-	GlobalHeaderType *packet;
-	int packetlen;
-
-	if (Queue->Num_Receive() >= index) {
-		rec_entry = Queue->Get_Receive(index);
-
-		if (rec_entry != NULL && rec_entry->IsRead == 0) {
-			packet = (GlobalHeaderType *)(rec_entry->Buffer);
-			packetlen = rec_entry->BufLen - sizeof(GlobalHeaderType);
-			if (packetlen > 0) {
-				memcpy((void *)buf, rec_entry->Buffer + sizeof(GlobalHeaderType), packetlen);
-			}
-			*(int *)buflen = packetlen;
-			*(unsigned short *)product_id = packet->ProductID;
-			*(IPXAddressClass *)address = *((IPXAddressClass *)(rec_entry->ExtraBuffer));
-			if (packet_id != 0) {
-				*(unsigned int *)packet_id = packet->PacketID;
-			}
-			return(1);
-		}
-	}
-
-	return(0);
+	const auto *entry = Queue->Get_Receive(index);
+	if (!entry || entry->IsRead || !buf || !buflen || !address || !product_id ||
+		entry->ExtraLen != sizeof(IPXAddressClass)) return 0;
+	const int size = entry->BufLen - int(sizeof(GlobalHeaderType));
+	if (size <= 0 || size > *buflen) return 0;
+	const auto *header = reinterpret_cast<const GlobalHeaderType *>(entry->Buffer);
+	memcpy(buf, entry->Buffer + sizeof(GlobalHeaderType), size);
+	*buflen = size;
+	*address = *reinterpret_cast<const IPXAddressClass *>(entry->ExtraBuffer);
+	*product_id = header->ProductID;
+	if (packet_id) *packet_id = header->PacketID;
+	return 1;
 }
 
 // FUNCTION: GAMEMD 0x00540030
 void IPXGlobalConnClass::Mark_Packet_Read(int index)
 {
-	if (index < Queue->Num_Receive()) {
-		Queue->Get_Receive(index)->IsRead = 1;
-	}
+	if (auto *entry = Queue->Get_Receive(index)) entry->IsRead = 1;
 }
 
 // FUNCTION: GAMEMD 0x00540050
@@ -354,12 +326,7 @@ int IPXGlobalConnClass::Discard_Undeliverable_Packets(void)
 		SendQueueType *send_entry = Queue->Get_Send(i);
 
 		if (send_entry->IsUndeliverable && !send_entry->IsACK) {
-			IPXAddressClass address;
-			char buf[1024];
-			int buflen;
-			int address_size = sizeof(address);
-
-			Queue->UnQueue_Send(buf, &buflen, i, &address, &address_size, NULL);
+			Queue->UnQueue_Send(nullptr, nullptr, i);
 			i--;
 			num++;
 		}
@@ -379,12 +346,7 @@ int IPXGlobalConnClass::Discard_Packets_To(IPXAddressClass *address, unsigned sh
 		if (!send_entry->IsACK && send_entry->ExtraLen &&
 			((IPXAddressClass *)send_entry->ExtraBuffer)->Is_Same_Node(*address) &&
 			send_entry->Port == port) {
-			IPXAddressClass dest;
-			char buf[1024];
-			int buflen;
-			int address_size = sizeof(dest);
-
-			Queue->UnQueue_Send(buf, &buflen, i, &dest, &address_size, NULL);
+			Queue->UnQueue_Send(nullptr, nullptr, i);
 			i--;
 			num++;
 		}

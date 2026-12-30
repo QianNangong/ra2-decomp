@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "savefields.h"
 #include "counter.h"
 #include <comdef.h>
 
@@ -67,13 +68,13 @@ int CounterClass::Total(void) const
 // FUNCTION: GAMEMD 0x0049FB70
 HRESULT CounterClass::Save(IStream * stream)
 {
-	HRESULT hr = stream->Write(&TotalCount, sizeof(TotalCount), NULL);
+	HRESULT hr = save::Write(stream, TotalCount);
 	if (SUCCEEDED(hr)) {
 		int count = VectorMax;
-		hr = stream->Write(&count, sizeof(count), NULL);
+		hr = save::WriteCount(stream, count);
 		if (SUCCEEDED(hr)) {
 			for (int index = 0; index < count; index++) {
-				hr = stream->Write(&Vector[index], sizeof(int), NULL);
+				hr = save::Write(stream, Vector[index]);
 				if (FAILED(hr)) {
 					return(hr);
 				}
@@ -87,18 +88,18 @@ HRESULT CounterClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x0049FBE0
 HRESULT CounterClass::Load(IStream * stream)
 {
-	new (this) CounterClass;
+	VectorClass<int>::Clear();
 
-	HRESULT result = stream->Read(&TotalCount, sizeof(TotalCount), NULL);
+	HRESULT result = save::Read(stream, TotalCount);
 	if (SUCCEEDED(result)) {
 		int count;
-		result = stream->Read(&count, sizeof(count), NULL);
+		result = save::ReadCount(stream, count);
 		if (SUCCEEDED(result)) {
 			if (!Resize(count)) {
-				return(8);
+				return save::Error(stream, E_OUTOFMEMORY);
 			}
 			for (int index = 0; index < count; index++) {
-				result = stream->Read(&Vector[index], sizeof(int), NULL);
+				result = save::Read(stream, Vector[index]);
 				if (FAILED(result)) {
 					return(result);
 				}

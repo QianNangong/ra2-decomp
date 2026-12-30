@@ -53,7 +53,11 @@ class AirstrikeClass : public AbstractClass
 		void ClearTarget(void);
 		void CountReleasedPlane(void);
 		void EndMission(void);
-		void InvalidatePointer(AbstractClass * ptr);
+		void InvalidatePointer(AbstractClass * ptr, bool removed);
+		static bool Is_Targeted(ObjectClass const * object);
 		void RemovePlane(FootClass * foot);
 		bool CanStartMission(ObjectClass * target);
+
+	private:
+		void ChangeTarget(ObjectClass * next);
 };

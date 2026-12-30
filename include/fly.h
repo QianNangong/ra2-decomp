@@ -17,6 +17,7 @@ class DirType;
 
 class FlyLocomotionClass : public LocomotionClass
 {
+	friend struct SaveFields;
 		typedef LocomotionClass BASECLASS;
 
 	public:
@@ -37,7 +38,6 @@ class FlyLocomotionClass : public LocomotionClass
 		virtual boolean STDMETHODCALLTYPE Process(void) override;
 		virtual Matrix3DStruct STDMETHODCALLTYPE Draw_Matrix(int *key) override;
 		virtual Point2DStruct STDMETHODCALLTYPE Draw_Point(void) override;
-		virtual Point2DStruct STDMETHODCALLTYPE Shadow_Point(void) override;
 		virtual Matrix3DStruct STDMETHODCALLTYPE Shadow_Matrix(int *key) override;
 		virtual void STDMETHODCALLTYPE Do_Turn(DirStruct coord) override;
 		virtual LayerType STDMETHODCALLTYPE In_Which_Layer(void) override;

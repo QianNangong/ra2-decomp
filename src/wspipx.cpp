@@ -5,392 +5,251 @@
 
 #include "always.h"
 #include "geometry.h"
-
 #include "wspipx.h"
-
-#include "_winfix.h"
-#include "assert.h"
-#include "dbgprint.h"
 #include "ipxaddr.h"
+#include "connect.h"
+#include "dbgprint.h"
+#include "lanpacket.h"
+#include "lanconfig.h"
+#include "globals.h"
+#include "goptions.h"
 #include "random.h"
-#include "vector.h"
-
+#include "savearchive.h"
+#include <iphlpapi.h>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 
-// SYNTHETIC: GAMEMD 0x007B0BA0 SYMBOL
-// _$E2
-// SYNTHETIC: GAMEMD 0x007B0BD0 SYMBOL
-// _$E5
-// SYNTHETIC: GAMEMD 0x007B0BF0 SYMBOL
-// _$E8
-// SYNTHETIC: GAMEMD 0x007B0C10 SYMBOL
-// _$E11
-// SYNTHETIC: GAMEMD 0x007B0C30 SYMBOL
-// _$E14
-// SYNTHETIC: GAMEMD 0x007B0C50 SYMBOL
-// _$E17
-// SYNTHETIC: GAMEMD 0x007B0C70 SYMBOL
-// _$E20
-// SYNTHETIC: GAMEMD 0x007B0CB0 SYMBOL
-// _$E23
-// SYNTHETIC: GAMEMD 0x007B0CE0 SYMBOL
-// _$E26
-// SYNTHETIC: GAMEMD 0x007B0D10 SYMBOL
-// _$E29
-// SYNTHETIC: GAMEMD 0x007B0D40 SYMBOL
-// _$E32
-// SYNTHETIC: GAMEMD 0x007B0D50 SYMBOL
-// _$E35
-// SYNTHETIC: GAMEMD 0x007B0D70 SYMBOL
-// _$E38
+#pragma comment(lib, "iphlpapi.lib")
 
 extern Random2Class NonCriticalRandomNumber;
 extern int __cdecl Get_Packet_Loss_Percent(void);
-bool IPXMalformedPacketReceived;
 
-// FUNCTION: GAMEMD 0x007B0D90
-IPXInterfaceClass::IPXInterfaceClass (void) : BASECLASS()
+namespace {
+bool Loopback(unsigned long address)
 {
-	memset ( BroadcastNet, 0xff, sizeof (BroadcastNet) );
-	memset ( BroadcastNode, 0xff, sizeof (BroadcastNode) );
-	memset ( MyNode, 0xff, sizeof (MyNode) );
+	return (ntohl(address) >> 24) == 127;
 }
 
-// FUNCTION: GAMEMD 0x007B0DD0
-int IPXInterfaceClass::Get_Network_Card_Address (int card_number, SOCKADDR_IPX *addr)
+struct Datagram {
+	lan::Header header;
+	unsigned char data[WS_INTERNET_BUFFER_LEN];
+};
+}
+
+IPXInterfaceClass::IPXInterfaceClass()
 {
-	int            	cbOpt;
-	int					cbAddr = sizeof( SOCKADDR_IPX );
-	SOCKET         	s;
-	SOCKADDR_IPX   	Addr;
-	IPX_ADDRESS_DATA  IpxData;
+	NetCard = 0;
+}
 
-	s = socket( AF_IPX, SOCK_DGRAM, NSPROTO_IPX );
-	if ( s == SOCKET_ERROR ) {
-		return(false);
-	}
+bool IPXInterfaceClass::Select_Network(int card, Network &result) const
+{
+	return Adapter(card, result);
+}
 
-	memset( &Addr, 0, sizeof( Addr ));
-	Addr.sa_family = AF_IPX;
-	int err = bind( s, (SOCKADDR*) &Addr, cbAddr);
-	if ( err == SOCKET_ERROR ) {
-		closesocket (s);
-		return(false);
-	}
-
-	int adapter_count = 1;
-	int adapter_count_len = sizeof(adapter_count);
-
-	if (!WinVersion.Is_Win95()) {
-		if (getsockopt(s, NSPROTO_IPX, IPX_MAX_ADAPTER_NUM, (char*) &adapter_count, &adapter_count_len) == 0) {
-			if ( card_number >= adapter_count) {
-				return(false);
+bool IPXInterfaceClass::Adapter(int card, Network &result)
+{
+	// Enumerate assigned IPv4 addresses without performing a DNS lookup.
+	if (card < 0) return false;
+	ULONG size = 0;
+	if (GetAdaptersInfo(nullptr, &size) != ERROR_BUFFER_OVERFLOW || !size) return false;
+	std::unique_ptr<unsigned char[]> buffer(new (std::nothrow) unsigned char[size]);
+	if (!buffer) return false;
+	auto *adapters = reinterpret_cast<IP_ADAPTER_INFO *>(buffer.get());
+	if (GetAdaptersInfo(adapters, &size) != ERROR_SUCCESS) return false;
+	for (auto *adapter = adapters; adapter; adapter = adapter->Next) {
+		for (auto *ip = &adapter->IpAddressList; ip; ip = ip->Next) {
+			unsigned long address, mask;
+			if (!lan::Parse_IPv4(ip->IpAddress.String, address) || !lan::Private_IPv4(address) ||
+				!lan::Parse_IPv4(ip->IpMask.String, mask) || !mask || mask == INADDR_NONE) continue;
+			const auto broadcast = address | ~mask;
+			if (broadcast == address || (address & mask) == address) continue;
+			if (card-- == 0) {
+				result = {address, mask, broadcast};
+				return true;
 			}
-		} else {
-			DebugString("getsockopt with IPX_MAX_ADAPTER_NUM failed with error code %d\n", LAST_ERROR);
 		}
-	} else {
-		DebugString("Skipping IPX_MAX_ADAPTER_NUM call due to bug in Win95\n");
 	}
-
-	memset( &IpxData, 0, sizeof(IpxData));
-	IpxData.adapternum = card_number;
-	cbOpt = sizeof( IpxData );
-
-	err = getsockopt( s, NSPROTO_IPX, IPX_ADDRESS, (char*) &IpxData, &cbOpt );
-	if ( err == SOCKET_ERROR ) {
-		DebugString("Failed to get address of net card %d - error code %d.\n", card_number, LAST_ERROR);
-		closesocket (s);
-		return(false);
-	}
-
-	memcpy (addr->sa_netnum, IpxData.netnum, sizeof (addr->sa_netnum));
-	memcpy (BroadcastNet, IpxData.netnum, sizeof (addr->sa_netnum));
-	memcpy (addr->sa_nodenum, IpxData.nodenum, sizeof (addr->sa_nodenum));
-
-	closesocket (s);
-	return(true);
+	return false;
 }
 
-// FUNCTION: GAMEMD 0x007B0F50
-int IPXInterfaceClass::Get_Network_Card_Address_As_String(int card_number, char *buffer, int length)
+int IPXInterfaceClass::Get_Network_Card_Address_As_String(int card, char *buffer, int length)
 {
-	SOCKADDR_IPX address;
-	char buf[256];
+	Network network{};
+	if (!buffer || length <= 0 || !Adapter(card, network)) return 0;
+	const auto *ip = reinterpret_cast<const unsigned char *>(&network.address);
+	const int used = std::snprintf(buffer, length, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+	return used > 0 && used < length;
+}
 
-	if (!WinsockInitialised) {
-		return(0);
+bool IPXInterfaceClass::Validate_Destination(int card, const char *text)
+{
+	Network network{};
+	unsigned long peer;
+	return text && (!*text || (lan::Parse_IPv4(text, peer) && Adapter(card, network) &&
+		lan::Local_Peer(network.address, network.mask, peer)));
+}
+
+unsigned char *IPXInterfaceClass::Get_Local_Address(int index)
+{
+	if (index != 0 || Socket == INVALID_SOCKET) return nullptr;
+	return reinterpret_cast<unsigned char *>(&Interface.address);
+}
+
+bool IPXInterfaceClass::Open_Socket(SOCKET socketnum)
+{
+	if (!WinsockInitialised && !Init()) return false;
+	Close_Socket();
+	if (!socketnum || socketnum > 0xffff) return false;
+	if (!Select_Network(NetCard, Interface) &&
+		(NetCard == 0 || !Select_Network(0, Interface))) return false;
+
+	// IPXManagerClass::Set_Socket has already converted the port to network order.
+	Port = static_cast<unsigned short>(socketnum);
+	const bool local = Loopback(Interface.address);
+#ifdef RA2_LAN_TESTS
+	if (!local) return false;
+#endif
+	if (local != Loopback(Interface.discovery)) return false;
+	DiscoveryAddress = Interface.discovery;
+	const char *peer = lan::DestinationOverride[0] ? lan::DestinationOverride : Options.DestNet;
+	if (*peer && (!lan::Parse_IPv4(peer, DiscoveryAddress) || !Is_Peer(DiscoveryAddress))) {
+		DebugString("Invalid LAN destination for the selected IPv4 network\n");
+		return false;
 	}
-	{
-		int result = Get_Network_Card_Address(card_number, &address);
-		if (result) {
-			if (result == 2) {
-				sprintf(
-					buf,
-					"?? ?? ?? ?? : %02x %02x %02x %02x %02x %02x",
-					address.sa_nodenum[0] & 0xff,
-					address.sa_nodenum[1] & 0xff,
-					address.sa_nodenum[2] & 0xff,
-					address.sa_nodenum[3] & 0xff,
-					address.sa_nodenum[4] & 0xff,
-					address.sa_nodenum[5] & 0xff
-					);
-			} else {
-				sprintf(
-					buf,
-					"%02x %02x %02x %02x : %02x %02x %02x %02x %02x %02x",
-					address.sa_netnum[0] & 0xff,
-					address.sa_netnum[1] & 0xff,
-					address.sa_netnum[2] & 0xff,
-					address.sa_netnum[3] & 0xff,
-					address.sa_nodenum[0] & 0xff,
-					address.sa_nodenum[1] & 0xff,
-					address.sa_nodenum[2] & 0xff,
-					address.sa_nodenum[3] & 0xff,
-					address.sa_nodenum[4] & 0xff,
-					address.sa_nodenum[5] & 0xff
-					);
-			}
-			if ((int)strlen(buf) >= length) {
-				return(0);
-			}
-			strcpy(buffer, buf);
+	Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (Socket == INVALID_SOCKET) return false;
+
+	sockaddr_in endpoint{};
+	endpoint.sin_family = AF_INET;
+	endpoint.sin_port = Port;
+	// A subnet broadcast needs a wildcard receiver. Restrict incoming and
+	// outgoing peers to the selected adapter's subnet in Is_Peer.
+	endpoint.sin_addr.s_addr = local ? Interface.address : INADDR_ANY;
+	const BOOL enabled = TRUE;
+	const int ttl = 1;
+	u_long nonblocking = 1;
+	if ((!local && setsockopt(Socket, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char *>(&enabled), sizeof(enabled)) != 0) ||
+		setsockopt(Socket, IPPROTO_IP, IP_TTL, reinterpret_cast<const char *>(&ttl), sizeof(ttl)) != 0 ||
+		bind(Socket, reinterpret_cast<sockaddr *>(&endpoint), sizeof(endpoint)) == SOCKET_ERROR ||
+		ioctlsocket(Socket, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+		DebugString("Unable to open LAN UDP socket, error %d\n", WSAGetLastError());
+		Close_Socket();
+		return false;
+	}
+	Set_Socket_Options(Socket);
+	return true;
+}
+
+bool IPXInterfaceClass::Start_Listening()
+{
+	// The manager polls Read from both the lobby and simulation. This also
+	// works while the UI thread is inside a modal dialog or a loading screen.
+	Listening = Socket != INVALID_SOCKET;
+	return Listening;
+}
+
+void IPXInterfaceClass::Stop_Listening()
+{
+	Listening = false;
+}
+
+void IPXInterfaceClass::Close_Socket()
+{
+	Stop_Listening();
+	BASECLASS::Close_Socket();
+}
+
+bool IPXInterfaceClass::Is_Peer(unsigned long address) const
+{
+	if (Loopback(Interface.address)) return address == Interface.discovery;
+	return lan::Local_Peer(Interface.address, Interface.mask, address);
+}
+
+void IPXInterfaceClass::Send_Datagram(const void *data, int size, unsigned long address)
+{
+	if (!Listening || !data || size < int(sizeof(CommHeaderType)) || size >= WS_INTERNET_BUFFER_LEN) return;
+	if (address != Interface.discovery && !Is_Peer(address)) return;
+	WinsockBufferType packet{};
+	packet.BufferLen = size;
+	std::memcpy(packet.Buffer, data, size);
+	Build_Packet_CRC(&packet);
+
+	Datagram wire;
+	wire.header = {htonl(lan::Magic), htonl(lan::Revision), htonl(save::Version), htonl(size), htonl(packet.CRC)};
+	std::memcpy(wire.data, data, size);
+	sockaddr_in peer{};
+	peer.sin_family = AF_INET;
+	peer.sin_port = Port;
+	peer.sin_addr.s_addr = address;
+	if (sendto(Socket, reinterpret_cast<const char *>(&wire), int(sizeof(wire.header)) + size, 0,
+			reinterpret_cast<const sockaddr *>(&peer), sizeof(peer)) == SOCKET_ERROR) {
+		// Reliable channels own retransmission and timeouts.
+		DebugString("LAN UDP send failed, error %d\n", WSAGetLastError());
+	}
+}
+
+void IPXInterfaceClass::Broadcast(void *buffer, int length, bool)
+{
+	Send_Datagram(buffer, length, DiscoveryAddress);
+}
+
+void IPXInterfaceClass::WriteTo(void *buffer, int length, void *address, int address_length, bool, bool, unsigned short)
+{
+	if (!address || address_length < int(sizeof(IPXAddressClass))) return;
+	auto *target = static_cast<IPXAddressClass *>(address);
+	if (target->Is_Broadcast()) {
+		Broadcast(buffer, length, false);
+		return;
+	}
+	NetNodeType node;
+	target->Get_Node(node);
+	unsigned long destination;
+	std::memcpy(&destination, node, sizeof(destination));
+	if (std::memcmp(node + 4, &Port, sizeof(Port)) != 0 || !Is_Peer(destination)) return;
+	Send_Datagram(buffer, length, destination);
+}
+
+int IPXInterfaceClass::Read(void *buffer, int &length, void *address, int &address_length, unsigned short &port)
+{
+	if (!Listening || !buffer || !address || address_length < int(sizeof(IPXAddressClass))) return 0;
+	for (int tries = 0; tries < 32; ++tries) {
+		Datagram wire;
+		sockaddr_in source{};
+		int source_size = sizeof(source);
+		const int received = recvfrom(Socket, reinterpret_cast<char *>(&wire), sizeof(wire), 0,
+			reinterpret_cast<sockaddr *>(&source), &source_size);
+		if (received == SOCKET_ERROR) {
+			if (WSAGetLastError() == WSAEMSGSIZE) continue;
+			return 0;
 		}
-		return(result);
+		if (source_size != sizeof(source) || source.sin_family != AF_INET || source.sin_port != Port ||
+			!Is_Peer(source.sin_addr.s_addr)) continue;
+		const int size = received - int(sizeof(wire.header));
+		if (size < int(sizeof(CommHeaderType)) || size >= WS_INTERNET_BUFFER_LEN || size > length ||
+			ntohl(wire.header.magic) != lan::Magic || ntohl(wire.header.revision) != lan::Revision ||
+			ntohl(wire.header.game) != save::Version || ntohl(wire.header.size) != unsigned(size)) continue;
+		WinsockBufferType packet{};
+		packet.BufferLen = size;
+		packet.CRC = ntohl(wire.header.checksum);
+		std::memcpy(packet.Buffer, wire.data, size);
+		if (!Passes_CRC_Check(&packet)) continue;
+		const int loss = Get_Packet_Loss_Percent();
+		if (loss > 0 && NonCriticalRandomNumber(0, 99) < loss) continue;
+
+		// A six-byte game node is IPv4 followed by UDP port. Always derive
+		// identity from recvfrom, never from data supplied inside the packet.
+		NetNumType network{};
+		NetNodeType node;
+		std::memcpy(node, &source.sin_addr.s_addr, 4);
+		std::memcpy(node + 4, &source.sin_port, 2);
+		IPXAddressClass sender(network, node, 0);
+		std::memcpy(address, &sender, sizeof(sender));
+		address_length = sizeof(sender);
+		std::memcpy(buffer, wire.data, size);
+		length = size;
+		port = 0; // WOL port translation is not used for LAN nodes.
+		return size;
 	}
+	return 0;
 }
-
-// FUNCTION: GAMEMD 0x007B10C0
-bool IPXInterfaceClass::Open_Socket( SOCKET socketnum )
-{
-	SOCKADDR_IPX 	addr;
-	int				err;
-
-	if ( !WinsockInitialised ) {
-		if ( !Init()) return( false );
-	} else if (Socket != INVALID_SOCKET) {
-		return( false );
-	}
-
-	IPXSocketNumber = socketnum;
-
-	DebugString("IPX Socket number is %04x\n", socketnum);
-
-	addr.sa_family = AF_IPX;
-	memset (addr.sa_netnum, 0, sizeof (addr.sa_netnum));
-	memset (addr.sa_nodenum, -1, sizeof (addr.sa_nodenum));
-	addr.sa_socket = htons ( socketnum );
-
-	DebugString("About to create an IPX socket\n");
-	Socket = socket (AF_NS, SOCK_DGRAM, NSPROTO_IPX);
-	if (Socket == INVALID_SOCKET) {
-		DebugString("Failed to create IPX socket - error code %d.\n", LAST_ERROR );
-		closesocket(Socket);
-		return( false );
-	}
-
-	DebugString("IPX Socket created OK\n");
-
-	if ( !Get_Network_Card_Address (NetCard, &addr)){
-		DebugString("IPX Error - failed to get the net card address\n");
-		closesocket ( Socket );
-		return( false );
-	}
-
-	DebugString(
-		"IPX net card address is %02x %02x %02x %02x : %02x %02x %02x %02x %02x %02x\n",
-		(unsigned char)addr.sa_netnum[0],
-		(unsigned char)addr.sa_netnum[1],
-		(unsigned char)addr.sa_netnum[2],
-		(unsigned char)addr.sa_netnum[3],
-		(unsigned char)addr.sa_nodenum[0],
-		(unsigned char)addr.sa_nodenum[1],
-		(unsigned char)addr.sa_nodenum[2],
-		(unsigned char)addr.sa_nodenum[3],
-		(unsigned char)addr.sa_nodenum[4],
-		(unsigned char)addr.sa_nodenum[5]);
-
-	memcpy(MyNode, addr.sa_nodenum, sizeof(MyNode));
-
-	DebugString("About to bind IPX Socket\n");
-	if (bind ( Socket, (const struct sockaddr *) &addr, 16) == SOCKET_ERROR ){
-		DebugString ("IPX socket bind failed with error code %d.\n", LAST_ERROR );
-		closesocket(Socket);
-		return( false );
-	}
-
-	DebugString("IPX Socket bound OK\n");
-
-	unsigned int 	optval = true;
-	int 	packet_type = 4;
-
-	DebugString("About to set IPX socket option SO_BROADCAST\n");
-	if ( setsockopt ( Socket, SOL_SOCKET, SO_BROADCAST, (char*)&optval,	sizeof(optval) ) == SOCKET_ERROR ) {
-		DebugString ("Failed to set IPX socket option SO_BROADCAST - error code %d.\n", LAST_ERROR );
-	} else {
-		DebugString("IPX socket option SO_BROADCAST set OK\n");
-	}
-
-	DebugString("About to set IPX socket option IPX_PTYPE\n");
-	err = setsockopt ( Socket, NSPROTO_IPX, IPX_PTYPE, (char*)&packet_type,	sizeof(packet_type));
-	if ( err == INVALID_SOCKET ) {
-		DebugString ("Failed to set IPX protocol option IPX_PTYPE - error code %d.\n", LAST_ERROR );
-	} else {
-		DebugString("IPX socket option IPX_PTYPE set OK\n");
-	}
-
-	DebugString("About to set IPX socket option IPX_FILTERTYPE\n");
-	err = setsockopt ( Socket, NSPROTO_IPX, IPX_FILTERPTYPE, (char*)&packet_type,	sizeof(packet_type));
-	if ( err == INVALID_SOCKET ) {
-		DebugString ("Failed to set IPX protocol option IPX_FILTERTYPE - error code %d.\n", LAST_ERROR );
-	} else {
-		DebugString("IPX socket option IPX_FILTERTYPE set OK\n");
-	}
-
-	BASECLASS::Set_Socket_Options();
-
-	DebugString("IPX Socket init complete\n");
-	return( true );
-}
-
-// FUNCTION: GAMEMD 0x007B13D0
-int IPXInterfaceClass::Message_Handler(HWND , UINT message, UINT , LONG lParam)
-{
-	int					addr_len;
-	int	 				rc;
-	SOCKADDR_IPX 		addr;
-	WinsockBufferType *packet;
-	NetNumType			netnum;
-	NetNodeType			nodenum;
-
-	if ( message != WM_IPXASYNCEVENT ) return( 1 );
-
-	switch ( WSAGETSELECTEVENT(lParam) ) {
-
-		case FD_READ:
-			rc = WSAGETSELECTERROR(lParam);
-			if (rc != 0) {
-				Clear_Socket_Error (Socket);
-				return(0);
-			}
-
-			addr_len = sizeof(addr);
-			rc = recvfrom ( Socket, (char*) ReceiveBuffer, sizeof (ReceiveBuffer), 0, (LPSOCKADDR)&addr, &addr_len );
-			if (rc == SOCKET_ERROR) {
-				if (LAST_ERROR != WSAEWOULDBLOCK) {
-					Clear_Socket_Error (Socket);
-				}
-				return(0);
-			}
-
-			if ( rc ) {
-				memcpy ( netnum, addr.sa_netnum, sizeof (netnum) );
-				memcpy ( nodenum, addr.sa_nodenum, sizeof (nodenum) );
-
-				if ( !memcmp (netnum, BroadcastNet, sizeof (BroadcastNet)) && !memcmp(nodenum, MyNode, sizeof (MyNode)) ) {
-					return(0);
-				}
-
-				int loss = Get_Packet_Loss_Percent();
-				if (loss > 0) {
-					if (NonCriticalRandomNumber(0, 99) <= loss) {
-						return(0);
-					}
-				}
-
-				packet = (WinsockBufferType *)Get_New_In_Buffer();
-				packet->BufferLen = rc - sizeof(packet->CRC);
-				packet->CRC = *((unsigned int*) (&ReceiveBuffer[0]));
-				memcpy ( packet->Buffer, ReceiveBuffer + sizeof(packet->CRC), packet->BufferLen );
-
-				if (!Passes_CRC_Check(packet)) {
-					DebugString("Throwing away malformed packet\n");
-					if (!IPXMalformedPacketReceived) {
-						IPXMalformedPacketReceived = true;
-					}
-					if (packet->IsAllocated) {
-						delete packet;
-					} else {
-						packet->InUse = false;
-						OutBuffersUsed--;
-					}
-				} else {
-					IPXAddressClass *paddress = (IPXAddressClass*) (&packet->Address[0]);
-					paddress->Set_Address ( netnum, nodenum, 0 );
-					InBuffers.Add ( packet );
-				}
-			}
-			return(0);
-
-		case FD_WRITE:
-			rc = WSAGETSELECTERROR(lParam);
-			if (rc != 0) {
-				Clear_Socket_Error ( Socket );
-				return(0);
-			}
-
-			while ( OutBuffers.Count() != 0 ) {
-				int packetnum = 0;
-
-				packet = OutBuffers [ packetnum ];
-
-				addr.sa_family = AF_IPX;
-				addr.sa_socket = htons ( IPXSocketNumber );
-
-				if ( packet->IsBroadcast ) {
-					memcpy ( addr.sa_netnum, BroadcastNet, sizeof (BroadcastNet) );
-					memcpy ( addr.sa_nodenum, BroadcastNode, sizeof (BroadcastNode) );
-				}else{
-					IPXAddressClass *paddress = (IPXAddressClass*) (&packet->Address[0]);
-					paddress->Get_Address ( netnum, nodenum );
-					memcpy ( addr.sa_netnum, netnum, sizeof (netnum) );
-					memcpy ( addr.sa_nodenum, nodenum, sizeof (nodenum) );
-				}
-
-				rc = sendto ( Socket, ((const char*) packet->Buffer) - sizeof(packet->CRC), packet->BufferLen + sizeof(packet->CRC), 0, (LPSOCKADDR)&addr, sizeof (addr) );
-
-				if (rc == SOCKET_ERROR){
-					if (LAST_ERROR != WSAEWOULDBLOCK) {
-						Clear_Socket_Error (Socket);
-						break;
-					}
-				}
-
-				OutBuffers.Delete_Index(0);
-				if (packet->IsAllocated) {
-					delete packet;
-				} else {
-					packet->InUse = 0;
-					OutBuffersUsed--;
-				}
-			}
-
-			return(0);
-	}
-
-	return(0);
-}
-
-// FUNCTION: GAMEMD 0x007B1720
-// WinsockInterfaceClass::Set_Broadcast_Address
-
-// FUNCTION: GAMEMD 0x007B1730
-// WinsockInterfaceClass::Clear_Broadcast_Addresses
-
-// FUNCTION: GAMEMD 0x007B1740
-// WinsockInterfaceClass::Get_Num_Local_Addresses
-
-// FUNCTION: GAMEMD 0x007B1750
-// WinsockInterfaceClass::Get_Local_Address
-
-// FUNCTION: GAMEMD 0x007B1760
-// WinsockInterfaceClass::Set_NetCard
-
-// FUNCTION: GAMEMD 0x007B1770
-// IPXInterfaceClass::Get_Protocol
-
-// FUNCTION: GAMEMD 0x007B1780
-// IPXInterfaceClass::Protocol_Event_Message
-
-// SYNTHETIC: GAMEMD 0x007B1790
-// ??_GIPXInterfaceClass@@UAEPAXI@Z

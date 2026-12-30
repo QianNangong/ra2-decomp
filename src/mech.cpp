@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "movement.h"
 #include "globals.h"
 #include "geometry.h"
 #include "mech.h"
@@ -214,7 +215,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 					Cell exit = tubeptr->Get_Exit();
 					HeadToCoord = exit.As_Coord();
 
-					memcpy(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 1));
+					memmove(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 1));
 					LinkedTo->Path[CONQUER_PATH_MAX - 1] = FACING_NONE;
 
 					LinkedTo->CurrentTube = tube;
@@ -401,7 +402,8 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 		}
 	} else {
 
-		if (Distance(Point2D(LinkedTo->Center_Coord()), Point2D(HeadToCoord)) < 16) {
+		const int distance = Distance(Point2D(LinkedTo->Center_Coord()), Point2D(HeadToCoord));
+		if (Movement::Reached(distance, LinkedTo->Current_Speed(), 16)) {
 
 			LinkedTo->Mark(MARK_UP);
 
@@ -409,7 +411,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 				LinkedTo->Path[1] = FACING_NONE;
 			}
 
-			memcpy(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 1));
+			memmove(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 1));
 			LinkedTo->Path[CONQUER_PATH_MAX - 1] = FACING_NONE;
 
 			LinkedTo->Set_Coord(HeadToCoord);
@@ -562,11 +564,7 @@ HRESULT STDMETHODCALLTYPE MechLocomotionClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x005B19A0
 HRESULT STDMETHODCALLTYPE MechLocomotionClass::Load(IStream * stream)
 {
-	HRESULT result = BASECLASS::Load(stream);
-	if (SUCCEEDED(result)) {
-		new (this) MechLocomotionClass(NoInitClass());
-	}
-	return(result);
+	return BASECLASS::Load(stream);
 }
 
 // FUNCTION: GAMEMD 0x005B19D0
