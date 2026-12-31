@@ -1,0 +1,100 @@
+name: Build and publish one commit
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Build Win32 and run tests without retail data
+        shell: pwsh
+        run: |
+          .\build.ps1 -Configuration Release -BuildOnly -GameDir (Join-Path $env:RUNNER_TEMP 'no-retail-data')
+          python -B tests/test_verify_pe.py
+          if ($LASTEXITCODE -ne 0) { throw 'PE tests failed' }
+          .\tests\check_portable_kernels.ps1
+          .\tests\check_display.ps1
+      - name: Package only the player and notices
+        shell: pwsh
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          if ((git rev-parse HEAD) -cne $env:REVISION) { throw 'Unexpected checkout' }
+          $source = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:REVISION"
+          Get-Content -Raw tools/modern/PLAY.txt | Set-Content -Encoding utf8BOM PLAY.txt
+          Add-Content -Encoding utf8BOM PLAY.txt "Source / 源码  $source"
+          $files = @('build/modern/Release/gamemd-modern.exe', 'PLAY.txt', 'COPYING.md', 'LICENSE', 'ACKNOWLEDGEMENTS.md')
+          Compress-Archive -LiteralPath $files -DestinationPath ra2-decomp-win32.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win32-${{ inputs.revision }}
+          path: ra2-decomp-win32.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: publish-${{ inputs.revision }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: win32-${{ inputs.revision }}
+      - name: Publish the tested ZIP at its exact commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          short="${REVISION:0:12}"
+          tag="build-$short"
+          zip=ra2-decomp-win32.zip
+          sha256sum "$zip" > "$zip.sha256"
+
+          # A pre-existing tag takes precedence over --target. Never move one.
+          ref=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
+            --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+          if [[ -n "$ref" && "$ref" != "$REVISION" ]]; then
+            echo "::error::$tag points at a different commit"
+            exit 1
+          fi
+          if release=$(gh release view "$tag" --json isDraft,targetCommitish); then
+            if [[ $(jq -r .isDraft <<< "$release") == false ]]; then
+              echo "$tag is already published"
+              exit 0
+            fi
+            # Resume an interrupted upload only for this exact revision.
+            jq -e --arg sha "$REVISION" '.targetCommitish == $sha' <<< "$release"
+          else
+            gh release create "$tag" --target "$REVISION" --draft --title "Win32 · $short" \
+              --notes "[$short]($GITHUB_SERVER_URL/$GH_REPO/commit/$REVISION) · Win32 / Direct2D · MSVC v145
+
+          下载 **$zip**，按包内 PLAY.txt 准备自有游戏资源。原版存档不兼容。
+
+          Download **$zip** and follow PLAY.txt. Requires your own game data. Original saves are incompatible."
+          fi
+          gh release upload "$tag" "$zip" "$zip.sha256" --clobber
+          # Parallel builds can finish out of order, including across pushes.
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          latest=false
+          if [[ "$head" == "$REVISION" ]]; then latest=true; fi
+          gh release edit "$tag" --draft=false --latest="$latest"

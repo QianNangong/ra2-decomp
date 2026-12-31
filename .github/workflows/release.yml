@@ -1,0 +1,50 @@
+name: Release Win32
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  commits:
+    if: github.repository == 'QianNangong/ra2-decomp' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-latest
+    outputs:
+      revisions: ${{ steps.list.outputs.revisions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: list
+        name: List commits introduced by this push
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          # A manual run or initial branch creation builds just the selected tip.
+          if [[ -z "$BEFORE" || "$BEFORE" =~ ^0+$ ]]; then
+            echo "$GITHUB_SHA" > revisions
+          else
+            # A force push can leave the old tip outside the fetched history.
+            git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch --no-tags origin "$BEFORE"
+            git rev-list --reverse --topo-order "$BEFORE..$GITHUB_SHA" > revisions
+          fi
+          echo "revisions=$(jq -Rsc 'split("\n") | map(select(length > 0))' revisions)" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: commits
+    if: needs.commits.outputs.revisions != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        revision: ${{ fromJSON(needs.commits.outputs.revisions) }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-commit.yml
+    with:
+      revision: ${{ matrix.revision }}

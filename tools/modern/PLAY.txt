@@ -1,0 +1,21 @@
+ra2-decomp · Win32
+非官方修改版 / Unofficial modified build
+
+请使用自己安装的《尤里的复仇》游戏资源。
+1. 新建一个可写目录，将本压缩包解压到该目录。
+2. 从游戏安装目录复制 BINKW32.dll、RA2.TLB、全部 *.mix 文件和地图到此目录。
+   地图包括 *.mmx、*.yro、*.mpr 和 *.yrm。若有单独的 *.csf 语言文件也请复制。
+   保留原安装和存档。不要复制第三方图形、网络包装 DLL 或旧存档。
+3. 运行 gamemd-modern.exe。窗口模式可运行 gamemd-modern.exe -win。
+   联机双方请使用相同版本、资源和地图。原版存档不兼容。
+
+Use your own installed copy of Yuri's Revenge.
+1. Extract this ZIP to a new writable folder.
+2. Copy BINKW32.dll, RA2.TLB, all *.mix files and maps from your installation.
+   Include *.mmx, *.yro, *.mpr, *.yrm and any loose *.csf language files.
+   Keep your original installation and saves separate. Leave out third-party
+   graphics and network wrappers.
+3. Run gamemd-modern.exe. Add -win for windowed play. LAN peers need the
+   same build, assets and maps. Original saves are incompatible.
+
+See COPYING.md, LICENSE and ACKNOWLEDGEMENTS.md for notices and credits.
