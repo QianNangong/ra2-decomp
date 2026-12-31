@@ -2,7 +2,19 @@
 
 本分支以保留《红色警戒 2：尤里的复仇》原有体验为目标，直接构建 Win32 游戏程序。编译环境为 VS2026 正式版，运行目标为 Windows 7 及以上。VC6 二进制匹配方法保留在[原项目](https://github.com/gibbo101/ra2-decomp/tree/0a083716e9b68eeb72e203baa6ed2f28aae4c87f)和历史研究文档中。可在[修复说明](PORT-FIXES.md)查看现代化改造和行为变化。
 
-## 快速开始
+## 下载运行
+
+1. 下载[最新 Win32 压缩包](https://github.com/QianNangong/ra2-decomp/releases/latest/download/ra2-decomp-win32.zip)和[对应的 SHA-256 校验文件](https://github.com/QianNangong/ra2-decomp/releases/latest/download/ra2-decomp-win32.zip.sha256)。在下载目录运行下方命令，核对输出与校验文件首列是否相同。
+2. 将 ZIP 解压到一个新的可写目录。按包内 [PLAY.txt](tools/modern/PLAY.txt) 从自有游戏目录复制 `BINKW32.dll`、`RA2.TLB`、MIX、地图和语言文件。请保留原安装和存档。
+3. 运行 `gamemd-modern.exe`，窗口模式加 `-win`。联机时可对照 `PLAY.txt` 末尾的源码提交号确认版本一致。
+
+```powershell
+(Get-FileHash -Algorithm SHA256 .\ra2-decomp-win32.zip).Hash
+```
+
+[Release Win32](https://github.com/QianNangong/ra2-decomp/actions/workflows/release.yml) 在每次推送到 `main` 时，逐个编译本次新增的提交。每个通过构建、PE 导入、运算内核、Blowfish 兼容性和显示测试的提交都有一份[正式发布](https://github.com/QianNangong/ra2-decomp/releases)，标签为 `build-提交号前12位`。各提交独立执行，只有发布时仍位于 `main` 顶端的提交会标为 Latest。重跑会跳过已发布的版本。需要原版资源的游戏内测试在本地执行。
+
+## 从源码构建
 
 安装 Visual Studio 2026 或 Build Tools 2026 正式版，选择 C++ 桌面开发、MSVC v145 x86/x64、对应的 ATL、Windows SDK 和 NuGet。还需要 Git 和 Python 3.11 或更高版本。构建机与运行游戏的最低系统要求不同。
 

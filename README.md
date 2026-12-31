@@ -6,7 +6,13 @@ This fork builds a native Win32 version of *Command & Conquer: Red Alert 2 – Y
 
 **You need your own installation of Yuri’s Revenge.** The repository contains source and tools. It does not supply retail maps, artwork, movies, audio or game binaries.
 
-## Build and play
+## Download and play
+
+Download the [latest Win32 ZIP](https://github.com/QianNangong/ra2-decomp/releases/latest/download/ra2-decomp-win32.zip) and [SHA-256 checksum](https://github.com/QianNangong/ra2-decomp/releases/latest/download/ra2-decomp-win32.zip.sha256). Extract the ZIP to a new writable folder. Follow [PLAY.txt](tools/modern/PLAY.txt) to copy the required files from your installation, then run `gamemd-modern.exe`. Add `-win` for windowed mode. Keep your original saves separate.
+
+[Release Win32](https://github.com/QianNangong/ra2-decomp/actions/workflows/release.yml) builds each commit introduced by a push to `main`. Each passing commit gets its own [release](https://github.com/QianNangong/ra2-decomp/releases) tagged `build-<12-character SHA>`. The ZIP includes the source revision in `PLAY.txt` so LAN players can check their builds.
+
+## Build from source
 
 Install a stable Visual Studio 2026 or Build Tools release with Desktop development with C++, MSVC v145 x86/x64, the matching ATL component, Windows SDK and NuGet. Install Git and Python 3.11 or newer. From PowerShell in the repository root, run
 
