@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "rect.h"
 
@@ -182,7 +183,7 @@ unsigned short FirewallHelperClass::Find_Mangled_Port(int packet_id, int time)
 // FUNCTION: GAMEMD 0x005D9360
 void FirewallHelperClass::Write_Settings(void)
 {
-	RawFileClass file("RA2MD.INI");
+	RawFileClass file(Edition::ConfigFile());
 	ConfigINI.Put_Int("MultiPlayer", "FirewallSettings", Detected, 0);
 	ConfigINI.Put_Int("MultiPlayer", "FirewallDelta", Delta, 0);
 	ConfigINI.Save(file, false);

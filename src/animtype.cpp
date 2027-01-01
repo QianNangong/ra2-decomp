@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "object.h"
 #include "globals.h"
@@ -324,6 +325,10 @@ bool AnimTypeClass::Read_INI(CCINIClass & ini)
 		LoopCount = ini.Get_Int(Name(), "LoopCount", LoopCount);
 		Next = TGet_Class(ini, Name(), "Next", Next);
 
+		if (Edition::IsRA2()) {
+			DemandLoad = ini.Get_Bool(Name(), "DemandLoad", DemandLoad);
+			IsFreeAfterPlaying = ini.Get_Bool(Name(), "FreeAfterPlaying", IsFreeAfterPlaying);
+		}
 		DetailLevel = ini.Get_Int(Name(), "DetailLevel", DetailLevel);
 		TranslucencyDetailLevel = ini.Get_Int(Name(), "TranslucencyDetailLevel", TranslucencyDetailLevel);
 

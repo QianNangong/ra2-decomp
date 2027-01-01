@@ -21,6 +21,7 @@
 #include "msgbox.h"
 #include "ownrdraw.h"
 #include "saveload.h"
+#include "savepath.h"
 #include "savever.h"
 #include "scenario.h"
 #include "session.h"
@@ -480,7 +481,7 @@ bool LoadOptionsClass::Dialog(void)
 									StringTable::LoadString("TXT_OK", NULL, __FILE__, __LINE__), NULL, NULL);
 								State = STATE_PENDING;
 							} else {
-								bool exists = RawFileClass(filename).Is_Available() == true;
+								bool exists = save::Path(filename).Available();
 								if (exists && WWMessageBox().Process(StringTable::LoadString("TXT_CONFIRM_SAVE", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), StringTable::LoadString("TXT_YES", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), StringTable::LoadString("TXT_NO", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x252), NULL)) {
 									State = STATE_PENDING;
 								} else {
@@ -567,10 +568,12 @@ void LoadOptionsClass::Pick_Filename(char * file_name)
 {
 	// Only local, writable slots belong in this list. Check every slot at
 	// most once and keep the selected name alive until Save_File returns.
+	*file_name = '\0';
+	if (!save::EnsureDirectory()) return;
 	const unsigned start = rand();
 	for (unsigned i = 0; i < 0x10000; ++i) {
 		sprintf(file_name, "SAVE%04X.%.3s", (start + i) & 0xffff, Extension);
-		if (GetFileAttributesA(file_name) == INVALID_FILE_ATTRIBUTES) {
+		if (GetFileAttributesA(save::Path(file_name).c_str()) == INVALID_FILE_ATTRIBUTES) {
 			if (GetLastError() == ERROR_FILE_NOT_FOUND) return;
 			break;
 		}
@@ -619,14 +622,14 @@ void LoadOptionsClass::Fill_List(HWND window)
 	}
 
 	char buffer[128];
-	sprintf(buffer, "*.%3s", Extension);
+	sprintf_s(buffer, "%s\\*.%.3s", save::Directory(), Extension);
 
-	HANDLE hFind = FindFirstFile(buffer, &ff);
+	HANDLE hFind = save::EnsureDirectory(false) ? FindFirstFileA(buffer, &ff) : INVALID_HANDLE_VALUE;
 	fdata = NULL;
 
 	if (hFind != INVALID_HANDLE_VALUE) {
 		while (true) {
-			if ((ff.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN)) == 0) {
+			if ((ff.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_REPARSE_POINT)) == 0) {
 				if (fdata == NULL) {
 					fdata = new FileEntryClass;
 				}
@@ -715,13 +718,13 @@ bool LoadOptionsClass::Files_Present(void)
 	WIN32_FIND_DATAA find_data;
 	FileEntryClass entry;
 
-	sprintf(pattern, "*.%3s", Extension);
+	sprintf_s(pattern, "%s\\*.%.3s", save::Directory(), Extension);
 
-	HANDLE hFind = FindFirstFile(pattern, &find_data);
+	HANDLE hFind = save::EnsureDirectory(false) ? FindFirstFileA(pattern, &find_data) : INVALID_HANDLE_VALUE;
 
 	if (hFind != INVALID_HANDLE_VALUE) {
 		while (true) {
-			if ((find_data.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN)) == 0) {
+			if ((find_data.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_REPARSE_POINT)) == 0) {
 				if (_stricmp(find_data.cFileName, NET_SAVE_FILE_NAME) != 0) {
 					if (Read_File(&entry, &find_data) == true && !entry.Old) {
 						files_found = true;
@@ -795,10 +798,8 @@ bool LoadOptionsClass::Save_File(const char * file_name, const wchar_t * descr)
 // FUNCTION: GAMEMD 0x00559EB0
 bool LoadOptionsClass::Delete_File(const char * file_name)
 {
-	if (DeleteFile(file_name) == TRUE) {
-		return(true);
-	}
-	return(false);
+	const save::Path path(file_name);
+	return path.Available() && DeleteFileA(path.c_str()) == TRUE;
 }
 
 // FUNCTION: GAMEMD 0x00559ED0
@@ -812,14 +813,15 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 
 		SaveVersionInfo savever;
 
-		bool ok = Get_Savefile_Info(ff->cFileName, &savever);
-		if (!ok) {
+		// A network save requires its peers even if renamed to a .sav file.
+		if (!Get_Savefile_Info(ff->cFileName, &savever) ||
+			(savever.Get_Game_Type() != GAME_NORMAL && savever.Get_Game_Type() != GAME_SKIRMISH)) {
 			return(false);
 		}
 
 		wcsncpy_s(fdata->Descr, savever.Get_Scenario_Description(), _TRUNCATE);
 		fdata->Old = savever.Get_Internal_Version() != ExpectedGameVersion;
-		fdata->Valid = ok;
+		fdata->Valid = true;
 		fdata->Scenario = savever.Get_Scenario_Number();
 		fdata->Num = savever.Get_Campaign_Number();
 		fdata->Type = (GameType)savever.Get_Game_Type();

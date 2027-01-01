@@ -4,7 +4,11 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "lobby_edition.h"
+#include "houstype.h"
 #include "savefields.h"
+#include "savepath.h"
 #include "ftimer.h"
 #include "_timer.h"
 #include "audattr.h"
@@ -39,6 +43,7 @@
 #include "cctooltip.h"
 #include "multiplayer.h"
 #include "xstraw.h"
+#include "cstraw.h"
 #include <ctime> // for station ID computation
 #include <dos.h> // for station ID computation
 #include <math.h>
@@ -134,6 +139,7 @@ int NodeNameType::Get_Color_Or_Random(void)
 // FUNCTION: GAMEMD 0x00696F50
 int NodeNameType::Get_Start(void)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	if (Slot.InitialStart != LOBBY_RANDOM || Slot.Start != -1) {
 		return Slot.Start;
 	}
@@ -143,6 +149,7 @@ int NodeNameType::Get_Start(void)
 // FUNCTION: GAMEMD 0x00696F70
 int NodeNameType::Get_Team(void)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	if (Slot.InitialTeam != LOBBY_RANDOM || Slot.Team != -1) {
 		return Slot.Team;
 	}
@@ -152,6 +159,7 @@ int NodeNameType::Get_Team(void)
 // FUNCTION: GAMEMD 0x00696F90
 void NodeNameType::Set_Country(int value)
 {
+	if (value > Lobby::LastCountry()) value = LOBBY_RANDOM;
 	if (value == LOBBY_RANDOM) {
 		Slot.Country = 0;
 		Slot.InitialCountry = value;
@@ -176,6 +184,7 @@ void NodeNameType::Set_Color(int value)
 // FUNCTION: GAMEMD 0x00696FF0
 void NodeNameType::Set_Start(int value)
 {
+	if (Edition::IsRA2()) value = LOBBY_RANDOM;
 	if (value == LOBBY_RANDOM) {
 		Slot.Start = -1;
 		Slot.InitialStart = value;
@@ -188,6 +197,7 @@ void NodeNameType::Set_Start(int value)
 // FUNCTION: GAMEMD 0x00697020
 void NodeNameType::Set_Team(int value)
 {
+	if (Edition::IsRA2()) value = LOBBY_RANDOM;
 	if (value == LOBBY_RANDOM) {
 		Slot.Team = -1;
 		Slot.InitialTeam = value;
@@ -576,7 +586,7 @@ void SessionClass::Read_MultiPlayer_Settings(void)
 	}
 	PhoneBook.Clear();
 
-	CCFileClass file("RA2MD.INI");
+	CCFileClass file(Edition::ConfigFile());
 
 	if (!SessionPortSettingsRead) {
 		PortBase = ConfigINI.Get_Int("MultiPlayer", "PortBase", 0x4E2);
@@ -605,6 +615,10 @@ void SessionClass::Read_MultiPlayer_Settings(void)
 	Color2 = ConfigINI.Get_Int("MultiPlayer", "ColorEx", Color2);
 	Side = ConfigINI.Get_HousesType("MultiPlayer", "Side", (HousesType)Side);
 	Side2 = ConfigINI.Get_Int("MultiPlayer", "SideEx", Side2);
+	if (Side > Lobby::LastCountry()) {
+		Side = COUNTRY_AMERICA;
+		Side2 = LOBBY_RANDOM;
+	}
 	WOLTaunts = ConfigINI.Get_Bool("MultiPlayer", "WOLTaunts", WOLTaunts);
 	LANTaunts = ConfigINI.Get_Bool("MultiPlayer", "LANTaunts", LANTaunts);
 	WOLScrollText = ConfigINI.Get_Bool("MultiPlayer", "WOLScrollText", WOLScrollText);
@@ -897,7 +911,7 @@ void SessionOptionsClass::Write(CCINIClass & ini, char const * section)
 // FUNCTION: GAMEMD 0x006990A0
 void SessionClass::Write_MultiPlayer_Settings(void)
 {
-	RawFileClass file("RA2MD.INI");
+	RawFileClass file(Edition::ConfigFile());
 
 	ConfigINI.Put_Int("MultiPlayer", "PhoneIndex", CurPhoneIdx);
 	ConfigINI.Put_Bool("MultiPlayer", "WOLLimitResolution", WOLLimitResolution);
@@ -964,7 +978,7 @@ void SessionClass::Write_MultiPlayer_Settings(void)
 // FUNCTION: GAMEMD 0x00699450
 void SessionClass::Write_Chat_Settings(void)
 {
-	RawFileClass file("RA2MD.INI");
+	RawFileClass file(Edition::ConfigFile());
 
 	ConfigINI.Put_Bool("MultiPlayer", "WOLTaunts", WOLTaunts);
 	ConfigINI.Put_Bool("MultiPlayer", "LANTaunts", LANTaunts);
@@ -975,266 +989,172 @@ void SessionClass::Write_Chat_Settings(void)
 
 #include "mixfile.h"
 #include "cd.h"
-#include "country.hh"
 #include "mapgen.h"
 
 extern PKey FastKey;
 extern DynamicVectorClass<MixFileClass *> ExpandYROMix;
-void __fastcall Read_Map_Header(char const * filename, wchar_t * description, char * digest, char * game_modes, bool * official, int * min_players, int * max_players);
 
-static inline void Add_Missions(DynamicVectorClass<MultiMission *> & scenarios, INIClass & ini, char * name_buffer)
+static bool Read_Map_Metadata(FileClass &file, INIClass &ini, bool theater_only)
 {
-	int count = ini.Entry_Count("MultiMaps");
-	for (int index = 0; index < count; index++) {
-		if (ini.Get_String("MultiMaps", ini.Get_Entry("MultiMaps", index), "", name_buffer, 64)) {
-			scenarios.Add(new MultiMission(ini, name_buffer));
+	if (!file.Open(FileClass::READ)) return false;
+
+	// Stream past the large terrain blocks, retaining just the lobby metadata.
+	// The file extension alone does not identify the map's theater.
+	FileStraw source(file);
+	CacheStraw cached;
+	cached.Get_From(source);
+	std::string line, header;
+	bool keep = false;
+	bool eof = false;
+	while (!eof) {
+		const int length = IniText::ReadLine(cached, line, eof);
+		const char *text = line.c_str() + strspn(line.c_str(), " \t");
+		if (*text == '[') {
+			if (theater_only && keep) break;
+			keep = !strnicmp(text, "[Map]", 5) || (!theater_only &&
+				(!strnicmp(text, "[Basic]", 7) || !strnicmp(text, "[Digest]", 8)));
+		}
+		if (keep && length) {
+			header.append(text);
+			header.push_back('\n');
 		}
 	}
+	if (header.empty()) return theater_only;
+	BufferStraw straw(header.data(), int(header.size()));
+	if (!ini.Load(straw, false)) return false;
+	char theater[128];
+	return !ini.Get_String("Map", "Theater", "", theater, sizeof(theater)) ||
+		Theater_Available(Theater_From_Name(theater));
 }
 
 // FUNCTION: GAMEMD 0x006994F0
-void __fastcall Read_Map_Header(char const *filename, wchar_t *description, char *digest, char *modes, bool *official,
-                             int *min_players, int *max_players)
+static bool Read_Map_Header(char const *filename, wchar_t *description, char *digest, char *modes, bool *official,
+                            int *min_players, int *max_players)
 {
-	CCFileClass file(filename);
-	if (!file.Is_Available() || !file.Open(FileClass::READ)) {
-		return;
-	}
-
-	int percent = 0;
-	int size;
-	char *head = NULL;
-	char *end;
-	do {
-		percent += 5;
-		size = file.Size() * percent / 100;
-		if (head) {
-			delete[] head;
-		}
-		head = new char[size + 1];
-		if (!head) {
-			return;
-		}
-		file.Seek(0, SEEK_SET);
-		file.Read(head, size);
-		head[size] = '\0';
-		char *start = strstr(head, "[Basic]");
-		if (start) {
-			end = strstr(start + 5, "\n[");
-			if (end > start) {
-				break;
-			}
-		}
-		if (percent >= 100) {
-			delete[] head;
-			return;
-		}
-	} while (true);
-	end[1] = '\0';
-	DebugString("Read first %d%% of file looking for [Basic] section\n", percent);
-
-	percent = 0;
-	char *tail = NULL;
-	int length;
-	do {
-		percent++;
-		length = file.Size() * percent / 100;
-		if (tail) {
-			delete[] tail;
-		}
-		tail = new char[length + 1];
-		if (!tail) {
-			return;
-		}
-		file.Seek(-length, SEEK_END);
-		file.Read(tail, length);
-		tail[length] = '\0';
-		if (strstr(tail, "[Digest]")) {
-			break;
-		}
-		if (percent >= 100) {
-			delete[] head;
-			delete[] tail;
-			return;
-		}
-	} while (true);
-	DebugString("Read last  %d%% of file looking for [Digest] section\n", percent);
-
-	CCINIClass ini;
-	BufferStraw straw(head, end - head);
-	ini.Load(straw, false, false);
-	CCINIClass digest_ini;
-	BufferStraw digest_straw(tail, strlen(tail) + 1);
-	digest_ini.Load(digest_straw, false, false);
-
-	int min = ini.Get_Int("Basic", "MinPlayers", *min_players);
-	*min_players = min;
-	int max = ini.Get_Int("Basic", "MaxPlayers", *max_players);
-	*max_players = max;
-	ini.Get_String("Basic", "GameMode", "", modes, 0x100);
-	char name[0x40];
+	RawFileClass file(filename);
+	INIClass ini;
+	if (!Read_Map_Metadata(file, ini, false) || !ini.Section_Present("Basic")) return false;
+	*min_players = ini.Get_Int("Basic", "MinPlayers", 2);
+	*max_players = ini.Get_Int("Basic", "MaxPlayers", 4);
+	ini.Get_String("Basic", "GameMode", "", modes, 256);
+	char name[64];
 	ini.Get_String("Basic", "Name", "No Name", name, sizeof(name));
 	Char_To_Wide(description, name, -1);
-	digest_ini.Get_String("Digest", "1", "No Digest", digest, 0x20);
+	ini.Get_String("Digest", "1", "No Digest", digest, 32);
 	*official = ini.Get_Bool("Basic", "Official", false);
-	DebugString("MPR %s (%d/%d): official: %d, desc: %s\n", filename, *min_players, *max_players, *official, name);
-	DebugString("\t\tGameModes: %s\n", modes);
-	delete[] head;
-	delete[] tail;
+	return true;
+}
+
+template<typename Visitor>
+static void Visit_Map_Files(char const *pattern, Visitor visit)
+{
+	WIN32_FIND_DATAA block;
+	HANDLE handle = FindFirstFileA(pattern, &block);
+	if (handle == INVALID_HANDLE_VALUE) return;
+	do {
+		const DWORD ignore = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN |
+			FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY;
+		const char *ext = strrchr(block.cFileName, '.');
+		if (!(block.dwFileAttributes & ignore) && ext && !stricmp(ext, pattern + 1)) visit(block.cFileName);
+	} while (FindNextFileA(handle, &block));
+	FindClose(handle);
 }
 
 // FUNCTION: GAMEMD 0x00699980
 void SessionClass::Read_Scenario_Descriptions(void)
 {
-	INIClass ini;
-	char name_buffer[64];
-	WIN32_FIND_DATA block;
-	HANDLE handle;
-
+	for (int i = 0; i < Scenarios.Count(); ++i) delete Scenarios[i];
 	Scenarios.Clear();
 
-	CCFileClass file("MISSIONSMD.PKT");
-	if (file.Is_Available()) {
-		ini.Load(file, false);
-		Add_Missions(Scenarios, ini, name_buffer);
-	}
-	ini.Clear();
-	file.Close();
-
-	handle = FindFirstFile("*.PKT", &block);
-	while (handle != INVALID_HANDLE_VALUE) {
-		if ((block.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
-			char const * name = &block.cAlternateFileName[0];
-			if (strlen(name) == 0) {
-				name = &block.cFileName[0];
+	// INIClass merges subsequent loads into the previous contents. Each
+	// packet has its own MultiMaps keys and must be read independently.
+	auto add_packet = [this](FileClass &file, bool show_count, bool retail = false) {
+		INIClass ini;
+		if (!ini.Load(file, false)) return;
+		for (int i = 0; i < ini.Entry_Count("MultiMaps"); ++i) {
+			char name[64];
+			if (!ini.Get_String("MultiMaps", ini.Get_Entry("MultiMaps", i), "", name, sizeof(name))) continue;
+			// A shared PKT can name a YR-only .MAP, even under a neutral packet name.
+			// Leave disc-only entries available for later media resolution.
+			const std::string filename = std::string(name) + ".MAP";
+			if (!save::Path(filename.c_str()) || save::GeneratedMap(filename.c_str())) continue;
+			if (!retail || RawFileClass(filename.c_str()).Is_Available()) {
+				CCFileClass map(filename.c_str());
+				INIClass metadata;
+				if (map.Is_Available() && !Read_Map_Metadata(map, metadata, true)) continue;
 			}
-
-			if (stricmp(name, "MISSIONSMD.PKT")) {
-				file.Set_Name(name);
-				ini.Load(file, false);
-				Add_Missions(Scenarios, ini, name_buffer);
-			}
-		}
-
-		if (FindNextFile(handle, &block) == 0) {
-			break;
-		}
-	}
-
-	if (handle != INVALID_HANDLE_VALUE) {
-		FindClose(handle);
-	}
-
-	ini.Clear();
-	file.Close();
-
-	handle = FindFirstFile("*.YRO", &block);
-	DiskID previous_disk = CD::Get_Required_Disk();
-	CD::Set_Required_Disk(DISK_LOCAL);
-	while (handle != INVALID_HANDLE_VALUE) {
-		if ((block.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
-			char const * name = &block.cAlternateFileName[0];
-			if (strlen(name) == 0) {
-				name = &block.cFileName[0];
-			}
-
-			if (stricmp(name, "MISSIONS.YRO")) {
-				MixFileClass * mix = new MixFileClass(name, &FastKey);
-				if (mix != NULL) {
-					ExpandYROMix.Add(mix);
-
-					char pkt_name[_MAX_PATH];
-					int length = strlen(name);
-					strncpy(pkt_name, name, length - 3);
-					pkt_name[length - 3] = 0;
-					strcat(pkt_name, "PKT");
-					pkt_name[length] = 0;
-					file.Set_Name(pkt_name);
-					if (file.Is_Available()) {
-						ini.Load(file, false);
-
-						int count = ini.Entry_Count("MultiMaps");
-						for (int index = 0; index < count; index++) {
-							if (ini.Get_String("MultiMaps", ini.Get_Entry("MultiMaps", index), "", name_buffer, sizeof(name_buffer))) {
-								MultiMission * mission = new MultiMission(ini, name_buffer);
-								if (mission != NULL) {
-									wchar_t players[64];
-									wchar_t text[44];
-									int max_count = mission->MaxPlayers;
-									int min_count = mission->MinPlayers;
-									if (min_count != max_count) {
-										swprintf(players, L"%c%d-%d%c", L'(', min_count, max_count, L')');
-									} else {
-										swprintf(players, L"%c%d%c", L'(', min_count, L')');
-									}
-									int length = wcslen(mission->Description());
-									int & used = length;
-									wcscpy(text, mission->Description());
-									wcsncat(text, L" ", ARRAY_SIZE(text) - used);
-									used++;
-									wcsncat(text, players, ARRAY_SIZE(text) - used);
-									mission->Set_Description(text);
-									Scenarios.Add(mission);
-								}
-							}
-						}
-						ini.Clear();
-					} else {
-						DebugString("Can't see .pkt inside .yro!\n");
-					}
+			MultiMission *mission = new MultiMission(ini, name);
+			if (show_count) {
+				wchar_t text[DESCRIP_MAX];
+				const int low = mission->MinPlayers, high = mission->MaxPlayers;
+				if (low == high) {
+					_snwprintf_s(text, _countof(text), _TRUNCATE, L"%ls (%d)", mission->Description(), low);
+				} else {
+					_snwprintf_s(text, _countof(text), _TRUNCATE, L"%ls (%d-%d)", mission->Description(), low, high);
 				}
+				mission->Set_Description(text);
 			}
-		}
-
-		if (FindNextFile(handle, &block) == 0) {
-			break;
-		}
-	}
-
-	CD::Set_Required_Disk(previous_disk);
-	if (handle != INVALID_HANDLE_VALUE) {
-		FindClose(handle);
-	}
-
-	ini.Clear();
-	file.Close();
-
-	char digest_buffer[32];
-	wchar_t description[64];
-	char game_modes[256];
-	bool official = false;
-	int min_players;
-	int max_players;
-
-	handle = FindFirstFile("*.YRM", &block);
-	official = false;
-	while (handle != INVALID_HANDLE_VALUE) {
-		if ((block.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
-			char const * file_name = &block.cAlternateFileName[0];
-			if (strlen(file_name) == 0) {
-				file_name = &block.cFileName[0];
-			}
-
-			ini.Get_String("Basic", "Name", "No Name", name_buffer, sizeof(name_buffer));
-			ini.Get_String("Digest", "1", "No Digest", digest_buffer, sizeof(digest_buffer));
-			Char_To_Wide(description, name_buffer, -1);
-			official = ini.Get_Bool("Basic", "Official", false);
-			min_players = 2;
-			max_players = 4;
-
-			Read_Map_Header(file_name, description, digest_buffer, game_modes, &official, &min_players, &max_players);
-			MultiMission * mission = new MultiMission(file_name, description, digest_buffer, official, game_modes, min_players, max_players);
 			Scenarios.Add(mission);
 		}
+	};
 
-		if (FindNextFile(handle, &block) == 0) {
-			break;
+	CCFileClass missions(Edition::Select("MISSIONS.PKT", "MISSIONSMD.PKT"));
+	if (missions.Is_Available()) add_packet(missions, false, true);
+
+	Visit_Map_Files("*.PKT", [&](char const *name) {
+		if (!stricmp(name, "MISSIONS.PKT") || !stricmp(name, "MISSIONSMD.PKT")) return;
+		std::string stem(name, strlen(name) - 4);
+		if (Edition::IsRA2() && stem.size() >= 2 && !stricmp(stem.c_str() + stem.size() - 2, "MD")) return;
+		// A packet next to a map pack belongs to that pack. A standalone
+		// custom packet is usable by both editions.
+		if (RawFileClass((stem + ".MMX").c_str()).Is_Available() ||
+			RawFileClass((stem + ".YRO").c_str()).Is_Available()) return;
+		RawFileClass file(name);
+		add_packet(file, false);
+	});
+
+	DiskID previous_disk = CD::Get_Required_Disk();
+	CD::Set_Required_Disk(DISK_LOCAL);
+	Visit_Map_Files(Edition::Select("*.MMX", "*.YRO"), [&](char const *name) {
+		if (!stricmp(name, Edition::Select("MISSIONS.MMX", "MISSIONS.YRO"))) return;
+		MixFileClass *mix = nullptr;
+		for (int i = 0; i < ExpandYROMix.Count(); ++i) {
+			if (!stricmp(ExpandYROMix[i]->Filename, name)) mix = ExpandYROMix[i];
 		}
-	}
+		if (!mix) {
+			mix = new MixFileClass(name, &FastKey);
+			if (!mix->Is_Valid_Archive()) {
+				delete mix;
+				return;
+			}
+			ExpandYROMix.Add(mix);
+		}
 
-	if (handle != INVALID_HANDLE_VALUE) {
-		FindClose(handle);
-	}
+		std::string packet(name, strlen(name) - 3);
+		packet += "PKT";
+		MixFileClass *owner = nullptr;
+		int offset, size;
+		if (MixFileClass::Offset(packet.c_str(), nullptr, &owner, &offset, &size) && owner == mix) {
+			RawFileClass file(mix->Storage_Name());
+			if (!file.Open(FileClass::READ)) return;
+			file.Bias(offset, size);
+			add_packet(file, true);
+		} else {
+			RawFileClass file(packet.c_str());
+			if (file.Is_Available()) add_packet(file, true);
+		}
+	});
+	CD::Set_Required_Disk(previous_disk);
+
+	Visit_Map_Files(Edition::Select("*.MPR", "*.YRM"), [&](char const *name) {
+		char digest[32], modes[256];
+		wchar_t description[64];
+		bool official;
+		int min_players, max_players;
+		if (Read_Map_Header(name, description, digest, modes, &official, &min_players, &max_players)) {
+			Scenarios.Add(new MultiMission(name, description, digest, official, modes, min_players, max_players));
+		}
+	});
 }
 
 // FUNCTION: GAMEMD 0x0069A1F0
@@ -1315,8 +1235,7 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 
 	if (name != NULL) {
 
-		strcpy(Filename, name);
-		strcat(Filename, ".MAP");
+		_snprintf_s(Filename, _countof(Filename), _TRUNCATE, "%s.MAP", name);
 
 		if (ini.Is_Present(name, "DescriptionText")) {
 			char text[ARRAY_SIZE(ScenarioDescription)];
@@ -1328,6 +1247,8 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 
 		MinPlayers = ini.Get_Int(name, "MinPlayers", MinPlayers);
 		MaxPlayers = ini.Get_Int(name, "MaxPlayers", MaxPlayers);
+		MaxPlayers = MAX(1, MIN(MaxPlayers, MAX_PLAYERS));
+		MinPlayers = MAX(1, MIN(MinPlayers, MaxPlayers));
 
 		if (ini.Get_String(name, "CD", "", buffer, sizeof(buffer))) {
 			token = strtok(buffer, ",");
@@ -1349,7 +1270,7 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 			}
 		}
 
-		CCFileClass file(Filename);
+		CCFileClass file(save::MapFile(Filename).c_str());
 
 		if (!file.Is_Available()) {
 			DebugString("Unable to locate scenario %s - No digest info will be loaded\n", Filename);
@@ -1359,16 +1280,18 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 			}
 			char digestbuf[128];
 
-			file.Seek(-((int)sizeof(digestbuf) - 28), SEEK_END);
+			int length = MIN(file.Size(), (int)sizeof(digestbuf) - 28);
+			if (length <= 0) return;
+			file.Seek(-length, SEEK_END);
 			memset(digestbuf, 0, sizeof(digestbuf));
-			file.Read(digestbuf, sizeof(digestbuf) - 28);
+			file.Read(digestbuf, length);
 			file.Close();
 
 			char *digest = strstr(digestbuf, "[Digest]");
 
 			if (digest != NULL) {
 				CCINIClass mapini;
-				BufferStraw straw(digestbuf, sizeof(digestbuf) - 28);
+				BufferStraw straw(digest, strlen(digest));
 				mapini.Load(straw, false, false);
 				mapini.Get_String("Digest", "1", NULL, digestbuf, sizeof(digestbuf));
 				Set_Digest(digestbuf);
@@ -1384,8 +1307,8 @@ MultiMission::MultiMission(char const * filename, wchar_t const * description, c
 	Set_Description(description);
 	Set_Digest(digest);
 	IsOfficial = official;
-	MinPlayers = min_players;
-	MaxPlayers = max_players;
+	MaxPlayers = MAX(1, MIN(max_players, MAX_PLAYERS));
+	MinPlayers = MAX(1, MIN(min_players, MaxPlayers));
 	Disks.Clear();
 
 	Disks.Add(DISK_LOCAL);
@@ -1408,7 +1331,7 @@ MultiMission::MultiMission(char const * filename, wchar_t const * description, c
 bool MultiMission::Is_On_CD(DiskID cd) const
 {
 	if (cd == DISK_LOCAL) {
-		return RawFileClass(Filename).Is_Available();
+		return RawFileClass(save::MapFile(Filename).c_str()).Is_Available();
 	}
 	if (Disks.Is_In_List(DISK_ANY) == true) {
 		return true;
@@ -1419,7 +1342,7 @@ bool MultiMission::Is_On_CD(DiskID cd) const
 // FUNCTION: GAMEMD 0x0069ACC0
 DiskID MultiMission::On_Which_CD(void) const
 {
-	return Disks[0];
+	return Disks.Count() ? Disks[0] : DISK_LOCAL;
 }
 
 // FUNCTION: GAMEMD 0x0069ACD0
@@ -1503,7 +1426,7 @@ void SessionClass::Update_Progress(int percent)
 		return;
 	}
 
-	int new_percent = percent;
+	int new_percent = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
 	if (Scen->IsRandom) {
 		new_percent = new_percent / 2;
 	}
@@ -1512,7 +1435,7 @@ void SessionClass::Update_Progress(int percent)
 		Progress.Set_Progress_Percent(0, new_percent);
 	}
 
-	if (Players.Count() == 1) {
+	if (Players.Count() <= 1) {
 		return;
 	}
 
@@ -1703,7 +1626,24 @@ bool SessionClass::Is_Color_Used(int color) const
 // FUNCTION: GAMEMD 0x0069B670
 int SessionClass::Random_Side(void)
 {
-	return Scen->RandomNumber(COUNTRY_AMERICA, COUNTRY_YURI);
+	if (!Edition::IsRA2()) return Scen->RandomNumber(COUNTRY_AMERICA, COUNTRY_YURI);
+
+	// 1.006 samples the entire house table, retrying passive houses.
+	// The rejected draws matter to the synchronized simulation.
+	auto playable = [](int i) {
+		return i <= COUNTRY_RUSSIA && HouseTypes[i] && HouseTypes[i]->IsMultiplay &&
+			!HouseTypes[i]->IsMultiplayPassive;
+	};
+	for (int i = 0; i < HouseTypes.Count(); ++i) {
+		if (!playable(i)) continue;
+		if (Scen->RandomNumber.IsLocked) return i;
+		int pick;
+		do {
+			pick = Scen->RandomNumber(0, HouseTypes.Count() - 1);
+		} while (!playable(pick));
+		return pick;
+	}
+	return COUNTRY_AMERICA;
 }
 
 // FUNCTION: GAMEMD 0x0069B690
@@ -1737,9 +1677,10 @@ int SessionClass::Chosen_Start(void) const
 // FUNCTION: GAMEMD 0x0069B760
 void SessionClass::Set_Side(int side, bool random)
 {
+	if (side > Lobby::LastCountry()) side = LOBBY_RANDOM;
 	if (side == LOBBY_RANDOM) {
 		if (random) {
-			Side = Scen->RandomNumber(COUNTRY_AMERICA, COUNTRY_YURI);
+			Side = Random_Side();
 		} else {
 			Side = COUNTRY_AMERICA;
 		}
@@ -1786,13 +1727,17 @@ void SessionClass::Assign_Random_Choices(void)
 	int count = Session.Players.Count();
 	for (int i = 0; i < count; i++) {
 		NodeNameType * player = Session.Players[i];
+		if (Edition::IsRA2()) {
+			player->Set_Start(LOBBY_RANDOM);
+			player->Set_Team(LOBBY_RANDOM);
+		}
 		if (player->Slot.InitialCountry != LOBBY_OBSERVER && player->Slot.Country != LOBBY_OBSERVER) {
 			if (player->Slot.InitialCountry == LOBBY_RANDOM) {
 				player->Slot.InitialCountry = -1;
 				if (MPGameMode != NULL) {
 					player->Slot.Country = MPGameMode->RandomHumanCountryIndex();
 				} else {
-					player->Slot.Country = Scen->RandomNumber(COUNTRY_AMERICA, COUNTRY_YURI);
+					player->Slot.Country = Session.Random_Side();
 				}
 			}
 			if (player->Slot.InitialColor == LOBBY_RANDOM) {
@@ -1810,6 +1755,10 @@ void SessionClass::Assign_Random_Choices(void)
 		DebugString("Player %i, %s: Side = %i, Color = %i\n", i, Wide_To_Narrow(player->Name), player->Get_Country(), player->Get_Color());
 	}
 	for (int k = 0; k < ARRAY_SIZE(Session.Options.AISlots.Countries); k++) {
+		if (Edition::IsRA2()) {
+			Session.Options.AISlots.Starts[k] = LOBBY_RANDOM;
+			Session.Options.AISlots.Allies[k] = -1;
+		}
 		if (Session.Options.AISlots.Countries[k] == LOBBY_RANDOM) {
 			if (MPGameMode != NULL) {
 				Session.Options.AISlots.Countries[k] = MPGameMode->RandomAICountryIndex();

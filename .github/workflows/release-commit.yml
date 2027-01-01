@@ -18,16 +18,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.revision }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Build Win32 and run tests without retail data
         shell: pwsh
         run: |
+          if ((git rev-parse --is-shallow-repository) -cne 'false') { throw 'A release requires complete Git history' }
+          $count = git rev-list --count HEAD
+          if ($LASTEXITCODE -ne 0 -or $count -notmatch '^[1-9][0-9]*$') { throw 'Unable to count commits for this release' }
+          $env:RA2CommitCount = $count
           .\build.ps1 -Configuration Release -BuildOnly -GameDir (Join-Path $env:RUNNER_TEMP 'no-retail-data')
+          python -B tests/test_build_version.py
+          if ($LASTEXITCODE -ne 0) { throw 'Version tests failed' }
           python -B tests/test_verify_pe.py
           if ($LASTEXITCODE -ne 0) { throw 'PE tests failed' }
           .\tests\check_portable_kernels.ps1
           .\tests\check_display.ps1
-      - name: Package only the player and notices
+          python -B tools/modern/save_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Dual-edition save tests failed' }
+      - name: Package the player, local artwork importer and notices
         shell: pwsh
         env:
           REVISION: ${{ inputs.revision }}
@@ -36,7 +45,7 @@ jobs:
           $source = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:REVISION"
           Get-Content -Raw tools/modern/PLAY.txt | Set-Content -Encoding utf8BOM PLAY.txt
           Add-Content -Encoding utf8BOM PLAY.txt "Source / 源码  $source"
-          $files = @('build/modern/Release/gamemd-modern.exe', 'PLAY.txt', 'COPYING.md', 'LICENSE', 'ACKNOWLEDGEMENTS.md')
+          $files = @('build/modern/Release/gamemd-modern.exe', 'tools/modern/import_artwork.py', 'PLAY.txt', 'COPYING.md', 'LICENSE', 'ACKNOWLEDGEMENTS.md')
           Compress-Archive -LiteralPath $files -DestinationPath ra2-decomp-win32.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -85,12 +94,12 @@ jobs:
             # Resume an interrupted upload only for this exact revision.
             jq -e --arg sha "$REVISION" '.targetCommitish == $sha' <<< "$release"
           else
-            gh release create "$tag" --target "$REVISION" --draft --title "Win32 · $short" \
+            gh release create "$tag" --target "$REVISION" --draft --title "RA2 + YR · Win32 · $short" \
               --notes "[$short]($GITHUB_SERVER_URL/$GH_REPO/commit/$REVISION) · Win32 / Direct2D · MSVC v145
 
-          下载 **$zip**，按包内 PLAY.txt 准备自有游戏资源。原版存档不兼容。
+          下载 **$zip**，按 PLAY.txt 准备自有资源。用 -RA2 启动红色警戒 2，用 -YR 启动尤里的复仇。两版分目录存档，旧存档不兼容。
 
-          Download **$zip** and follow PLAY.txt. Requires your own game data. Original saves are incompatible."
+          Download **$zip** and follow PLAY.txt. Use -RA2 for Red Alert 2 or -YR for Yuri’s Revenge. Requires your own data. Saves are separate for each game. Older saves are incompatible."
           fi
           gh release upload "$tag" "$zip" "$zip.sha256" --clobber
           # Parallel builds can finish out of order, including across pushes.

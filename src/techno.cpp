@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
 #include <vector>
 class PlanningTokenClass;
 class TechnoClass;
@@ -429,7 +431,19 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 	}
 
 	const auto *secondary = SecondaryWeapon;
-	if (!usable(secondary) || secondary->NeverUse || !target) return 0;
+	if (!usable(secondary) || secondary->NeverUse) return 0;
+	if (Edition::IsRA2() && secondary->AreaFire && Mission == MISSION_UNLOAD) return 1;
+	if (Edition::IsRA2() && RTTI == RTTI_BUILDING) {
+		const auto *building = static_cast<const BuildingClass *>(this);
+		if (building->IsOverpowered) return 1;
+		// Garrison slots in GAME.EXE use the structure's primary or
+		// secondary according to the first occupant, even before targeting.
+		if (building->GetOccupantCount() > 0) {
+			const auto *first = building->Occupants[0];
+			return first && first->House && first->House->ActLike == HOUSE_BAD ? 1 : 0;
+		}
+	}
+	if (!target) return 0;
 	const auto *primary = PrimaryWeapon;
 	if (!usable(primary)) return 1;
 
@@ -466,7 +480,7 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 		return(1);
 	}
 
-	if (target->RTTI == RTTI_CELL) {
+	if (!Edition::IsRA2() && target->RTTI == RTTI_CELL) {
 		CellClass * cell = (CellClass *)target;
 		bool proceed = true;
 		if (cell->Land_Type() == LAND_WATER || !cell->On_Ground()) {
@@ -495,7 +509,7 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 			}
 			return(result);
 		}
-		if (!techno->In_Air() && TClass->LandTargeting == LAND_TARGETING_SECONDARY) {
+		if (!Edition::IsRA2() && !techno->In_Air() && TClass->LandTargeting == LAND_TARGETING_SECONDARY) {
 			return(1);
 		}
 		if (!primary->Bullet->IsAntiAircraft && secondary->Bullet->IsAntiAircraft && techno->In_Air()) {
@@ -531,7 +545,7 @@ int TechnoClass::SelectNavalTargeting(AbstractClass * target) const
 			return(underwater ? 0 : -1);
 
 		case NAVAL_TARGETING_ORGANIC_SECONDARY:
-			if (organic || unnatural) {
+			if (organic || (!Edition::IsRA2() && unnatural)) {
 				return(1);
 			}
 			break;
@@ -732,7 +746,7 @@ void TechnoClass::Init(void)
 			DisguisedAsHouse = House;
 			if (House->ActLike == HOUSE_GOOD) {
 				Disguise = (ObjectTypeClass *)Rule->AlliedDisguise;
-			} else if (House->ActLike == HOUSE_BAD) {
+			} else if (Edition::IsRA2() || House->ActLike == HOUSE_BAD) {
 				Disguise = (ObjectTypeClass *)Rule->SovietDisguise;
 			} else {
 				Disguise = (ObjectTypeClass *)Rule->ThirdDisguise;
@@ -1363,13 +1377,11 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 			n = health_bar_count;
 		}
 
-		int shapenum = 16;
-		if (HealthRatio <= Rule->ConditionYellow) {
-			shapenum = 17;
-		}
-		if (HealthRatio <= Rule->ConditionRed) {
-			shapenum = 18;
-		}
+		// PIPS.SHP stores the green, yellow and red unit bars one frame
+		// earlier in Red Alert 2. The building frames above are shared.
+		const int green = Edition::IsRA2() ? 15 : 16;
+		const int shapenum = green + (HealthRatio <= Rule->ConditionRed ? 2 :
+			HealthRatio <= Rule->ConditionYellow ? 1 : 0);
 
 		for (int index = 0; index < n; index++) {
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, shapenum, xpoint + offset + Point2D(2 * index, 0), cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
@@ -1482,6 +1494,7 @@ bool TechnoClass::Unlimbo(Coord const & coord, Dir256 dir)
 // FUNCTION: GAMEMD 0x006F6F40
 int TechnoClass::Get_Sight_Bonus(Coord const & coord)
 {
+	if (Rule->LeptonsPerSightIncrease <= 0) return 0;
 	return(10 * (coord.Z / Rule->LeptonsPerSightIncrease));
 }
 
@@ -1496,7 +1509,8 @@ int TechnoClass::Elevation_Distance(AbstractClass const * target) const
 	CellClass * mine = &Map[mycell];
 	CellClass * theirs = &Map[theircell];
 	int diff = (mine->GetLevel() - theirs->GetLevel() < 0) ? 0 : mine->GetLevel() - theirs->GetLevel();
-	double bonus = MIN((diff / Rule->ElevationIncrement) * Rule->ElevationIncrementBonus, Rule->ElevationBonusCap);
+	double bonus = Rule->ElevationIncrement > 0
+		? MIN((diff / Rule->ElevationIncrement) * Rule->ElevationIncrementBonus, Rule->ElevationBonusCap) : 0;
 	int height = LEVEL_LEPTON_H * diff;
 	int range = (int)bonus * CELL_LEPTON;
 	return((int)fastmath::sqrt((double)(range * range + height * height)));
@@ -1513,7 +1527,8 @@ int TechnoClass::Elevation_Range_Bonus(AbstractClass const * target) const
 	CellClass * mine = &Map[mycell];
 	CellClass * theirs = &Map[theircell];
 	int diff = (mine->GetLevel() - theirs->GetLevel() < 0) ? 0 : mine->GetLevel() - theirs->GetLevel();
-	double bonus = MIN((diff / Rule->ElevationIncrement) * Rule->ElevationIncrementBonus, Rule->ElevationBonusCap);
+	double bonus = Rule->ElevationIncrement > 0
+		? MIN((diff / Rule->ElevationIncrement) * Rule->ElevationIncrementBonus, Rule->ElevationBonusCap) : 0;
 	return((int)bonus * CELL_LEPTON);
 }
 
@@ -1695,7 +1710,7 @@ static inline bool Can_Capture_Passive_Target(
 		&& ((InfantryClass *)attacker)->Class->IsEngineer
 		&& object->House != attacker->House;
 	bool can_occupy =
-		(!(method & (THREAT_RANGE | THREAT_AREA)) || attacker->MegaMissionIsAttackMove()) &&
+		(Edition::IsRA2() || !(method & (THREAT_RANGE | THREAT_AREA)) || attacker->MegaMissionIsAttackMove()) &&
 		((InfantryClass *)attacker)->Class->Occupier
 		&& ((BuildingClass *)object)->CanBeOccupiedBy(
 			(InfantryClass *)attacker);
@@ -1781,10 +1796,14 @@ bool TechnoClass::Evaluate_Object(
 		return(false);
 	}
 	if (object->EstimatedHealth <= 0 && TClass->VHPScan == VHPSCAN_STRONG) return(false);
-	if (weapon != NULL && weapon->WarheadPtr != NULL
-		&& (float)weapon->WarheadPtr->Modifier[object->TClass->Armor]
-			<= 0.02f) return(false);
-	if (TClass->LandTargeting == LAND_TARGETING_SECONDARY && object->On_Ground()
+	if (weapon && weapon->WarheadPtr) {
+		// GAME.EXE suppresses automatic acquisition at a truncated 1%.
+		// A 2% warhead may still acquire a target in the original game.
+		const double versus = weapon->WarheadPtr->Modifier[object->TClass->Armor];
+		if (Edition::IsRA2() ? (versus * 100.0 >= 1.0 && versus * 100.0 < 2.0)
+			: static_cast<float>(versus) <= 0.02f) return false;
+	}
+	if (!Edition::IsRA2() && TClass->LandTargeting == LAND_TARGETING_SECONDARY && object->On_Ground()
 		&& object->Get_Cell_Ptr()->Land_Type() != LAND_WATER) return(false);
 
 	if (object->Cloak == CLOAKED) {
@@ -1877,8 +1896,8 @@ bool TechnoClass::Evaluate_Object(
 		&& object->House->Class->IsMultiplayPassive) {
 		if (!Can_Capture_Passive_Target(this, object, method)) return(false);
 	}
-	if (tclass->IsInsignificant && object->MindControlledBy == NULL
-		&& !object->MindControlledByAUnit
+	if (tclass->IsInsignificant && (Edition::IsRA2() ||
+		(object->MindControlledBy == NULL && !object->MindControlledByAUnit))
 		&& (object->RTTI != RTTI_BUILDING
 			|| object->House->Class->IsMultiplayPassive)) {
 		if (!Can_Capture_Passive_Target(this, object, method)) return(false);
@@ -2475,7 +2494,7 @@ void TechnoClass::AI(void)
 		}
 		CurrentRanking = Veterancy.Remaining_Levels();
 	}
-	if (DrainingMe && Techno_Type_Class()->ResourceDestination && Frame % Rule->DrainMoneyFrameDelay == 0) {
+	if (DrainingMe && Techno_Type_Class()->ResourceDestination && Rule->DrainMoneyFrameDelay > 0 && Frame % Rule->DrainMoneyFrameDelay == 0) {
 		int amount = Rule->DrainMoneyAmount;
 		if (House->Available_Money() < amount) {
 			amount = House->Available_Money();
@@ -2610,7 +2629,7 @@ void TechnoClass::AI(void)
 		skip_self_heal = true;
 	}
 	if (RTTI == RTTI_UNIT && !Techno_Type_Class()->Organic && !skip_self_heal) {
-		if (Frame % Rule->SelfHealUnitFrames == 0 && House->Has_Unit_Self_Heal()) {
+		if (Rule->SelfHealUnitFrames > 0 && Frame % Rule->SelfHealUnitFrames == 0 && House->Has_Unit_Self_Heal()) {
 			Strength += (House->GetUnitSelfHealStep() < Techno_Type_Class()->MaxStrength - Strength
 							 ? House->GetUnitSelfHealStep()
 							 : Techno_Type_Class()->MaxStrength - Strength);
@@ -2620,7 +2639,7 @@ void TechnoClass::AI(void)
 			}
 		}
 	} else if ((RTTI == RTTI_INFANTRY || (RTTI == RTTI_UNIT && Techno_Type_Class()->Organic)) && !skip_self_heal &&
-			   Frame % Rule->SelfHealInfantryFrames == 0 && House->Has_Infantry_Self_Heal()) {
+		Rule->SelfHealInfantryFrames > 0 && Frame % Rule->SelfHealInfantryFrames == 0 && House->Has_Infantry_Self_Heal()) {
 		Strength += (House->GetInfSelfHealStep() < Techno_Type_Class()->MaxStrength - Strength
 						 ? House->GetInfSelfHealStep()
 						 : Techno_Type_Class()->MaxStrength - Strength);
@@ -2956,6 +2975,11 @@ void TechnoClass::Cloaking_AI(bool)
 								targeting_me[i]->Assign_Target(this);
 							}
 						}
+						// On completing the cloak, an AI vehicle may leave its
+						// last visible cell. Scatter preserves an existing route.
+						if (Edition::IsRA2() && RTTI == RTTI_UNIT && !House->Is_Human_Player()) {
+							Scatter(COORD_NONE, true);
+						}
 						break;
 				}
 				break;
@@ -3126,7 +3150,9 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		if (techno->IsImmobilized) {
 			return FIRE_ILLEGAL;
 		}
-		if (!House->IsHuman && techno->IsIronCurtained()) {
+		// GAME.EXE allows a conventional weapon to keep firing during
+		// the Iron Curtain. Parasites still reject a protected target.
+		if (!Edition::IsRA2() && !House->IsHuman && techno->IsIronCurtained()) {
 			return FIRE_ILLEGAL;
 		}
 		if (techno->Visual_Character(true, House) == VISUAL_HIDDEN && !cell->Is_Sensed(House->HeapID)) {
@@ -3150,7 +3176,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	}
 	const auto data = Get_Class_Weapon_Data(weaponIndex);
 	auto weapon = data ? data->Weapon : nullptr;
-	if (!weapon || !weapon->WarheadPtr || !weapon->Bullet ||
+	if (!weapon || !weapon->WarheadPtr || !weapon->Bullet || weapon->Burst <= 0 ||
 		(weapon->IsIonSensitive && House->IonSensitivesShouldBeOffline())) {
 		return FIRE_CANT;
 	}
@@ -3229,7 +3255,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 			return FIRE_REARM;
 		}
 	}
-	if (weapon->WarheadPtr->Temporal && techno && techno->Fetch_RTTI() == RTTI_AIRCRAFT && techno->Techno_Type_Class()->Spawned) {
+	if (!Edition::IsRA2() && weapon->WarheadPtr->Temporal && techno && techno->Fetch_RTTI() == RTTI_AIRCRAFT && techno->Techno_Type_Class()->Spawned) {
 		return FIRE_ILLEGAL;
 	}
 	WeaponTypeClass const * other = Get_Class_Weapon_Data(weaponIndex == 0)->Weapon;
@@ -3283,7 +3309,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	int syncFrame;
 
 	if (weaponIndex == 0 && this && Fetch_RTTI() == RTTI_UNIT
-		&& (phase = BurstIndex % weapon->Burst) < 2
+		&& BurstIndex >= 0 && (phase = BurstIndex % weapon->Burst) < 2
 		&& (syncFrame = ((UnitClass const *)this)->Class->FiringSyncFrame[phase]) != -1
 		&& ((UnitClass*)this)->FiringSyncDelay != -1) {
 		if (((UnitClass*)this)->FiringSyncDelay != syncFrame) {
@@ -3330,7 +3356,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		if (weapon->WarheadPtr->Parasite && techno->IsIronCurtained()) {
 			return FIRE_ILLEGAL;
 		}
-		if (weapon->WarheadPtr->MindControl && !CaptureManager->CanCapture(techno)) {
+		if (weapon->WarheadPtr->MindControl && (!CaptureManager || !CaptureManager->CanCapture(techno))) {
 			return FIRE_ILLEGAL;
 		}
 		if (weapon->WarheadPtr->Modifier[techno->Techno_Type_Class()->Armor] == 0.0) {
@@ -3469,7 +3495,8 @@ int TechnoClass::Rearm_Delay(int which) const
 		return(1);
 	}
 
-	WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
+	const auto *data = Get_Class_Weapon_Data(which);
+	WeaponTypeClass const * weapon = data ? data->Weapon : nullptr;
 	if (weapon == NULL) {
 		return(1);
 	}
@@ -3496,7 +3523,9 @@ int TechnoClass::Rearm_Delay(int which) const
 		delay = delay * Rule->VeteranROF;
 	}
 
-	if (CanOccupyFire()) {
+	if (Edition::IsRA2() && RTTI == RTTI_BUILDING && GetOccupantCount() > 0) {
+		delay /= GetOccupantCount();
+	} else if (CanOccupyFire()) {
 		if (GetOccupantCount() > 0) {
 			delay = delay / GetOccupantCount();
 		}
@@ -3733,13 +3762,13 @@ int TechnoClass::Estimate_Damage(TechnoClass * target, WeaponTypeClass const * w
 	}
 
 	if (damage > 0) {
-		damage = (int)(House->FirepowerBias * FirepowerBias * damage);
+		damage = RuleMath::ToInt(House->FirepowerBias * FirepowerBias * damage);
 		if (Has_Ability(ABILITY_FIREPOWER)) {
-			damage = (int)(damage * Rule->VeteranCombat);
+			damage = RuleMath::ToInt(damage * Rule->VeteranCombat);
 		}
-		damage = (int)((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
+		damage = RuleMath::ToInt((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
 		if (target->Has_Ability(ABILITY_STRONGER)) {
-			damage = (int)(damage / Rule->VeteranArmor);
+			damage = RuleMath::ToInt(damage / Rule->VeteranArmor);
 		}
 		if (damage < 1) {
 			damage = 1;
@@ -3868,19 +3897,19 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		firepower = 0;
 	}
 	if (firepower > 0) {
-		firepower = (int)(House->FirepowerBias * FirepowerBias * weapon->Attack);
+		firepower = RuleMath::ToInt(House->FirepowerBias * FirepowerBias * weapon->Attack);
 		if (Has_Ability(ABILITY_FIREPOWER)) {
-			firepower = (int)(firepower * Rule->VeteranCombat);
+			firepower = RuleMath::ToInt(firepower * Rule->VeteranCombat);
 		}
 	}
-	if (CanOccupyFire()) {
-		firepower = (int)(firepower * Rule->OccupyDamageMultiplier);
+	if (!Edition::IsRA2() && CanOccupyFire()) {
+		firepower = RuleMath::ToInt(firepower * Rule->OccupyDamageMultiplier);
 	}
-	if (BunkerLinkedItem != NULL && Fetch_RTTI() != RTTI_BUILDING) {
-		firepower = (int)(firepower * Rule->BunkerDamageMultiplier);
+	if (!Edition::IsRA2() && BunkerLinkedItem != NULL && Fetch_RTTI() != RTTI_BUILDING) {
+		firepower = RuleMath::ToInt(firepower * Rule->BunkerDamageMultiplier);
 	}
-	if (InOpenToppedTransport) {
-		firepower = (int)(firepower * Rule->OpenToppedDamageMultiplier);
+	if (!Edition::IsRA2() && InOpenToppedTransport) {
+		firepower = RuleMath::ToInt(firepower * Rule->OpenToppedDamageMultiplier);
 	}
 
 	if (weapon->DiskLaser) {
@@ -4114,7 +4143,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 
 				// Keep the muzzle and burst index stable until all effects have
 				// consumed the same shot as the projectile.
-				if (auto building = As_Building(this); building && CanOccupyFire() && building->GetOccupantCount() > 0) {
+				if (auto building = As_Building(this); building && (Edition::IsRA2() || CanOccupyFire()) && building->GetOccupantCount() > 0) {
 					building->FiringOccupantIndex = (building->FiringOccupantIndex + 1) % building->GetOccupantCount();
 				}
 				BurstIndex++;
@@ -4624,7 +4653,8 @@ bool TechnoClass::Can_Deploy_Now(void) const
 			UnitClass const * unit = (UnitClass const *)this;
 			if (IsUnderEMP() || unit->CurrentTube >= TUBE_FIRST) return(false);
 			if (unit->Class->DeploysInto == NULL && unit->Class->Max_Passengers() == 0 && !unit->Class->IsSimpleDeployer && BunkerLinkedItem == NULL && !unit->Has_Deploy_Fire()) return(false);
-			if (unit->Class->DeploysInto != NULL && unit->ParasiteEatingMe != NULL) return(false);
+			if (unit->Class->DeploysInto && unit->ParasiteEatingMe &&
+				(!Edition::IsRA2() || unit->Class->DeploysInto->IsConstructionYard)) return false;
 			if (unit->Class->DeploysInto != NULL && unit->Class->DeploysInto->IsConstructionYard && MindControlledBy != NULL) return(false);
 			if (unit->Class->Max_Passengers() > 0) {
 				if (IsOnBridge) return(false);
@@ -4886,6 +4916,19 @@ void TechnoClass::Set_Owner(HouseClass * newowner)
 	IsOwnedByPlayer = (newowner == PlayerPtr && PlayerPtr != NULL);
 }
 
+// 1.006 substitutes a burst of sparks for the usual vehicle or aircraft
+// explosion when a Firestorm warhead destroys it.
+bool TechnoClass::Firestorm_Death(WarheadTypeClass const *warhead)
+{
+	if (!Edition::IsRA2() || !warhead || warhead != Rule->FirestormWarhead || !Rule->DefaultFirestormExplosionSystem) return false;
+	const int count = 7 + abs(int(Scen->RandomNumber()) % 3);
+	for (int i = 0; i < count; ++i) {
+		auto *spark = new ParticleSystemClass(Rule->DefaultFirestormExplosionSystem, Center_Coord(), nullptr, this);
+		if (spark) spark->Sparks_To_Use_Random_Direction();
+	}
+	return true;
+}
+
 static inline void Stop_Drain(TechnoClass * drainer);
 
 // FUNCTION: GAMEMD 0x00701900
@@ -4895,9 +4938,9 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	bool negative = damage < 0;
 
 	if (!forced && !negative) {
-		damage = (int)((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
+		damage = RuleMath::ToInt((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
 		if (Has_Ability(ABILITY_STRONGER)) {
-			damage = (int)(damage / Rule->VeteranArmor);
+			damage = RuleMath::ToInt(damage / Rule->VeteranArmor);
 		}
 		if (damage < 1) {
 			damage = 1;
@@ -5191,7 +5234,17 @@ void TechnoClass::Record_The_Kill(TechnoClass * destroyer)
 			} else if (Veterancy.Is_Elite()) {
 				points *= 3;
 			}
-			if (destroyer->InOpenToppedTransport && destroyer->Transporter != NULL && destroyer->Transporter->Techno_Type_Class()->IsTrainable) {
+			if (Edition::IsRA2()) {
+				// Missile kills can train the launcher independently of whether
+				// the projectile itself earns veterancy.
+				if (destroyer->TClass->IsTrainable) {
+					destroyer->Veterancy.Made_A_Kill(destroyer->TClass->Cost_Of(House), points);
+				}
+				auto *launcher = destroyer->SpawnOwner;
+				if (destroyer->TClass->MissileSpawn && launcher && launcher->TClass->IsTrainable) {
+					launcher->Veterancy.Made_A_Kill(launcher->TClass->Cost_Of(House), points);
+				}
+			} else if (destroyer->InOpenToppedTransport && destroyer->Transporter != NULL && destroyer->Transporter->Techno_Type_Class()->IsTrainable) {
 				destroyer->Transporter->Veterancy.Made_A_Kill(destroyer->Transporter->Techno_Type_Class()->Cost_Of(House), points);
 			} else if (destroyer->Techno_Type_Class()->IsTrainable) {
 				destroyer->Veterancy.Made_A_Kill(destroyer->Techno_Type_Class()->Cost_Of(House), points);
@@ -5992,8 +6045,8 @@ LightConvertClass * TechnoClass::GetRemapColour(void) const
 // FUNCTION: GAMEMD 0x00705E00
 void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, Point2D const & xdrawpoint, Rect const & rect, Dir256 rotation, int scale, int xzadjust, ZGradientType zgrad, bool zwrite, int brightness, Pixel32 tint, ShapeSet const * zshapefile, int zshapenum, Point2D zoff, ShapeFlags_Type negflags) const
 {
-	if (shapefile != NULL) {
-		bool shadow = DrawShapeShadows;
+	if (shapefile && shapenum >= 0 && shapenum < shapefile->Get_Count()) {
+		bool shadow = DrawShapeShadows && shapenum + shapefile->Get_Count() / 2 < shapefile->Get_Count();
 		VisualType visual = Visual_Character();
 
 		ShapeFlags_Type flags = SHAPE_NORMAL;
@@ -6638,7 +6691,7 @@ InfantryTypeClass const * TechnoClass::Crew_Type(void) const
 		infantry = Rule->AlliedCrew;
 	} else if (House->ActLike == HOUSE_BAD) {
 		infantry = Rule->SovietCrew;
-	} else if (House->ActLike == HOUSE_NEUTRAL) {
+	} else if (!Edition::IsRA2() && House->ActLike == HOUSE_NEUTRAL) {
 		infantry = Rule->ThirdCrew;
 	} else {
 		infantry = Rule->Technician;
@@ -6747,6 +6800,18 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 
 	TeamClass::Suspend_Teams(Rule->SuspendPriority, House);
 
+	auto canRespond = [enemy](FootClass *member) {
+		if (!Edition::IsRA2()) {
+			return member->GetFireErrorWithoutRange(const_cast<TechnoClass *>(enemy), 0) != FIRE_ILLEGAL;
+		}
+		// 1.006 recruits by the current turret's armor modifier. A temporary
+		// inability to fire does not disqualify a unit from a rescue mission.
+		auto const *data = member->GetTurretWeapon();
+		auto const *warhead = data && data->Weapon ? data->Weapon->WarheadPtr : nullptr;
+		const auto armor = enemy->Techno_Type_Class()->Armor;
+		return warhead && unsigned(armor) < ARMOR_COUNT && warhead->Modifier[armor] != 0.0;
+	};
+
 	int index;
 	for (index = 0; index < Infantry.Count() && desired > 0; index++) {
 	 	InfantryClass * infantry = Infantry[index];
@@ -6760,7 +6825,7 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 			if (!infantry->IsTeamRecruitable || !infantry->Is_Weapon_Equipped() || !infantry->IsAutocreateRecruitable ||
 					(!infantry->Current_Mission_Control().IsRecruitable && Session.Type == GAME_NORMAL)) continue;
 
-			if (infantry->GetFireErrorWithoutRange((AbstractClass *)enemy, 0) == FIRE_ILLEGAL) {
+			if (!canRespond(infantry)) {
 				continue;
 			}
 
@@ -6819,10 +6884,11 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 			if (!unit->IsTeamRecruitable || !unit->Is_Weapon_Equipped() || !unit->IsAutocreateRecruitable ||
 					(!unit->Current_Mission_Control().IsRecruitable && Session.Type == GAME_NORMAL)) continue;
 
-			if (unit->GetFireErrorWithoutRange((AbstractClass *)enemy, 0) == FIRE_ILLEGAL) {
+			if (!canRespond(unit)) {
 				continue;
 			}
-			if (unit->Class->ResourceGatherer || unit->BunkerLinkedItem != NULL) {
+			// Rescue_Mission excludes units that are actually harvesting in both editions.
+			if ((!Edition::IsRA2() && unit->Class->ResourceGatherer) || unit->BunkerLinkedItem != NULL) {
 				continue;
 			}
 
@@ -7513,10 +7579,11 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 		BuildingClass const *self = static_cast<BuildingClass const *>(this);
 		int occupants = self->Class->MaxNumberOccupants;
 		int count = self->GetOccupantCount();
-		if (self->Class->ShowOccupantPips && occupants > 0) {
+		if (self->Class->ShowOccupantPips && occupants > 0 && (!Edition::IsRA2() || count > 0)) {
 			for (i = 0; i < occupants; i++) {
 				int frame;
-				if (i < count && self->Occupants[i] != NULL) frame = self->Occupants[i]->Class->OccupyPip;
+				if (Edition::IsRA2()) frame = i < count ? PIP_PERSON_GREEN : PIP_PERSON_EMPTY;
+				else if (i < count && self->Occupants[i] != NULL) frame = self->Occupants[i]->Class->OccupyPip;
 				else frame = PIP_PERSON_EMPTY;
 				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, frame, xy + offset * i, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
 			}
@@ -7576,7 +7643,7 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, frame, xy + offset * i, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
 			}
 		}
-		if (Techno_Type_Class()->PipScale == PIPSCALE_TIBERIUM) {
+		if (Techno_Type_Class()->PipScale == PIPSCALE_TIBERIUM && (!Edition::IsRA2() || RTTI == RTTI_UNIT)) {
 			float gold = Storage.Get_Amount(0);
 			float gems = Storage.Get_Amount(2);
 			float ore = Storage.Get_Amount(3);
@@ -7589,28 +7656,31 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 					shape = PIP_BLUE;
 					bluepips--;
 				} else if (greenpips > 0) {
-					shape = PIP_YELLOW;
+					// RA2's PIPS2.SHP already uses gold for the first filled pip.
+					shape = Edition::IsRA2() ? PIP_GREEN : PIP_YELLOW;
 					greenpips--;
 				}
 				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, shape, xy + offset * i, window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
 			}
 		} else if (Techno_Type_Class()->PipScale == PIPSCALE_AMMO) {
+			// In YR an extra passenger color precedes the ammunition frames.
+			const int ammo_frame = Edition::IsRA2() ? 12 : 13;
 			int wrap = Techno_Type_Class()->PipWrap;
 			if (wrap == 0) {
 				int left = pips;
 				for (int i = 0; i < maximum; i++) {
 					if (left > 0) {
 						left--;
-						Draw_Shape(*LogicalSurface, *NormalDrawer, pips2, 13, xy + offset * i - Point2D(0, 3), window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
+						Draw_Shape(*LogicalSurface, *NormalDrawer, pips2, ammo_frame, xy + offset * i - Point2D(0, 3), window, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
 					}
 				}
 			} else {
 				int rows = maximum / wrap;
 				for (i = 0; i < wrap; i++) {
-					int frame = 14;
+					int frame = ammo_frame + 1;
 					for (int j = rows - 1; j >= 0; j--) {
 						if (i + j * wrap < Ammo) {
-							frame = j + 15;
+							frame = ammo_frame + 2 + j;
 							break;
 						}
 					}
@@ -7626,14 +7696,14 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 	if (Fetch_RTTI() == RTTI_INFANTRY || (Fetch_RTTI() == RTTI_UNIT && Techno_Type_Class()->Organic)) {
 		if (House->Has_Infantry_Self_Heal()) {
 			selfheal = true;
-			if (Frame % Rule->SelfHealInfantryFrames <= 5 && Strength < Techno_Type_Class()->MaxStrength) flash = true;
+			if (Rule->SelfHealInfantryFrames > 0 && Frame % Rule->SelfHealInfantryFrames <= 5 && Strength < Techno_Type_Class()->MaxStrength) flash = true;
 			healframe = 13;
 		}
 	}
 	if (Fetch_RTTI() == RTTI_UNIT && !Techno_Type_Class()->Organic) {
 		if (House->Has_Unit_Self_Heal()) {
 			selfheal = true;
-			if (Frame % Rule->SelfHealUnitFrames <= 5 && Strength < Techno_Type_Class()->MaxStrength) flash = true;
+			if (Rule->SelfHealUnitFrames > 0 && Frame % Rule->SelfHealUnitFrames <= 5 && Strength < Techno_Type_Class()->MaxStrength) flash = true;
 			healframe = 20;
 		}
 	}
@@ -7669,13 +7739,13 @@ void TechnoClass::DrawVeterancyPips(Point2D const & point, Rect const & rect) co
 	ShapeSet const * shapes = (ShapeSet const *)Class_Of()->PipShapes;
 	int frame = -1;
 	if (Veterancy.Is_Veteran()) {
-		frame = 14;
+		frame = Edition::IsRA2() ? 13 : 14;
 	}
 	if (Veterancy.Is_Elite()) {
-		frame = 15;
+		frame = Edition::IsRA2() ? 14 : 15;
 	}
 	if (Veterancy.Is_Dumbass()) {
-		frame = 19;
+		frame = Edition::IsRA2() ? 18 : 19;
 	} else if (frame == -1) {
 		return;
 	}
@@ -7763,7 +7833,7 @@ void TechnoClass::Look(bool incremental, bool dontmap)
 {
 	if (IsInPlayfield && (!House->Class->IsMultiplayPassive || Session.Type == GAME_NORMAL)) {
 		Coord position = PositionCoord;
-		int sight_increase = 10 * (position.Z / Rule->LeptonsPerSightIncrease);
+		int sight_increase = Get_Sight_Bonus(position);
 		if (sight_increase > SightIncrease) {
 			incremental = false;
 		}
@@ -7787,7 +7857,7 @@ void TechnoClass::UpdateSight(bool incremental, bool dont_map, bool use_house, H
 	if (IsInPlayfield && !House->Class->IsMultiplayPassive) {
 		if (Techno_Type_Class()->SightRange != 0 || override_range != 0) {
 			Coord position = PositionCoord;
-			int sight_increase = 10 * (position.Z / Rule->LeptonsPerSightIncrease);
+			int sight_increase = Get_Sight_Bonus(position);
 			if (sight_increase > SightIncrease) {
 				incremental = false;
 			}
@@ -8085,7 +8155,8 @@ Coord TechnoClass::Predict_Target_Coord(void) const
 
 					if (weapon != NULL) {
 						double range = distance;
-						int travel = range / (weapon->Get_Speed(distance) * 0.9) * speed;
+						const int projectileSpeed = weapon->Get_Speed(distance);
+						const int travel = projectileSpeed ? RuleMath::ToInt(range / (projectileSpeed * 0.9) * speed) : 0;
 
 						coord = Move_Coord(coord, unit->PrimaryFacing.Current(), travel);
 					}
@@ -8673,26 +8744,23 @@ extern BulletClass * __fastcall Create_Bullet(BulletTypeClass const * type, Abst
 // FUNCTION: GAMEMD 0x0070D690
 int TechnoClass::FireDeathWeapon(int additional_damage)
 {
-	WeaponTypeClass const * weapon;
-	TechnoTypeClass const * type;
+	auto const *type = Techno_Type_Class();
+	WeaponTypeClass const *weapon = type->DeathWeapon;
+	if (!weapon) {
+		auto const *turret = GetTurretWeapon();
+		if (turret) weapon = turret->Weapon;
+	}
+
+	// Only the unit's own death or turret weapon uses the damage modifier.
 	int damage;
-	if (Techno_Type_Class()->DeathWeapon) {
-		weapon = Techno_Type_Class()->DeathWeapon;
-		type = Techno_Type_Class();
-		damage = (int)(weapon->Attack * type->DeathWeaponDamageModifier);
+	if (weapon) {
+		damage = RuleMath::ToInt(double(weapon->Attack) * type->DeathWeaponDamageModifier);
 	} else {
-		WeaponDataStruct const * data = GetTurretWeapon();
-		if (data && data->Weapon) {
-			weapon = data->Weapon;
-			type = Techno_Type_Class();
-			damage = (int)(weapon->Attack * type->DeathWeaponDamageModifier);
-		} else {
-			weapon = Rule->DeathWeapon;
-			damage = (int)(Techno_Type_Class()->MaxStrength * 0.5);
-		}
+		weapon = Rule->DeathWeapon;
+		damage = type->MaxStrength / 2;
 	}
 	if (!weapon || !weapon->Bullet || !weapon->WarheadPtr) return 0;
-	damage += additional_damage;
+	damage = RuleMath::Add(damage, additional_damage);
 	BulletClass * bullet = Create_Bullet(weapon->Bullet, this, this, damage, weapon->WarheadPtr, 0, weapon->IsBright);
 	if (bullet != NULL) {
 		bullet->Set_Weapon_Type((WeaponTypeClass *)weapon);
@@ -8830,7 +8898,7 @@ void TechnoClass::Update_Radar_Position(bool force_update)
 	}
 
 	if (House == PlayerPtr && RadarFlashTimer > 0) {
-		if (((int)RadarFlashTimer) % Rule->FlashFrameTime == 0) {
+		if (Rule->FlashFrameTime > 0 && ((int)RadarFlashTimer) % Rule->FlashFrameTime == 0) {
 			Plot_On_Radar();
 		}
 	}
@@ -8950,13 +9018,13 @@ void TechnoClass::Set_Gattling_Value(int value)
 // FUNCTION: GAMEMD 0x0070DE20
 void TechnoClass::Raise_Gattling_Value(int amount)
 {
-	GattlingValue += amount;
+	GattlingValue = RuleMath::Add(GattlingValue, amount);
 }
 
 // FUNCTION: GAMEMD 0x0070DE40
 void TechnoClass::Lower_Gattling_Value(int amount)
 {
-	GattlingValue -= amount;
+	GattlingValue = RuleMath::Signed(std::uint32_t(GattlingValue) - std::uint32_t(amount));
 	if (GattlingValue < 0 || amount == 0) {
 		GattlingValue = 0;
 	}
@@ -8966,7 +9034,9 @@ void TechnoClass::Lower_Gattling_Value(int amount)
 void TechnoClass::GattlingRateUp(int rate)
 {
 	TechnoTypeClass const * type = Techno_Type_Class();
-	int stages = type->WeaponStages;
+	const int stages = type->WeaponStages;
+	if (stages < 1 || stages > int(ARRAY_SIZE(type->WeaponStage))) return;
+	if (unsigned(CurrentGattlingStage) >= unsigned(stages)) CurrentGattlingStage = 0;
 	int threshold;
 	if (Veterancy.Is_Elite()) {
 		threshold = Techno_Type_Class()->EliteStage[stages - 1];
@@ -8975,7 +9045,7 @@ void TechnoClass::GattlingRateUp(int rate)
 	}
 	int value = Get_Gattling_Value();
 	if (value < threshold) {
-		Raise_Gattling_Value(Techno_Type_Class()->RateUp * rate);
+		Raise_Gattling_Value(RuleMath::Multiply(type->RateUp, rate));
 	}
 	int stage = Get_Gattling_Stage();
 	WeaponTypeClass * weapon = Get_Class_Weapon_Data(stage * 2)->Weapon;
@@ -8996,7 +9066,7 @@ void TechnoClass::GattlingRateUp(int rate)
 			IsGattlingSoundPlaying = false;
 		}
 	}
-	if (!IsGattlingSoundPlaying && weapon->Sound.Count() > 0) {
+	if (!IsGattlingSoundPlaying && weapon && weapon->Sound.Count() > 0) {
 		GattlingSoundController.Stop();
 		Coord coord = Position;
 		VocClass::PlayAt(weapon->Sound.Pick(NonCriticalRandomNumber()), coord, &GattlingSoundController);
@@ -9009,7 +9079,10 @@ void TechnoClass::GattlingRateDown(int rate)
 {
 	GattlingSoundController.EndLooping();
 	IsGattlingSoundPlaying = false;
-	Lower_Gattling_Value(Techno_Type_Class()->RateDown * rate);
+	const auto *type = Techno_Type_Class();
+	if (CurrentGattlingStage < 0 || CurrentGattlingStage >= type->WeaponStages ||
+		CurrentGattlingStage >= int(ARRAY_SIZE(type->WeaponStage))) CurrentGattlingStage = 0;
+	Lower_Gattling_Value(RuleMath::Multiply(type->RateDown, rate));
 	int value = GattlingValue;
 	int stage = CurrentGattlingStage;
 	if (value == 0 && stage == 0) {

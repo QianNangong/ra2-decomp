@@ -25,7 +25,7 @@ class SpecialClass
 		unsigned IsSpeedBuild:1;
 
 		unsigned IsFromInstall:1;
-		unsigned Bit3:1;
+		unsigned IsEscapeMovies:1;
 
 		unsigned IsCaptureTheFlag:1;
 

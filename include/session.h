@@ -340,6 +340,9 @@ struct GlobalPacketType {
 			unsigned int BuildNumber;
 			int Slot;
 			unsigned int Flag;
+			// NET_QUERY_JOIN and NET_CONFIRM_JOIN. The union already reserves this space.
+			unsigned int Edition;
+			unsigned int LanRevision;
 		} PlayerInfo;
 		struct {
 			#if 0
@@ -471,6 +474,7 @@ class MultiMission
 		char const * Get_Filename(void) const {return(Filename);}
 		char const * Get_Digest(void) const {return(Digest);}
 		bool Get_Official(void) const { return(IsOfficial); }
+		int Get_Max_Players(void) const { return MaxPlayers; }
 
 		bool Is_Random_Map(void) const;
 		bool Supports_Game_Mode(Wstring & mode) const;

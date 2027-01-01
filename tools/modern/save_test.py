@@ -11,11 +11,14 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
-HEADER_SIZE = 436
+OUT = ROOT / "build" / "save_tests"
+HEADER_SIZE = 440
+EDITION_OFFSET = 432
+EDITIONS = {"RA2": 1, "YR": 2}
 
 
 def build(engine=False, configuration="Release") -> Path:
-    out = ROOT / "build" / "save_tests"
+    out = OUT
     out.mkdir(parents=True, exist_ok=True)
     flags = ["cl", "/nologo", "/std:c++17", "/O1", "/Gy", "/Gr", "/MT", "/EHsc", "/utf-8",
              "/Zc:wchar_t-", "/DNDEBUG", "/DWIN32", "/DWINVER=0x0601", "/D_WIN32_WINNT=0x0601",
@@ -45,13 +48,29 @@ def build(engine=False, configuration="Release") -> Path:
     return exe
 
 
-def tests(exe: Path, directory: Path) -> None:
+def tests(exe: Path, root: Path, edition: str) -> None:
+    directory = root / "Saves" / edition
+
     def run(mode, filename):
-        subprocess.run([exe, mode, filename], cwd=directory, check=True)
+        subprocess.run([exe, mode, filename, "-" + edition], cwd=root, check=True)
 
     for name in ("SAVE0001.SAV", "AUTOSAVE.sav", "SAVEGAME.NET"):
+        # Even a valid current-format save in the game directory is invisible.
+        sentinel = b"pre-existing root data"
+        (root / name).write_bytes(sentinel)
         run("write", name)
         original = (directory / name).read_bytes()
+        if (root / name).read_bytes() != sentinel:
+            raise AssertionError("overwrote a root-level save")
+        if struct.unpack_from("<I", original, EDITION_OFFSET)[0] != EDITIONS[edition]:
+            raise AssertionError("wrong edition in header")
+        (root / "root-only.sav").write_bytes(original)
+        run("reject-header", "root-only.sav")
+        other = "RA2" if edition == "YR" else "YR"
+        copied = root / "Saves" / other / "copied.sav"
+        copied.parent.mkdir(parents=True, exist_ok=True)
+        copied.write_bytes(original)
+        subprocess.run([exe, "reject-header", copied.name, "-" + other], cwd=root, check=True)
         run("read", name)
         if any(directory.glob("*.tmp")) or original != (directory / name).read_bytes():
             raise AssertionError("failed save left a temporary file or clobbered the last save")
@@ -79,6 +98,12 @@ def tests(exe: Path, directory: Path) -> None:
     if struct.unpack_from("<7I", original, HEADER_SIZE) != (2, 1, 1001, 2, 2, 1002, 1):
         raise AssertionError("expected persistent IDs 1 and 2")
     reject(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(1024))
+    reject(replace32(EDITION_OFFSET, 0), "reject-header")
+    for previous in (0x0200000c, 0x0200000d, 0x0200000e):
+        reject(replace32(8, previous), "reject-header")
+    for name in (r"..\other.sav", r"..\..\SAVE0001.SAV", "nested/save.sav",
+                 "file.sav:alternate", str(root / "root-only.sav")):
+        run("reject-path", name)
     reject(original[:HEADER_SIZE - 1])
     reject(original[:-1])
     reject(original + b"\xff")
@@ -94,7 +119,34 @@ def tests(exe: Path, directory: Path) -> None:
     reject(replace32(HEADER_SIZE + length, 0xffffffff))  # invalid offset
     reject(replace32(HEADER_SIZE, 0xffffffff), "reject-count")
     reject(replace32(HEADER_SIZE, 0x7fffffff), "reject-count")
-    print("Save archive tests passed (cross-process, references, containers, corruption, failed replacement)")
+    print(f"{edition}: save directory and edition isolation, references, corruption and replacement passed")
+
+
+def engine_tests(exe: Path, configuration: str, root: Path):
+    env = dict(os.environ)
+    env["PATH"] = str(ROOT / "build/modern" / configuration) + os.pathsep + env["PATH"]
+    sentinel = b"original, untouched"
+    legacy = ("SAVE0001.SAV", "AUTOSAVE.sav", "SAVEGAME.NET", "coopsave.ini", "RandMap.Sed", "SAVE0001.SED")
+    for name in legacy:
+        (root / name).write_bytes(sentinel)
+    caches = [root / "rmcache", *(root / "Saves" / e / "rmcache" for e in EDITIONS)]
+    counts = [71] * len(caches)
+    for cache in caches:
+        cache.mkdir(parents=True)
+        for i in range(71):
+            (cache / f"{i:08x}.mmp").touch()
+    for mode in ("write", "read"):
+        for index, edition in enumerate(EDITIONS, 1):
+            subprocess.run([exe, mode, "-" + edition], cwd=root, env=env, check=True, timeout=30)
+            if mode == "read":
+                counts[index] = 70
+            if counts != [len(list(cache.glob("*.mmp"))) for cache in caches]:
+                raise AssertionError(f"{edition}: cleaned the wrong preview cache")
+            if any((root / name).read_bytes() != sentinel for name in legacy):
+                raise AssertionError(f"{edition}: modified a legacy file")
+            if any(root.rglob("*.tmp")):
+                raise AssertionError(f"{edition}: failed to clean up a temporary file")
+    print("Game object saves, co-op campaigns, map seeds and preview cache isolation passed")
 
 
 if __name__ == "__main__":
@@ -106,12 +158,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     binary = args.exe.resolve() if args.exe else build()
     with tempfile.TemporaryDirectory(prefix="roundtrip-", dir=binary.parent) as tmp:
-        tests(binary, Path(tmp))
+        for edition in EDITIONS:
+            tests(binary, Path(tmp), edition)
     if args.engine:
         fields = build(engine=True, configuration=args.configuration)
-        env = dict(os.environ)
-        env["PATH"] = str(ROOT / "build/modern" / args.configuration) + os.pathsep + env["PATH"]
         with tempfile.TemporaryDirectory(prefix="fields-", dir=fields.parent) as tmp:
-            for mode in ("write", "read"):
-                subprocess.run([fields, mode], cwd=tmp, env=env, check=True, timeout=30)
-        print("Game save writer and cross-process game object tests passed")
+            engine_tests(fields, args.configuration, Path(tmp))

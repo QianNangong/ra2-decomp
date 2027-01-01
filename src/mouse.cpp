@@ -5,6 +5,7 @@
 
 
 #include "always.h"
+#include "game_edition.h"
 #include "savefields.h"
 #include "geometry.h"
 #include "mouse.h"
@@ -196,7 +197,24 @@ void MouseClass::AI(KeyNumType &input, Point2D const & xy)
 void MouseClass::One_Time(void)
 {
 	BASECLASS::One_Time();
-	MouseShapes = (ShapeSet const *)FileSystem::LoadWholeFileEx("MOUSE.SHA", MouseShapesLoaded);
+	if (Edition::IsRA2()) {
+		// In 1.006 these actions use the first frame of their strip.
+		const MouseType stationary[] = {
+			MOUSE_UNNAMED_FRAME_191, MOUSE_UNNAMED_FRAME_199, MOUSE_IVAN_BOMB,
+			MOUSE_PARA_DROP, MOUSE_IRON_CURTAIN, MOUSE_CHRONOSPHERE
+		};
+		for (auto mouse : stationary) MouseControl[mouse].FrameRate = 0;
+
+		// Only YR gives these actions a separate cursor over the radar.
+		const MouseType full_size[] = {
+			MOUSE_PARA_DROP, MOUSE_LIGHTNING_STORM, MOUSE_NUCLEAR_BOMB, MOUSE_ATTACK_MOVE
+		};
+		for (auto mouse : full_size) {
+			MouseControl[mouse].SmallFrame = -1;
+			MouseControl[mouse].SmallFrameCount = -1;
+		}
+	}
+	MouseShapes = (ShapeSet const *)FileSystem::LoadWholeFileEx(Edition::Select("MOUSE.SHP", "MOUSE.SHA"), MouseShapesLoaded);
 }
 
 // FUNCTION: GAMEMD 0x005BDF50
@@ -552,8 +570,8 @@ MouseClass::MouseStruct MouseClass::MouseControl[MOUSE_COUNT] = {
 	{150, 20, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_GREPAIR
 	{170, 20, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_REPAIR
 	{190, 1, 0, -1, -1, HSCNR, HSCNR},	// MOUSE_NO_REPAIR
-	{191, 7, 4, -1, -1, HSCNR, HSCNR},
-	{199, 5, 4, -1, -1, HSCNR, HSCNR},
+	{191, 7, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_UNNAMED_FRAME_191
+	{199, 5, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_UNNAMED_FRAME_199
 	{204, 5, 4, -1, -1, HSCNR, HSCNR},	// MOUSE_IVAN_BOMB
 	{209, 5, 0, -1, -1, HSCNR, HSCNR},
 	{214, 5, 0, -1, -1, HSCNR, HSCNR},

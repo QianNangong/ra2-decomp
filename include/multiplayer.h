@@ -120,3 +120,5 @@ class MultiplayerGameMode
 		bool wolClanTourney;
 		bool MustAlly;
 };
+
+DynamicVectorClass<MultiplayerGameMode *> & Game_Modes(void);

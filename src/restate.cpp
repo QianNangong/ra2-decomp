@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "keyboard.h"
 #include "_keyboar.h"
 #include "rect.h"
@@ -51,7 +52,6 @@ extern bool ScenarioActive;
 // _$E54
 
 extern bool IgnoreInput;
-char * MissionININame = "MISSIONMD.INI";
 char * BriefingKey = "Briefing";
 wchar_t const * RestateText;
 
@@ -77,7 +77,7 @@ void __fastcall Restate_Mission(ScenarioClass * scen)
 	CCFileClass file;
 	CCINIClass ini;
 	file.Close();
-	file.Set_Name(MissionININame);
+	file.Set_Name(Edition::Select("MISSION.INI", "MISSIONMD.INI"));
 	if (file.Is_Available()) {
 		ini.Load(file, false, false);
 		char const * section = scen->ScenarioName;

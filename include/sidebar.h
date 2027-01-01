@@ -26,6 +26,8 @@ class SidebarClass : public PowerClass
 		typedef PowerClass BASECLASS;
 
 	public:
+		static bool Show_Observer_Sidebar();
+
 		virtual HRESULT Load(IStream * stream) override;
 		virtual HRESULT Save(IStream * stream) override;
 

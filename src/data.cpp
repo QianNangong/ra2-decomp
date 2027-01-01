@@ -5,6 +5,7 @@
 
 #include "always.h"
 #include "data.h"
+#include "resources/edition_resources.h"
 #include "abuffer.h"
 #include "ccfile.h"
 #include "filesystem.h"
@@ -106,6 +107,7 @@ int FUN_004A3B30(void)
 // FUNCTION: GAMEMD 0x004A3B40
 void const * Fetch_Resource(LPCSTR resname, LPCSTR restype)
 {
+	if (restype == RT_DIALOG) resname = EditionResources::Dialog(LanguageResources, resname);
 	HRSRC handle = FindResource(LanguageResources, resname, restype);
 	if (handle == NULL) {
 		return(NULL);

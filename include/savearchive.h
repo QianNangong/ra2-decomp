@@ -21,7 +21,7 @@ void TraceFailure(const char *where, HRESULT hr);
 #endif
 
 // The version describes fields on disk. Bump it when their meaning, order or width changes.
-constexpr unsigned Version = 0x0200000c;
+constexpr unsigned Version = 0x0200000f;
 constexpr int MaxEntries = 1024 * 1024;
 
 // All game serializers operate synchronously on one sequential stream. A failed

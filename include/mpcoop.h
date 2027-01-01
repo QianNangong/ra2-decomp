@@ -69,6 +69,9 @@ class MPCooperative : public MultiplayerGameMode
 		void Refresh_Player_Sides(HWND dialog);
 		void Show_Campaign_Controls(HWND dialog, bool show);
 		bool New_Campaign(void);
+		int CampaignScenarioIndex() const;
+		bool PrepareRematchAI(int scenario);
+		static int ScoreDifficulty(int campaign);
 		int Pick_Start_Position(int house, DynamicVectorClass<Cell> * coords, unsigned char * satisfied);
 		virtual int RandomHumanCountryIndex(void) override;
 		virtual int RandomAICountryIndex(void) override;
@@ -112,6 +115,7 @@ class MPCooperative : public MultiplayerGameMode
 		DynamicVectorClass<int> HouseChoices[MAX_PLAYERS];
 		DynamicVectorClass<int> ColorChoices[MAX_PLAYERS];
 		DynamicVectorClass<CoopCampaignClass *> Campaigns;
+		DynamicVectorClass<int> CampaignRows;
 		int CampaignIndex;
 		bool PlayersChanged;
 };

@@ -813,8 +813,8 @@ void EventClass::Execute(void)
 
 		case SAVEGAME:
 			if (Session.Type == GAME_IPX) {
-				// Logic for this frame has run, but later commands in DoList
-				// have not. Save the next complete frame in Main_Loop.
+				// The network queue assigns a shared save frame after all
+				// orders already in transit have had time to execute.
 				PendingLanSave = true;
 				break;
 			}

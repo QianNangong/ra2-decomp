@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 
 namespace WorldDominationTour {
 	class Map;
@@ -479,7 +480,7 @@ inline void Rewind(RECT_ITER & it, RECT_LIST & list);
 void __fastcall Write_Map_INI(Wstring const & map_name, Wstring const & pcx_file_name)
 {
 	CDFileClass ifile;
-	ifile.Open("WDTMapMD.ini", FileClass::READ);
+	ifile.Open(Edition::Select("WDTMap.ini", "WDTMapMD.ini"), FileClass::READ);
 	INIClass ini;
 	ini.Load(ifile);
 	ifile.Close();
@@ -552,7 +553,7 @@ void __fastcall Write_Map_INI(Wstring const & map_name, Wstring const & pcx_file
 		ci++;
 	}
 
-	ifile.Open("WDTMapMD.ini", FileClass::WRITE);
+	ifile.Open(Edition::Select("WDTMap.ini", "WDTMapMD.ini"), FileClass::WRITE);
 	ini.Save(ifile);
 	ifile.Open("..\\code\\wdtmapMD.ini", FileClass::WRITE);
 	ini.Save(ifile);

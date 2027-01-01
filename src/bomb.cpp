@@ -158,12 +158,13 @@ BOOL BombClass::Is_Death_Bomb(void) const
 int BombClass::Get_Current_Flicker_Frame(void) const
 {
 	if (DeathBomb == TRUE) return(12);
-	int rate = Rule->IvanIconFlickerRate;
-	int stage = (::Frame - PlantingFrame) / (Rule->IvanTimedDelay / 6);
-	stage *= 2;
-	if (::Frame % (rate * 2) >= rate) stage++;
-	if (stage >= 12) stage = 11;
-	return(stage);
+	// BOMBCURS has six pairs of timed frames and one death-bomb frame.
+	// A short fuse can last fewer ticks than there are pairs.
+	const int ticks = MAX(1, Rule->IvanTimedDelay / 6);
+	const int pair = MAX(0, ::Frame - PlantingFrame) / ticks;
+	if (pair >= 6) return 11;
+	const int rate = Rule->IvanIconFlickerRate;
+	return pair * 2 + (rate > 0 ? (::Frame / rate) & 1 : 0);
 }
 
 // FUNCTION: GAMEMD 0x00438A70

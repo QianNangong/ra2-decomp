@@ -39,6 +39,7 @@ class MouseClass: public ScrollClass
 		int Get_Mouse_Start_Frame(MouseType mouse, bool wsmall) const;
 		int Get_Mouse_Start_Frame(MouseType mouse) const;
 		int Get_Mouse_Frame_Count(MouseType mouse) const;
+		int Get_Mouse_Frame_Rate(MouseType mouse) const {return MouseControl[mouse].FrameRate;}
 
 		friend class TacticalClass;
 

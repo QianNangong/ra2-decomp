@@ -162,12 +162,13 @@ bool MapSelect::Advance_Progression(ScenarioClass * scen, Wstring const & map_na
 
 		if (selection != NULL) {
 			MapStage * sel_stage = Choices.Find_Stage_By_Name(selection->Get_Stage_Label());
+			if (!sel_stage) continue;
 			Wstring name = sel_stage->Get_Scenario_Name();
 			name.toLower();
 			Wstring wanted = map_name;
 			wanted.toLower();
 
-			if (sel_stage != NULL && name == wanted) {
+			if (name == wanted) {
 				scen->Set_Scenario_Name(sel_stage->Get_Scenario_Name().text());
 				scen->Stage = Choices.Get_Stage_ID(sel_stage);
 				break;
@@ -189,18 +190,30 @@ bool MapSelect::SetNextScenario(ScenarioClass * scen)
 	ScenarioClass::WasGameSaved = false;
 
 	MapStage * stage = Choices.Find_Stage_By_Scenario(scen->ScenarioName);
+	if (!stage) {
+		Deinit();
+		return false;
+	}
 
 	DebugString("MapSelect: Stage: %s\n", stage->Get_Stage_Label().c_str());
 
 	if (stage->Get_Map_VQ_Name() != NULL) {
 		Theme.Play_Song(Theme.From_Name("LOADING"));
 
+		if (!stage->Get_Selection_Count() || !stage->Get_Selection(0)) {
+			Deinit();
+			return false;
+		}
 		char const * label = stage->Get_Selection(0)->Get_Stage_Label().text();
 
 		if (label != NULL) {
 			DebugString("Selected %s\n", label);
 
 			MapStage * next = Choices.Find_Stage_By_Name(label);
+			if (!next) {
+				Deinit();
+				return false;
+			}
 			Wstring name = next->Get_Scenario_Name();
 
 			if (name.length() != 0) {

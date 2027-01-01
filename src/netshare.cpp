@@ -4,10 +4,16 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "lobby_edition.h"
+#include "coopmaps.hh"
+#include "ini_text.h"
+#include <climits>
 #include "rect.h"
 #include "fastmath.h"
 #include "firewall.h"
 #include "geometry.h"
+#include "savepath.h"
 #include "netshare.h"
 #ifdef RA2_GAME_TESTS
 #include "../tests/game_driver.h"
@@ -643,9 +649,9 @@ void PumpGameopts(bool force, bool now)
 	static int _last_unit_count = -1;
 	static bool _last_scenario_is_official = true;
 	static unsigned int _last_scenario_file_length = -1;
-	static wchar_t _last_scenario_description[DESCRIP_MAX];
-	static char _last_scenario_file_name[14];
-	static char _last_scenario_digest[33];
+	static wchar_t _last_scenario_description[ARRAY_SIZE(Session.Options.ScenarioDescription)];
+	static char _last_scenario_file_name[sizeof(Session.ScenarioFileName)];
+	static char _last_scenario_digest[sizeof(Session.ScenarioDigest)];
 
 	bool do_pump = false;
 	bool it_is_time = false;
@@ -689,13 +695,10 @@ void PumpGameopts(bool force, bool now)
 		if (_last_mcv_redeploy != Session.Options.MCVRedeploy) do_pump = true;
 		if (_last_crates != Session.Options.Goodies) do_pump = true;
 
-		_last_scenario_description[43] = 0;
 		if (wcsicmp(_last_scenario_description, Session.Options.ScenarioDescription)) do_pump = true;
 
-		_last_scenario_file_name[13] = 0;
 		if (stricmp(_last_scenario_file_name, Session.ScenarioFileName)) do_pump = true;
 
-		_last_scenario_digest[32] = 0;
 		if (stricmp(_last_scenario_digest, Session.ScenarioDigest)) do_pump = true;
 
 		if (_last_scenario_file_length != Session.ScenarioFileLength) do_pump = true;
@@ -793,7 +796,8 @@ void SendPublicGameopts(char const * options)
 		memset(&packet, 0, sizeof(packet));
 		packet.Command = NET_PUB_GAMEOPT;
 		strcpy(packet.Name, Session.Handle);
-		strcpy(packet.Options.Buf, options);
+		if (!options || !*options || strlen(options) >= sizeof(packet.Options.Buf)) return;
+		strcpy_s(packet.Options.Buf, options);
 		packet.Options.Color = Session.PrefColor;
 		packet.Options.NameCRC = Compute_Name_CRC_W(Session.GameName);
 		for (int i = 1; i < Session.Players.Count(); i++) {
@@ -818,9 +822,10 @@ void SendPrivateGameopts(char const * player, char const * options)
 		memset(&packet, 0, sizeof(packet));
 		packet.Command = NET_PRIV_GAMEOPT;
 		strcpy(packet.Name, Session.Handle);
-		strcpy(packet.Options.Buf, options);
-		Session.GPacket.Options.Color = Session.Chosen_Color();
-		Session.GPacket.Options.NameCRC = Compute_Name_CRC_W(Session.GameName);
+		if (!options || !*options || strlen(options) >= sizeof(packet.Options.Buf)) return;
+		strcpy_s(packet.Options.Buf, options);
+		packet.Options.Color = Session.Chosen_Color();
+		packet.Options.NameCRC = Compute_Name_CRC_W(Session.GameName);
 		for (int i = 1; i < Session.Players.Count(); i++) {
 			if (stricmp(Wide_To_Narrow(Session.Players[i]->Name), player) == 0) {
 				DebugString("Sending private game options to %ls\n", Session.Players[i]);
@@ -912,7 +917,6 @@ bool Is_Matchmaking_Session(void);
 int __fastcall Assign_House_And_Color(Wstring const & who, int country, int color, int start, int team);
 void __fastcall Leave_Channel_With_Message(HWND window);
 int __fastcall Net2SetHouseAndColor(char * who, int house, int color, int start, int team);
-int Game_Mode_Total(void);
 void __fastcall Set_Start_Entry_Count(int count);
 void __fastcall Fill_Start_Combos(HWND dialog);
 void __fastcall Fill_Team_Combos(HWND dialog);
@@ -949,13 +953,33 @@ int Find_First_Player_Slot(void);
 int __fastcall Slot_Control_Id(int slot);
 bool __fastcall Is_Real_Player(NodeNameType * slot);
 
-static inline void AI_Slot_String(char * buffer)
+static void Decode_Campaign_Settings(const char *payload)
 {
-	buffer[0] = 0;
-	for (int s = 0; s < ARRAY_SIZE(Session.Options.AISlots.Countries); s++) {
-		char text[12];
-		sprintf(text, "%d,%d,%d,", Session.Options.AISlots.Countries[s], Session.Options.AISlots.Starts[s], Session.Options.AISlots.Allies[s]);
-		strcat(buffer, text);
+	IniText::Tokens fields(payload);
+	int campaign, stage, elapsed;
+	if (!fields.Integer(campaign) || !fields.Integer(stage) || !fields.Integer(elapsed)) return;
+	// Host sends its own statistics first. Each peer keeps its local player in slot zero.
+	MPlayerScoreType stats[2]{};
+	for (int i = 1; i >= 0; --i) {
+		if (!fields.Integer(stats[i].Kills[0]) || !fields.Integer(stats[i].Built[0]) ||
+			!fields.Integer(stats[i].Lost[0]) || !fields.Integer(stats[i].Score[0])) return;
+	}
+	DynamicVectorClass<int> picks;
+	for (;;) {
+		int pick;
+		if (!fields.Integer(pick)) return;
+		if (pick == -1) break;
+		if (pick < 0 || pick >= COOP_MAPS_PER_STAGE || picks.Count() == CHAR_MAX) return;
+		picks.Add(pick);
+	}
+	const char *host = fields.Next();
+	const char *guest = fields.Next();
+	if (!host || !guest || fields.Next() || stage < 0 || stage >= picks.Count()) return;
+	for (int m = 0; m < Game_Modes().Count(); ++m) {
+		auto *mode = Game_Modes()[m];
+		if (mode->IsCampaignMode() && mode->SetCampaignInfo(campaign, picks, host, guest)) {
+			mode->AddCampaignScore(stage, elapsed, (unsigned)stats);
+		}
 	}
 }
 
@@ -973,8 +997,12 @@ bool DecodePubGameopt(char * options, char * name)
 	static bool _last_crates = false;
 
 	bool do_decode = false;
-	char old_ai[84];
-	char new_ai[84];
+	const bool lan_game = Session.Type == GAME_IPX;
+	const bool retail_lan = lan_game && Edition::IsRA2();
+	if (!options || !*options) return false;
+	// Only the host publishes the room configuration. Peers report map and ready status.
+	if (lan_game && *options != 'A' && *options != 'K' &&
+		stricmp(name, Wide_To_Narrow(Session.GameName)) != 0) return false;
 
 	char * string = strdup(options);
 	char * token = string;
@@ -1054,7 +1082,7 @@ bool DecodePubGameopt(char * options, char * name)
 				if (token) celly[i] = atol(token);
 			}
 
-			if (token && Scen) {
+			if (token && Scen && unsigned(count) <= MAX_PLAYERS) {
 				Scen->Width = width;
 				Scen->Height = height;
 				Scen->StartX = startx;
@@ -1079,6 +1107,10 @@ bool DecodePubGameopt(char * options, char * name)
 					free(string);
 					return(false);
 				}
+			}
+			if (token[1] < '0' || token[1] > '8' || token[2]) {
+				free(string);
+				return false;
 			}
 			int old = LobbyObserverSlot;
 			LobbyObserverSlot = (token[1] == '8') ? -1 : token[1] - '0';
@@ -1124,7 +1156,7 @@ bool DecodePubGameopt(char * options, char * name)
 			free(string);
 			return(false);
 		} else if (*token == 'A') {
-			int status = atol(&token[1]);
+			int status = token[1] == '1' && !token[2];
 			if (g_pChat != NULL) {
 				SetPlayerAccepted(name, status);
 			} else {
@@ -1140,68 +1172,15 @@ bool DecodePubGameopt(char * options, char * name)
 			}
 			if (string[1] == '0') {
 				DebugString("@@@@ Decoding cooperative campaign game options %s\n", options);
-				int index = -1;
-				DynamicVectorClass<int> picks;
-				int b = 0;
-				int a = 0;
-				MPlayerScoreType stats[2];
-
-				token = strtok(string + 2, ",");
-				if (token) index = atol(token);
-				token = strtok(NULL, ",");
-				if (token) a = atol(token);
-				token = strtok(NULL, ",");
-				if (token) b = atol(token);
-				token = strtok(NULL, ",");
-				if (token) stats[1].Kills[0] = atol(token);
-				token = strtok(NULL, ",");
-				if (token) stats[1].Built[0] = atol(token);
-				token = strtok(NULL, ",");
-				if (token) stats[1].Lost[0] = atol(token);
-				token = strtok(NULL, ",");
-				if (token) stats[1].Score[0] = atol(token);
-				token = strtok(NULL, ",");
-				if (token) stats[0].Kills[0] = atol(token);
-				token = strtok(NULL, ",");
-				if (token) stats[0].Built[0] = atol(token);
-				token = strtok(NULL, ",");
-				if (token) stats[0].Lost[0] = atol(token);
-				token = strtok(NULL, ",");
-				if (token) stats[0].Score[0] = atol(token);
-
-				for (int i = 0; i < 10; i++) {
-					token = strtok(NULL, ",");
-					if (token == NULL) break;
-					int pick = atol(token);
-					if (pick < 0) break;
-					picks.Add(pick);
-				}
-
-				char * map = strtok(NULL, ",");
-				char * mapname = strtok(NULL, ",");
-				if (map == NULL || mapname == NULL) {
+				Decode_Campaign_Settings(string + 2);
+			} else {
+				DebugString("@@@@ Decoding cooperative campaign game options %s\n", options);
+				if (length < 3) {
 					free(string);
 					return(false);
 				}
-				for (int m = 0; m <= Game_Mode_Total(); m++) {
-					if (MultiplayerGameMode::Get(m) != NULL) {
-						DebugString("Setting Campaign info for Mode %d: %s\n", m, Wide_To_Narrow(MultiplayerGameMode::Get(m)->UIName.text()));
-						if (MultiplayerGameMode::Get(m)->SetCampaignInfo(index, picks, map, mapname)) {
-							MultiplayerGameMode::Get(m)->AddCampaignScore(a, b, (unsigned)stats);
-						}
-					}
-				}
-			} else {
-				DebugString("@@@@ Decoding cooperative campaign game options %s\n", options);
-				for (int m = 0; m <= Game_Mode_Total(); m++) {
-					if (MultiplayerGameMode::Get(m) != NULL) {
-						DebugString("Handling Campaign info for Mode %d: %s\n", m, Wide_To_Narrow(MultiplayerGameMode::Get(m)->UIName.text()));
-						if (length < 3) {
-							free(string);
-							return(false);
-						}
-						MultiplayerGameMode::Get(m)->DecodeCampaignOptions(string[1] - '0', (unsigned)&string[2]);
-					}
+				for (int m = 0; m < Game_Modes().Count(); ++m) {
+					Game_Modes()[m]->DecodeCampaignOptions(string[1] - '0', (unsigned)&string[2]);
 				}
 			}
 			free(string);
@@ -1312,75 +1291,97 @@ bool DecodePubGameopt(char * options, char * name)
 		}
 		DebugString("Decoding game options %s\n", options);
 
-		token = strtok(token, ",");
+		char *cursor = nullptr;
+		token = strtok_s(token, ",", &cursor);
 		if (token) Seed = atol(token);
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Options.GameSpeed = atol(token);
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Session.Options.GameSpeed = atol(token);
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Session.Options.Credits = atol(token);
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Session.Options.UnitCount = atol(token);
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Session.Options.ShortGame = atol(token) != 0;
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Session.Options.SWAllowed = atol(token) != 0;
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Session.Options.BuildOffAlly = atol(token) != 0;
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Session.Options.MCVRedeploy = atoi(token) != 0;
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) Session.Options.Goodies = atoi(token) != 0;
-		token = strtok(NULL, ",");
-		if (token) Session.Options.MPModeIndex = atol(token);
-		token = strtok(NULL, ",");
-		if (token == NULL) {
+		token = strtok_s(NULL, ",", &cursor);
+		if (!token || (lan_game && !MultiplayerGameMode::Get(atol(token)))) {
 			free(string);
-			return(false);
+			return false;
 		}
-		Options.CampDifficulty = atol(token);
+		Session.Options.MPModeIndex = atol(token);
+		if (!retail_lan) {
+			token = strtok_s(NULL, ",", &cursor);
+			if (!token) {
+				free(string);
+				return false;
+			}
+			Options.CampDifficulty = atol(token);
+		}
 
 		bool same_scenario = true;
-		char * scenario_description = strtok(NULL, ",");
+		char * scenario_description = strtok_s(NULL, ",", &cursor);
+		if (!scenario_description) {
+			free(string);
+			return false;
+		}
 		WideWstring description = (Session.Type == GAME_INTERNET && Is_Matchmaking_Session()) ? WideWstring(L"") : Wide_From_7_Bit(scenario_description);
 
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		int old_max = Session.ScenarioMaxPlayers;
 		if (token) {
 			Session.ScenarioMaxPlayers = atoi(token);
+			if (Session.ScenarioMaxPlayers < 1 || Session.ScenarioMaxPlayers > MAX_PLAYERS) {
+				free(string);
+				return false;
+			}
 			if (Session.ScenarioMaxPlayers != old_max) same_scenario = false;
 		}
 
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		bool old_official = Session.ScenarioIsOfficial;
 		if (token) {
 			Session.ScenarioIsOfficial = atoi(token) != 0;
 			if (Session.ScenarioIsOfficial != old_official) same_scenario = false;
 		}
 
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		unsigned int old_length = Session.ScenarioFileLength;
 		if (token) {
 			Session.ScenarioFileLength = atoi(token);
 			if (Session.ScenarioFileLength != old_length) same_scenario = false;
 		}
 
-		token = strtok(NULL, ",");
+		token = strtok_s(NULL, ",", &cursor);
 		if (token) {
+			if (lan_game) Lobby::DecodeField(token);
 			if (stricmp(Session.ScenarioFileName, token) != 0) {
 				same_scenario = false;
 			}
-			strncpy(Session.ScenarioFileName, token, sizeof(Session.ScenarioFileName));
-			strcpy(Scen->ScenarioName, Session.ScenarioFileName);
+			if ((lan_game && Lobby::IsOtherEditionMap(token)) ||
+				strlen(token) >= sizeof(Session.ScenarioFileName) || strlen(token) >= sizeof(Scen->ScenarioName)) {
+				free(string);
+				return false;
+			}
+			strcpy_s(Session.ScenarioFileName, token);
+			strcpy_s(Scen->ScenarioName, token);
 		}
 
-		char * digest = strtok(NULL, ":");
+		char * digest = strtok_s(NULL, ":", &cursor);
 		if (digest) {
+			if (lan_game) Lobby::DecodeField(digest);
 			if (strcmp(Session.ScenarioDigest, digest) != 0) {
 				same_scenario = false;
 			}
-			strncpy(Session.ScenarioDigest, digest, sizeof(Session.ScenarioDigest) - 1);
+			strncpy_s(Session.ScenarioDigest, digest, _TRUNCATE);
 		}
 
 		MultiplayerGameMode * mode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
@@ -1398,21 +1399,21 @@ bool DecodePubGameopt(char * options, char * name)
 			for (int i = 0; i < Session.Scenarios.Count(); i++) {
 				MultiMission * scenario = Session.Scenarios[i];
 				if (stricmp(Session.ScenarioFileName, scenario->Get_Filename()) == 0) {
-					CCFileClass file(scenario->Get_Filename());
+					CCFileClass file(save::MapFile(scenario->Get_Filename()).c_str());
 					if (file.Is_Available() && file.Size() == Session.ScenarioFileLength) {
 						INIClass ini;
 						ini.Load(file);
 						char scenario_digest[32];
-						ini.Get_String("Digest", "1", "No digest here mate. Nope.", scenario_digest, sizeof(scenario_digest));
+						ini.Get_String("Digest", "1", "No Digest", scenario_digest, sizeof(scenario_digest));
 						if (Session.ScenarioDigest[0] == 0 || strcmp(Session.ScenarioDigest, scenario_digest) == 0) {
-							wcscpy(Session.Options.ScenarioDescription, scenario->Description());
+							wcsncpy_s(Session.Options.ScenarioDescription, scenario->Description(), _TRUNCATE);
 							found = true;
 						}
 					}
 				}
 			}
 			if (!found && description.length() > 0) {
-				wcscpy(Session.Options.ScenarioDescription, description.get());
+				wcsncpy_s(Session.Options.ScenarioDescription, description.get(), _TRUNCATE);
 			}
 			if (Session.MPGameMode != NULL) {
 				Session.MPGameMode->RequestPlayerRefresh();
@@ -1486,30 +1487,34 @@ bool DecodePubGameopt(char * options, char * name)
 		}
 
 		unsigned int address = 0;
-		token = strtok(NULL, ",:");
+		token = strtok_s(NULL, ",:", &cursor);
 		while (token != NULL) {
 			char * handle = token;
 			if (strcmp(handle, "@") == 0) break;
+			if (lan_game) Lobby::DecodeField(handle);
 
-			token = strtok(NULL, ",:");
+			token = strtok_s(NULL, ",:", &cursor);
 			if (token == NULL) break;
 			int house = atol(token);
 
-			token = strtok(NULL, ",:");
+			token = strtok_s(NULL, ",:", &cursor);
 			if (token == NULL) break;
 			int color = atol(token);
 
-			token = strtok(NULL, ",:");
-			if (token == NULL) break;
-			int start = atol(token);
-
-			token = strtok(NULL, ",:");
-			if (token == NULL) break;
-			int team = atol(token);
-
-			token = strtok(NULL, ",:");
-			if (token == NULL) break;
-			sscanf(token, "%X", &address);
+			int start = LOBBY_RANDOM, team = LOBBY_RANDOM;
+			if (!retail_lan) {
+				token = strtok_s(NULL, ",:", &cursor);
+				if (token == NULL) break;
+				start = atol(token);
+				token = strtok_s(NULL, ",:", &cursor);
+				if (token == NULL) break;
+				team = atol(token);
+			}
+			if (!lan_game) {
+				token = strtok_s(NULL, ",:", &cursor);
+				if (token == NULL) break;
+				sscanf(token, "%X", &address);
+			}
 
 			if (address != 0 && Session.Type == GAME_INTERNET) {
 				int i;
@@ -1520,12 +1525,12 @@ bool DecodePubGameopt(char * options, char * name)
 						memset(node, 0, sizeof(node));
 						*(unsigned long *)node = address;
 						Session.PlayerLocalAddress[i].Set_Address((unsigned char *)&net, node, 0);
-						token = strtok(NULL, ",:");
+						token = strtok_s(NULL, ",:", &cursor);
 						if (token) {
 							unsigned int value;
 							sscanf(token, "%X", &value);
 							Session.PlayerFirewall[i] = value;
-							token = strtok(NULL, ",:");
+							token = strtok_s(NULL, ",:", &cursor);
 							if (token) {
 								unsigned int port;
 								sscanf(token, "%X", &port);
@@ -1536,12 +1541,12 @@ bool DecodePubGameopt(char * options, char * name)
 					}
 				}
 				if (i == MAX_PLAYERS) {
-					strtok(NULL, ",:");
-					strtok(NULL, ",:");
+					strtok_s(NULL, ",:", &cursor);
+					strtok_s(NULL, ",:", &cursor);
 				}
-			} else {
-				strtok(NULL, ",:");
-				strtok(NULL, ",:");
+			} else if (!lan_game) {
+				strtok_s(NULL, ",:", &cursor);
+				strtok_s(NULL, ",:", &cursor);
 			}
 
 			IsColorChangePending = true;
@@ -1560,34 +1565,40 @@ bool DecodePubGameopt(char * options, char * name)
 				g_pChat == NULL && Net2SetHouseAndColor(handle, house, color, start, team)) {
 				do_decode = true;
 			}
-			token = strtok(NULL, ",:");
+			token = strtok_s(NULL, ",:", &cursor);
 		}
 
-		AI_Slot_String(old_ai);
+		// LAN omits trailing empty slots. Start from an empty table so
+		// removing the last AI cannot leave a stale opponent on the guest.
+		AISlotsType slots;
+		memset(&slots, -1, sizeof(slots));
 		int ai_players = 0;
-		for (int k = 0; k < ARRAY_SIZE(Session.Options.AISlots.Difficulties); k++) {
-			token = strtok(NULL, ",:");
-			if (token == NULL) break;
-			Session.Options.AISlots.Difficulties[k] = atol(token);
-			token = strtok(NULL, ",:");
-			if (token == NULL) break;
-			Session.Options.AISlots.Countries[k] = atol(token);
-			token = strtok(NULL, ",:");
-			if (token == NULL) break;
-			Session.Options.AISlots.Colors[k] = atol(token);
-			if (Session.Options.AISlots.Countries[k] != -1) ai_players++;
-			token = strtok(NULL, ",:");
-			if (token == NULL) break;
-			Session.Options.AISlots.Starts[k] = atol(token);
-			token = strtok(NULL, ",:");
-			if (token == NULL) break;
-			Session.Options.AISlots.Allies[k] = atol(token);
+		for (int k = 0; k < MAX_PLAYERS; ++k) {
+			token = strtok_s(NULL, ",:", &cursor);
+			if (!token) break;
+			if (lan_game && !strcmp(token, "-")) continue;
+			slots.Difficulties[k] = atoi(token);
+			token = strtok_s(NULL, ",:", &cursor);
+			if (!token) break;
+			slots.Countries[k] = atoi(token);
+			token = strtok_s(NULL, ",:", &cursor);
+			if (!token) break;
+			slots.Colors[k] = atoi(token);
+			if (!retail_lan) {
+				token = strtok_s(NULL, ",:", &cursor);
+				if (!token) break;
+				slots.Starts[k] = atoi(token);
+				token = strtok_s(NULL, ",:", &cursor);
+				if (!token) break;
+				slots.Allies[k] = atoi(token);
+			} else {
+				slots.Starts[k] = LOBBY_RANDOM;
+			}
+			if (slots.Countries[k] != -1) ++ai_players;
 		}
 		Session.Options.AIPlayers = ai_players;
-		AI_Slot_String(new_ai);
-		if (strcmp(old_ai, new_ai) != 0) {
-			do_decode = true;
-		}
+		if (memcmp(&Session.Options.AISlots, &slots, sizeof(slots)) != 0) do_decode = true;
+		Session.Options.AISlots = slots;
 
 		free(string);
 
@@ -1603,7 +1614,7 @@ bool DecodePubGameopt(char * options, char * name)
 		if (_last_build_off_ally != Session.Options.BuildOffAlly) do_decode = true;
 		if (_last_mcv_redeploy != Session.Options.MCVRedeploy) do_decode = true;
 		if (_last_crates != Session.Options.Goodies) do_decode = true;
-		if (_last_difficulty != Options.CampDifficulty) do_decode = true;
+		if (!retail_lan && _last_difficulty != Options.CampDifficulty) do_decode = true;
 
 		if (!same_scenario || do_decode) {
 			Cancel_Local_Accept();
@@ -1784,7 +1795,7 @@ int RandomMapWaypointCount(int index)
 {
 	char wp[32];
 	if (index >= 0 && index < Session.Scenarios.Count() && Session.Scenarios[index]) {
-		CCFileClass file(Session.Scenarios[index]->Get_Filename());
+		CCFileClass file(save::MapFile(Session.Scenarios[index]->Get_Filename()).c_str());
 
 		INIClass ini;
 		if (!ini.Load(file)) {
@@ -1802,7 +1813,7 @@ int RandomMapWaypointCount(int index)
 
 		if (count == 0) {
 			count = ini.Get_Int("RandomMap", "NumPlayers", 0);
-			if (count == 0) {
+			if (count < 1 || count > MAX_PLAYERS) {
 				count = MAX_PLAYERS;
 			}
 		}
@@ -2135,7 +2146,7 @@ bool Accept_Map_Selection(HWND dialog)
 		index = Find_Map_Index(data);
 	}
 	if (index < 0 || !Session.Scenarios[index]) return false;
-	if (!CCFileClass(Session.Scenarios[index]->Get_Filename()).Require()) return false;
+	if (!CCFileClass(save::MapFile(Session.Scenarios[index]->Get_Filename()).c_str()).Require()) return false;
 
 	HWND list = ScenarioPick;
 	MultiplayerGameMode * previous = Session.MPGameMode;
@@ -2205,7 +2216,18 @@ bool Accept_Map_Selection(HWND dialog)
 	if (mode != NULL) {
 		mode->RequestPlayerRefresh();
 	}
-	mode->ApplyMapSelection();
+	if (!mode->ApplyMapSelection()) {
+		// A listed co-op checkpoint can be removed while the chooser is open.
+		Session.Options.ScenarioIndex = OriginalScenario;
+		if (mode != previous) {
+			mode->DeactivateMode();
+			Session.MPGameMode = previous;
+			Session.Options.MPModeIndex = previous ? previous->MPModeIndex : 0;
+			if (previous) previous->ActivateMode();
+		}
+		Load_Scenario_Info(OriginalScenario, false);
+		return false;
+	}
 	mode->UnfixAlliances();
 
 	WS_Destroy_Dialog(dialog, IDOK);
@@ -2300,12 +2322,12 @@ void Update_Network_Dialog_Preview(HWND win)
 				strcpy(name, Session.ScenarioFileName);
 				strupr(name);
 				DebugString("Checking for file %s in local directory\n", name);
-				if (!Session.ScenarioIsOfficial && strstr(name, ".MPR") != NULL &&
-					strstr(name, ".YRM") != NULL) {
+				if (!Session.ScenarioIsOfficial && Lobby::IsCustomMap(name)) {
 					break;
 				}
 				{
-					RawFileClass file(Session.ScenarioFileName);
+					const save::MapFile path(Session.ScenarioFileName);
+					RawFileClass file(path.c_str());
 					if (file.Is_Available())
 						present = true;
 				}
@@ -2345,7 +2367,7 @@ void Update_Network_Dialog_Preview(HWND win)
 		delete MultiplayerMapPreview;
 		MultiplayerMapPreview = NULL;
 	}
-	bool unavailable = !CCFileClass(Session.ScenarioFileName).Is_Available(true);
+	bool unavailable = !CCFileClass(save::MapFile(Session.ScenarioFileName).c_str()).Is_Available(true);
 	if (!unavailable)
 		MultiplayerMapPreview = new MapPreviewClass;
 	if (MultiplayerMapPreview != NULL) {
@@ -2416,7 +2438,7 @@ static bool Load_Scenario_Info(int index, bool required)
 	}
 
 	if (index < 0 || index >= Session.Scenarios.Count() || !Session.Scenarios[index]) return false;
-	CCFileClass file(Session.Scenarios[index]->Get_Filename());
+	CCFileClass file(save::MapFile(Session.Scenarios[index]->Get_Filename()).c_str());
 	// Browsing the list is optional. Only a confirmed selection should
 	// prompt for missing media, and cancel must preserve the current map.
 	if (!(required ? file.Require() : file.Is_Available(true))) return false;
@@ -2640,8 +2662,8 @@ int CreateRandomMap(void)
 		return(-1);
 	}
 
+	if (!RandomMapGen.SeedData.Save(RANDOM_MAP_FILE_NAME)) return -1;
 	IsRandomMap = true;
-	RandomMapGen.SeedData.Save(RANDOM_MAP_FILE_NAME);
 
 	delete MultiplayerMapPreview;
 	MultiplayerMapPreview = new MapPreviewClass;
@@ -2926,7 +2948,8 @@ void __fastcall Set_Slot_Names(wchar_t * list)
 	if (list[0] == L'\0') {
 		return;
 	}
-	wcscpy(text, list);
+	if (wcslen(list) >= ARRAY_SIZE(text)) return;
+	wcscpy_s(text, list);
 	NodeNameType * obs = LobbyObserverEntry;
 	NodeNameType * wait = LobbyWaitingEntry;
 	NodeNameType * open = LobbyOpenEntry;
@@ -2939,7 +2962,7 @@ void __fastcall Set_Slot_Names(wchar_t * list)
 
 	i = 0;
 	wchar_t * token = wcstok(text, L",");
-	while (token != NULL) {
+	while (token != NULL && i < ARRAY_SIZE(Session.Slots)) {
 		NodeNameType * node;
 		{
 			WideWstring wide(token);
@@ -3301,7 +3324,7 @@ void Clear_Accept_States(void)
 				}
 			}
 		}
-		EnableWindow(GetDlgItem(window, IDC_ACCEPT), TRUE);
+		if (window) EnableWindow(GetDlgItem(window, IDC_ACCEPT), Session.Type != GAME_IPX || LocalPlayerHasMap);
 	}
 	int count = Session.Players.Count();
 	for (int i = 0; i < count; i++) {
@@ -3447,6 +3470,7 @@ void __fastcall Set_Slot_Color(HWND dialog, int combo)
 // FUNCTION: GAMEMD 0x005E9CE0
 void __fastcall Set_Slot_Start(HWND dialog, int combo)
 {
+	if (Edition::IsRA2()) return;
 	int start = Start_Combo_Data(dialog, combo, -1);
 	int slot = Start_Combo_Player(combo);
 	if (slot == Session.LocalSlot) {
@@ -3491,6 +3515,7 @@ void __fastcall Select_Start_Combo(HWND dialog, int id, int value);
 // FUNCTION: GAMEMD 0x005E9DB0
 void __fastcall Set_Slot_Team(HWND dialog, int combo)
 {
+	if (Edition::IsRA2()) return;
 	int value = Team_Combo_Data(dialog, combo, -1);
 	int slot = Team_Combo_Player(combo);
 	if (slot == Session.LocalSlot) {
@@ -3506,6 +3531,7 @@ void __fastcall Set_Slot_Team(HWND dialog, int combo)
 // FUNCTION: GAMEMD 0x005E9E00
 void __fastcall Set_Slot_Teams(HWND dialog)
 {
+	if (Edition::IsRA2()) return;
 	for (int i = 0; i < MAX_PLAYERS; i++) {
 		int combo = Player_Team_Combo_ID(i);
 		int value = Team_Combo_Data(dialog, combo, -1);
@@ -3539,6 +3565,7 @@ void __fastcall Update_Slot_Controls(HWND dialog, int slot, bool enable)
 		item = GetDlgItem(dialog, color);
 		EnableWindow(item, FALSE);
 		ShowWindow(item, SW_HIDE);
+		if (Edition::IsRA2()) return;
 		item = GetDlgItem(dialog, start);
 		EnableWindow(item, FALSE);
 		ShowWindow(item, SW_HIDE);
@@ -3557,24 +3584,23 @@ void __fastcall Update_Slot_Controls(HWND dialog, int slot, bool enable)
 	EnableWindow(countryItem, enable);
 	HWND colorItem = GetDlgItem(dialog, color);
 	EnableWindow(colorItem, enable);
-	HWND startItem = GetDlgItem(dialog, start);
-	EnableWindow(startItem, enable);
-	HWND teamItem = GetDlgItem(dialog, team);
-	if (enable && Session.MPGameMode && !Session.MPGameMode->AlliesAllowed) {
-		EnableWindow(teamItem, FALSE);
-	} else {
-		EnableWindow(teamItem, enable);
-	}
 
 	int limit = Scenario_Slot_Limit(Session.Options.ScenarioIndex);
 	if (!LobbyObserverSlot && limit < MAX_PLAYERS - 1) {
 		limit++;
 	}
-	if (slot < limit || slot == LobbyObserverSlot) {
-		ShowWindow(colorItem, SW_SHOW);
-		ShowWindow(startItem, SW_SHOW);
-		if (Session.Type != GAME_INTERNET || !Is_Current_Channel_Flag_8()) {
-			ShowWindow(teamItem, SW_SHOW);
+	bool visible = slot < limit || slot == LobbyObserverSlot;
+	if (visible) ShowWindow(colorItem, SW_SHOW);
+	if (!Edition::IsRA2()) {
+		HWND startItem = GetDlgItem(dialog, start);
+		HWND teamItem = GetDlgItem(dialog, team);
+		EnableWindow(startItem, enable);
+		EnableWindow(teamItem, enable && (!Session.MPGameMode || Session.MPGameMode->AlliesAllowed));
+		if (visible) {
+			ShowWindow(startItem, SW_SHOW);
+			if (Session.Type != GAME_INTERNET || !Is_Current_Channel_Flag_8()) {
+				ShowWindow(teamItem, SW_SHOW);
+			}
 		}
 	}
 }
@@ -3771,6 +3797,7 @@ int __fastcall Slot_Color(int index)
 // FUNCTION: GAMEMD 0x005EAA10
 int __fastcall Slot_Start(int index)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	NodeNameType * node = Session.Slots[index];
 	if (node && (node == LobbyEasyAIEntry || node == LobbyNormalAIEntry || node == LobbyHardAIEntry)) {
 		return(Session.Options.AISlots.Starts[index]);
@@ -3793,6 +3820,7 @@ int __fastcall Slot_Start(int index)
 // FUNCTION: GAMEMD 0x005EAA70
 int __fastcall Slot_Team(int index)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	NodeNameType * node = Session.Slots[index];
 	if (node && (node == LobbyEasyAIEntry || node == LobbyNormalAIEntry || node == LobbyHardAIEntry)) {
 		return(Session.Options.AISlots.Allies[index]);
@@ -3864,6 +3892,7 @@ void __fastcall Get_Slot_Teams(char * buffer)
 // FUNCTION: GAMEMD 0x005EADA0
 void __fastcall Refresh_Slot_Starts(HWND dialog)
 {
+	if (Edition::IsRA2()) return;
 	for (int i = 0; i < MAX_PLAYERS; i++) {
 		int id = Player_Start_Combo_ID(i);
 		Select_Start_Combo(dialog, id, Slot_Start(i));
@@ -3873,6 +3902,7 @@ void __fastcall Refresh_Slot_Starts(HWND dialog)
 // FUNCTION: GAMEMD 0x005EAE40
 void __fastcall Refresh_Slot_Teams(HWND dialog)
 {
+	if (Edition::IsRA2()) return;
 	for (int i = 0; i < MAX_PLAYERS; i++) {
 		int id = Player_Team_Combo_ID(i);
 		Select_Team_Combo(dialog, id, Slot_Team(i));
@@ -4048,8 +4078,6 @@ void __fastcall Show_Slot_Controls(HWND dialog, int start, int count)
 		HWND flag_item = GetDlgItem(dialog, flag_id);
 		HWND color_item = GetDlgItem(dialog, color_id);
 		HWND side_item = GetDlgItem(dialog, side_id);
-		HWND start_item = GetDlgItem(dialog, start_id);
-		HWND team_item = GetDlgItem(dialog, team_id);
 		NodeNameType * node = Session.Slots[i];
 		bool observer;
 		if (node == LobbyObserverEntry || (node && node != LobbyOpenEntry && node != LobbyClosedEntry && node != LobbyWaitingEntry && node->Slot.ModeTeamIndex == MODE_TEAM_OBSERVER)) {
@@ -4060,15 +4088,11 @@ void __fastcall Show_Slot_Controls(HWND dialog, int start, int count)
 		ShowWindow(label, SW_SHOW);
 		ShowWindow(combo, SW_SHOW);
 		ShowWindow(flag_item, SW_SHOW);
-		if (observer) {
-			ShowWindow(color_item, SW_HIDE);
-			ShowWindow(start_item, SW_HIDE);
-			ShowWindow(team_item, SW_HIDE);
-		} else {
-			ShowWindow(color_item, SW_SHOW);
-			ShowWindow(start_item, SW_SHOW);
-			if (!(Session.Type == GAME_INTERNET && Is_Current_Channel_Flag_8())) {
-				ShowWindow(team_item, SW_SHOW);
+		ShowWindow(color_item, observer ? SW_HIDE : SW_SHOW);
+		if (!Edition::IsRA2()) {
+			ShowWindow(GetDlgItem(dialog, start_id), observer ? SW_HIDE : SW_SHOW);
+			if (observer || Session.Type != GAME_INTERNET || !Is_Current_Channel_Flag_8()) {
+				ShowWindow(GetDlgItem(dialog, team_id), observer ? SW_HIDE : SW_SHOW);
 			}
 		}
 		ShowWindow(side_item, SW_SHOW);
@@ -4131,21 +4155,15 @@ void __fastcall Show_Observer_Slot_Controls(HWND dialog)
 			HWND flag_item = GetDlgItem(dialog, flag_id);
 			HWND color_item = GetDlgItem(dialog, color_id);
 			HWND side_item = GetDlgItem(dialog, side_id);
-			HWND start_item = GetDlgItem(dialog, start_id);
-			HWND team_item = GetDlgItem(dialog, team_id);
 			ShowWindow(label, SW_SHOW);
 			ShowWindow(combo, SW_SHOW);
 			ShowWindow(flag_item, SW_SHOW);
-			if (!observer) {
-				ShowWindow(color_item, SW_SHOW);
-				ShowWindow(start_item, SW_SHOW);
-				if (!(Session.Type == GAME_INTERNET && Is_Current_Channel_Flag_8())) {
-					ShowWindow(team_item, SW_SHOW);
+			ShowWindow(color_item, observer ? SW_HIDE : SW_SHOW);
+			if (!Edition::IsRA2()) {
+				ShowWindow(GetDlgItem(dialog, start_id), observer ? SW_HIDE : SW_SHOW);
+				if (observer || Session.Type != GAME_INTERNET || !Is_Current_Channel_Flag_8()) {
+					ShowWindow(GetDlgItem(dialog, team_id), observer ? SW_HIDE : SW_SHOW);
 				}
-			} else {
-				ShowWindow(color_item, SW_HIDE);
-				ShowWindow(start_item, SW_HIDE);
-				ShowWindow(team_item, SW_HIDE);
 			}
 			ShowWindow(side_item, SW_SHOW);
 		}
@@ -4197,15 +4215,15 @@ void __fastcall Hide_Slot_Controls(HWND dialog, int start)
 			HWND flag_item = GetDlgItem(dialog, flag_id);
 			HWND side_item = GetDlgItem(dialog, side_id);
 			HWND color_item = GetDlgItem(dialog, color_id);
-			HWND start_item = GetDlgItem(dialog, start_id);
-			HWND team_item = GetDlgItem(dialog, team_id);
 			ShowWindow(label, SW_HIDE);
 			ShowWindow(combo, SW_HIDE);
 			ShowWindow(flag_item, SW_HIDE);
 			ShowWindow(side_item, SW_HIDE);
 			ShowWindow(color_item, SW_HIDE);
-			ShowWindow(start_item, SW_HIDE);
-			ShowWindow(team_item, SW_HIDE);
+			if (!Edition::IsRA2()) {
+				ShowWindow(GetDlgItem(dialog, start_id), SW_HIDE);
+				ShowWindow(GetDlgItem(dialog, team_id), SW_HIDE);
+			}
 		}
 	}
 }
@@ -4621,7 +4639,9 @@ void __fastcall Select_Slot_Type(HWND dialog, int id, int kind)
 // FUNCTION: GAMEMD 0x005ED370
 void __fastcall Load_Random_Map_Preview(HWND dialog)
 {
-	if (Session.Scenarios[Session.Options.ScenarioIndex]->Is_Random_Map()) {
+	const int index = Session.Options.ScenarioIndex;
+	if (index < 0 || index >= Session.Scenarios.Count() || !Session.Scenarios[index]) return;
+	if (Session.Scenarios[index]->Is_Random_Map()) {
 		delete MultiplayerMapPreview;
 		MultiplayerMapPreview = new MapPreviewClass;
 		MultiplayerMapPreview->Read_PCX_Preview("RandMap.img");
@@ -4681,19 +4701,18 @@ void __fastcall Save_Lobby_Options(HWND dialog, SessionOptionsClass * out)
 	out->CratesAppear = Session.Options.Goodies;
 }
 
-int Game_Mode_Total(void);
 int Get_Starting_Point_Count(void);
 
 // FUNCTION: GAMEMD 0x005ED5A0
 void __fastcall Load_Lobby_Options(HWND dialog, SessionOptionsClass * opts)
 {
-	if (opts->MPGameMode < 1 || opts->MPGameMode > Game_Mode_Total()) {
-		opts->MPGameMode = First_Game_Mode()->MPModeIndex;
-	}
-	MultiplayerGameMode * mode = MultiplayerGameMode::Get(Session.Options.MPModeIndex = opts->MPGameMode);
+	// Mode IDs come from MPModes[MD].ini and need not be consecutive.
+	if (!opts || !Session.Scenarios.Count()) return;
+	MultiplayerGameMode * mode = MultiplayerGameMode::Get(opts->MPGameMode);
 	if (mode == NULL) {
 		mode = First_Game_Mode();
 	}
+	if (!mode) return;
 	if ((Is_Current_Channel_Tournament() || Is_Current_Channel_Flag_8()) && mode && mode->IsCooperative()) {
 		Session.Options.MPModeIndex = opts->MPGameMode = First_Game_Mode()->MPModeIndex;
 		mode = Get_Current_Game_Mode();
@@ -4723,6 +4742,7 @@ void __fastcall Load_Lobby_Options(HWND dialog, SessionOptionsClass * opts)
 			Session.Options.MPModeIndex = mode->MPModeIndex;
 			index = mode->FirstValidMapIndex();
 		}
+		if (index == -1) return;
 		opts->ScenIndex = index;
 		Session.Options.ScenarioIndex = index;
 		Set_Scenario_Info_From_Index(index);
@@ -4784,12 +4804,12 @@ void __fastcall Load_Lobby_Options(HWND dialog, SessionOptionsClass * opts)
 			Select_Team_Combo(dialog, team_id, Session.MPGameMode->DefaultTeam());
 			HWND country_box = GetDlgItem(dialog, country_id);
 			HWND color_box = GetDlgItem(dialog, color_id);
-			HWND start_box = GetDlgItem(dialog, start_id);
-			HWND team_box = GetDlgItem(dialog, team_id);
 			EnableWindow(country_box, FALSE);
 			EnableWindow(color_box, FALSE);
-			EnableWindow(start_box, FALSE);
-			EnableWindow(team_box, FALSE);
+			if (!Edition::IsRA2()) {
+				EnableWindow(GetDlgItem(dialog, start_id), FALSE);
+				EnableWindow(GetDlgItem(dialog, team_id), FALSE);
+			}
 		} else if (kind == SLOT_KIND_OBSERVER) {
 			Select_Side_Combo(dialog, country_id, LOBBY_OBSERVER);
 			Select_Color_Combo(dialog, color_id, LOBBY_RANDOM);
@@ -4797,12 +4817,12 @@ void __fastcall Load_Lobby_Options(HWND dialog, SessionOptionsClass * opts)
 			Select_Team_Combo(dialog, team_id, Session.MPGameMode->DefaultTeam());
 			HWND country_box = GetDlgItem(dialog, country_id);
 			HWND color_box = GetDlgItem(dialog, color_id);
-			HWND start_box = GetDlgItem(dialog, start_id);
-			HWND team_box = GetDlgItem(dialog, team_id);
 			EnableWindow(country_box, FALSE);
 			EnableWindow(color_box, FALSE);
-			EnableWindow(start_box, FALSE);
-			EnableWindow(team_box, FALSE);
+			if (!Edition::IsRA2()) {
+				EnableWindow(GetDlgItem(dialog, start_id), FALSE);
+				EnableWindow(GetDlgItem(dialog, team_id), FALSE);
+			}
 		} else {
 			Select_Side_Combo(dialog, country_id, opts->SlotData[i][1]);
 			Set_Slot_Country(dialog, country_id);
@@ -4871,6 +4891,7 @@ void __fastcall Enable_Player_Combos(HWND dialog, bool enable)
 			if (control) {
 				EnableWindow(control, enable);
 			}
+			if (Edition::IsRA2()) return;
 			id = Player_Start_Combo_ID(self);
 			control = GetDlgItem(dialog, id);
 			if (control) {
@@ -4972,7 +4993,7 @@ void Load_Observer_Mode(void)
 // FUNCTION: GAMEMD 0x005EE1B0
 void Write_Observer_Mode(void)
 {
-	RawFileClass file("RA2MD.INI");
+	RawFileClass file(Edition::ConfigFile());
 	ConfigINI.Put_Int("MultiPlayer", "ObserverMode", Game::ObserverMode, 0);
 	ConfigINI.Save(file, false);
 }
@@ -5056,6 +5077,7 @@ void __fastcall Select_Team_Combo(HWND dialog, int id, int value);
 // FUNCTION: GAMEMD 0x005EE3A0
 void Update_Team_Controls(void)
 {
+	if (Edition::IsRA2()) return;
 	bool enabled = true;
 	HWND dialog = WS_Find_Dialog(IDD_WOL_GAMEOPT);
 	if (!dialog) {
@@ -5110,6 +5132,7 @@ void Update_Team_Controls(void)
 // FUNCTION: GAMEMD 0x005EE510
 void __fastcall Reset_Slot_Teams(int only_slot)
 {
+	if (Edition::IsRA2()) return;
 	HWND dialog = WS_Find_Dialog(IDD_WOL_GAMEOPT);
 	if (!dialog) {
 		dialog = WS_Find_Dialog(IDD_WOL_GUEST);
@@ -5156,6 +5179,7 @@ void __fastcall Reset_Slot_Teams(int only_slot)
 // FUNCTION: GAMEMD 0x005EE6A0
 void __fastcall Set_Slot_Starts(HWND dialog)
 {
+	if (Edition::IsRA2()) return;
 	if (dialog) {
 		for (int i = 0; i < ARRAY_SIZE(Session.Slots); i++) {
 			int id = Player_Start_Combo_ID(i);

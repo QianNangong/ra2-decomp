@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "cast.h"
 
@@ -378,6 +379,7 @@ void TeamClass::AI(void)
 		}
 
 		TeamMissionClass mission = Script->Get_Current_Mission();
+		if (Edition::IsRA2() && mission.Mission > TMISSION_MOVETO_FRIENDLY_BUILDING_WITH_PROPERTY) return;
 
 		#define INVOKE(e) case TMISSION_ ## e: TMission_ ## e (&mission, is_next); break;
 
@@ -1258,7 +1260,9 @@ void TeamClass::Coordinate_Move(void)
 						Script->Get_Next_Mission().Mission != TMISSION_MOVE)) {
 
 						if (Class->IsAggressive && unit->TarCom != NULL) {
-							if (!unit->IsOverpowering) {
+							// RA2 lets a Tesla trooper charging a coil keep its target
+							// just like any other member of an aggressive team.
+							if (Edition::IsRA2() || !unit->IsOverpowering) {
 								unit = unit->Member;
 								continue;
 							}
@@ -1724,7 +1728,8 @@ void TeamClass::TMission_PATROL(TeamMissionClass * mission, bool first_time)
 		}
 	}
 
-	if (Frame % int(Rule->PatrolTime * TICKS_PER_MINUTE) == 0) {
+	const int patrol = int(Rule->PatrolTime * TICKS_PER_MINUTE);
+	if (patrol > 0 && Frame % patrol == 0) {
 		FootClass * leader = Fetch_A_Leader();
 		if (leader != NULL) {
 			AbstractClass * target = leader->Greatest_Threat(ThreatType(THREAT_NORMAL | THREAT_RANGE), leader->PositionCoord, false);
@@ -2730,7 +2735,8 @@ void TeamClass::TMission_TALK_BUBBLE(TeamMissionClass * mission, bool first_time
 static inline void Find_Gathering_Cell(
 	Coord const & base, DirType dir, FootClass const * leader, int adjustment, Cell & cell)
 {
-	const auto distance = static_cast<long long>(Rule->AISafeDistance) + adjustment;
+	// 1.006 actions 53 and 54 use the global gathering radius verbatim.
+	const auto distance = static_cast<long long>(Rule->AISafeDistance) + (Edition::IsRA2() ? 0 : adjustment);
 	const int cells = int(MAX(0, MIN(distance, MAP_CELL_W)));
 	Coord gather = Move_Coord(base, dir, Cell_To_Lepton(cells));
 	cell = Cell(gather.X / CELL_LEPTON_W, gather.Y / CELL_LEPTON_H);
@@ -2831,7 +2837,7 @@ void TeamClass::TMission_IRON_CURTAIN(TeamMissionClass * mission, bool)
 		return;
 	}
 
-	if (super->Is_Ready() && house->Power_Fraction() >= 1.0) {
+	if (super->Is_Ready() && (Edition::IsRA2() || house->Power_Fraction() >= 1.0)) {
 		Cell cell = (Zone ? Zone->Center_Coord() : leader->Center_Coord()).As_Cell();
 		_Fire_Super(house, super, cell);
 		IsNextMission = true;
@@ -2854,7 +2860,7 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 		SuperClass *sphere = Find_House_Super(house, SUPER_CHRONO_SPHERE);
 		SuperClass *warp = Find_House_Super(house, SUPER_CHRONO_WARP);
 		if (sphere && sphere->Is_Present() && warp) {
-			if (sphere->IsReady && house->Power_Fraction() >= 1.0) {
+			if (sphere->IsReady && (Edition::IsRA2() || house->Power_Fraction() >= 1.0)) {
 				TargetPropertyType prop = TargetPropertyType((unsigned short)mission->Data.Prop);
 				int type = mission->Data.Type;
 				if (unsigned(type) >= unsigned(BuildingTypes.Count())) {
@@ -2889,7 +2895,7 @@ void TeamClass::TMission_CHRONO_ATTACK(TeamMissionClass * mission, bool)
 		SuperClass *sphere = Find_House_Super(house, SUPER_CHRONO_SPHERE);
 		SuperClass *warp = Find_House_Super(house, SUPER_CHRONO_WARP);
 		if (sphere && sphere->Is_Present() && warp) {
-			if (sphere->IsReady && house->Power_Fraction() >= 1.0) {
+			if (sphere->IsReady && (Edition::IsRA2() || house->Power_Fraction() >= 1.0)) {
 				ThreatType threat = Quarry_To_Threat(mission->Data.Quarry);
 				AbstractClass * target = leader->Greatest_Threat(threat, leader->PositionCoord, Class->OnlyTargetHouseEnemy);
 				if (target != NULL) {

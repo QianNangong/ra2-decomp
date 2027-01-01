@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
 #include "movement.h"
 #include "saverefs.h"
 #include "geometry.h"
@@ -634,8 +636,23 @@ int FootClass::Do_MISSION_EATEN(void)
 			Scatter(COORD_NONE, true);
 		}
 	}
+	if (Edition::IsRA2() && !TarCom && !House->Is_Human_Player()) {
+		Assign_Target(nullptr);
+		Assign_Destination(nullptr);
+		QueueMission(MISSION_GUARD, false);
+	}
 
 	return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
+}
+
+// YR polls close-range attackers more frequently when they are just
+// outside the target cell. RA2 uses the mission delay for all ranges.
+static bool Uses_Close_Attack_Delay(FootClass const *attacker)
+{
+	if (Edition::IsRA2() || !attacker->TarCom) return false;
+	if (attacker->RTTI == RTTI_INFANTRY && attacker->TClass->CloseRange) return true;
+	const auto *weapon = attacker->PrimaryWeapon;
+	return weapon && weapon->Range <= 2 * CELL_LEPTON_W;
 }
 
 // FUNCTION: GAMEMD 0x004D4DC0
@@ -662,15 +679,9 @@ int FootClass::Do_MISSION_ATTACK(void)
 
 	int delay = Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2);
 
-	if (TarCom != NULL) {
-		if ((this != NULL && RTTI == RTTI_INFANTRY && (RTTI == RTTI_INFANTRY ? (InfantryClass *)this : NULL)->Class->CloseRange) || (PrimaryWeapon != NULL && PrimaryWeapon->Range <= 2 * CELL_LEPTON_W)) {
-			int dist = ((Point2D)Center_Coord()).Distance_To((Point2D)TarCom->Center_Coord());
-			if (dist <= 3 * CELL_LEPTON_W) {
-				if ((double)dist >= 1.1 * CELL_LEPTON_W) {
-					delay /= 2;
-				}
-			}
-		}
+	if (Uses_Close_Attack_Delay(this)) {
+		int dist = ((Point2D)Center_Coord()).Distance_To((Point2D)TarCom->Center_Coord());
+		if (dist <= 3 * CELL_LEPTON_W && dist >= 1.1 * CELL_LEPTON_W) delay /= 2;
 	}
 	return(delay);
 }
@@ -932,9 +943,10 @@ AbstractClass * FootClass::Approach_Target(bool force)
 			}
 			maxrange = (int)adjust;
 			maxrange = (maxrange <= 0) ? 0 : maxrange;
-			if (maxrange > 0 && maxrange <= CELL_LEPTON) {
-				maxrange = CELL_LEPTON;
-			}
+			// 1.006 uses the last lepton inside a cell. A full cell can
+			// snap the first candidate onto the opposite side of a boundary.
+			const int minimum = Edition::IsRA2() ? CELL_LEPTON - 1 : CELL_LEPTON;
+			if (maxrange > 0 && maxrange < minimum) maxrange = minimum;
 
 			Coord tcoord = TarCom->Center_Coord();
 			Coord trycoord;
@@ -1184,12 +1196,11 @@ int FootClass::Do_MISSION_GUARD_AREA(void)
 			return(1);
 		}
 
-		int maxrange = (int)(Threat_Range(1) * 1.1);
-
-		if (ArchiveTarget->Is_Foot()) {
-			maxrange = Rule->GuardModeStray;
-		}
 		if (ArchiveTarget != NULL) {
+			// Escort distance is fixed. Area guards instead use the edition's
+			// fraction of their threat range, measured from the guard point.
+			const int maxrange = ArchiveTarget->Is_Foot() ? Rule->GuardModeStray :
+				(int)(Threat_Range(1) * (Edition::IsRA2() ? 0.75 : 1.1));
 			if (!IsFiring && NavCom == NULL && Distance(ArchiveTarget) > maxrange) {
 				Assign_Target(NULL);
 				Assign_Destination(ArchiveTarget);
@@ -1225,15 +1236,9 @@ int FootClass::Do_MISSION_GUARD_AREA(void)
 		}
 		dtime += Random_Pick(1, 5);
 
-		if (TarCom != NULL) {
-			if ((this != NULL && RTTI == RTTI_INFANTRY && (RTTI == RTTI_INFANTRY ? (InfantryClass *)this : NULL)->Class->CloseRange) || (PrimaryWeapon != NULL && PrimaryWeapon->Range <= 2 * CELL_LEPTON_W)) {
-				int dist = Point_Distance((Point2D)Center_Coord(), (Point2D)TarCom->Center_Coord());
-				if (dist <= 3 * CELL_LEPTON_W) {
-					if ((double)dist >= 1.1 * CELL_LEPTON_W) {
-						dtime /= 6;
-					}
-				}
-			}
+		if (Uses_Close_Attack_Delay(this)) {
+			int dist = Point_Distance((Point2D)Center_Coord(), (Point2D)TarCom->Center_Coord());
+			if (dist <= 3 * CELL_LEPTON_W && dist >= 1.1 * CELL_LEPTON_W) dtime /= 6;
 		}
 		return(dtime);
 	}
@@ -1736,46 +1741,49 @@ void FootClass::Per_Cell_Process(PCPType why)
 		cell = Get_Cell();
 		CellClass * cellptr = &Map[cell];
 
-		TagClass * tag = cellptr->Tag;
-		int x = cell.X;
-		int y = cell.Y;
-		if (((!cellptr->IsUnderBridge && !cellptr->WasUnderBridge) || IsOnBridge) && tag != NULL) {
-			tag->Spring(TEVENT_PLAYER_ENTERED, this, Get_Cell());
-			tag->Spring(TEVENT_ENTERED_OR_OVERFLOWN, this, Get_Cell());
-			if (cellptr->Tag && RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsAgent) {
-				cellptr->Tag->Spring(TEVENT_SPY_AS_HOUSE, this, Get_Cell());
+		if (!Edition::IsRA2() || Cloak != CLOAKED) {
+			TagClass * tag = cellptr->Tag;
+			int x = cell.X;
+			int y = cell.Y;
+			if (((!cellptr->IsUnderBridge && !cellptr->WasUnderBridge) || IsOnBridge) && tag != NULL) {
+				tag->Spring(TEVENT_PLAYER_ENTERED, this, Get_Cell());
+				if (!Edition::IsRA2() && cellptr->Tag) cellptr->Tag->Spring(TEVENT_ENTERED_OR_OVERFLOWN, this, Get_Cell());
+				if (cellptr->Tag && RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsAgent) {
+					cellptr->Tag->Spring(TEVENT_SPY_AS_HOUSE, this, Get_Cell());
+					if (Edition::IsRA2() && cellptr->Tag) cellptr->Tag->Spring(TEVENT_SPY_AS_INFANTRY, this, Get_Cell());
+				}
 			}
-		}
 
-		if (cellptr->IsHorizontalLine) {
-			for (int index = 0; index < Map.MapRect.Width; index++) {
-				cellptr = &Map[Cell(index+Map.MapRect.X, y)];
-				tag = cellptr->Tag;
-				if (tag != NULL) {
-					if (tag->Is_Cross_Horizontal()) {
-						tag->Spring(TEVENT_CROSS_HORIZONTAL, this, Get_Cell());
+			if (cellptr->IsHorizontalLine) {
+				for (int index = 0; index < Map.MapRect.Width; index++) {
+					cellptr = &Map[Cell(index+Map.MapRect.X, y)];
+					tag = cellptr->Tag;
+					if (tag != NULL) {
+						if (tag->Is_Cross_Horizontal()) {
+							tag->Spring(TEVENT_CROSS_HORIZONTAL, this, Get_Cell());
+						}
 					}
 				}
 			}
-		}
 
-		if (cellptr->IsVerticalLine) {
-			for (int index = 0; index < Map.MapRect.Height; index++) {
-				tag = Map[Cell(x, index+Map.MapRect.Y)].Tag;
-				if (tag != NULL) {
-					if (tag->Is_Cross_Vertical()) {
-						tag->Spring(TEVENT_CROSS_VERTICAL, this, Get_Cell());
+			if (cellptr->IsVerticalLine) {
+				for (int index = 0; index < Map.MapRect.Height; index++) {
+					tag = Map[Cell(x, index+Map.MapRect.Y)].Tag;
+					if (tag != NULL) {
+						if (tag->Is_Cross_Vertical()) {
+							tag->Spring(TEVENT_CROSS_VERTICAL, this, Get_Cell());
+						}
 					}
 				}
 			}
-		}
 
-		for (MapTriggerID = 0; MapTriggerID < MapTags.Count(); MapTriggerID++) {
-			tag = MapTags[MapTriggerID];
-			if (tag != NULL) {
-				if (tag->Is_Enters_Zone()) {
-					if (Map.Is_Same_Cell_Zone(tag->Get_Position(), Destination_Coord().As_Cell(), Techno_Type_Class()->MZone, Map[tag->Get_Position()].IsUnderBridge, Is_Moving_Onto_Bridge())) {
-						tag->Spring(TEVENT_ENTERS_ZONE, this, Destination_Coord().As_Cell());
+			for (MapTriggerID = 0; MapTriggerID < MapTags.Count(); MapTriggerID++) {
+				tag = MapTags[MapTriggerID];
+				if (tag != NULL) {
+					if (tag->Is_Enters_Zone()) {
+						if (Map.Is_Same_Cell_Zone(tag->Get_Position(), Destination_Coord().As_Cell(), Techno_Type_Class()->MZone, Map[tag->Get_Position()].IsUnderBridge, Is_Moving_Onto_Bridge())) {
+							tag->Spring(TEVENT_ENTERS_ZONE, this, Destination_Coord().As_Cell());
+						}
 					}
 				}
 			}
@@ -2490,11 +2498,11 @@ void FootClass::AI(void)
 	if (IsActive) {
 		IsIdle = false;
 
-		if (Frame % Rule->RadApplicationDelay == 0 && !Techno_Type_Class()->ImmuneToRadiation && !In_Air() && !IsInLimbo) {
+		if (Rule->RadApplicationDelay > 0 && Frame % Rule->RadApplicationDelay == 0 && !Techno_Type_Class()->ImmuneToRadiation && !In_Air() && !IsInLimbo) {
 			Cell cell = Center_Coord();
 			int rad = Map[cell].GetRadLevel();
 			if (rad > 0) {
-				int damage = (int)(rad * Rule->RadLevelFactor);
+				int damage = RuleMath::ToInt(rad * Rule->RadLevelFactor);
 				Take_Damage(damage, 0, Rule->RadSiteWarhead, NULL, false, true, NULL);
 				if (!IsActive) {
 					return;
@@ -2522,7 +2530,7 @@ void FootClass::AI(void)
 			}
 		}
 
-		if (Frame % 16 == 0 && In_Air() && Get_Cell_Ptr()->Tag != NULL) {
+		if (!Edition::IsRA2() && Frame % 16 == 0 && In_Air() && Get_Cell_Ptr()->Tag != NULL) {
 			Get_Cell_Ptr()->Tag->Spring(TEVENT_ENTERED_OR_OVERFLOWN, this, Get_Cell());
 		}
 
@@ -2756,11 +2764,13 @@ double FootClass::Movement_Speed_Multiplier(void) const
 // FUNCTION: GAMEMD 0x004DB1A0
 int FootClass::Current_Speed(void)
 {
-	int speed = Get_Max_Speed() * House->Speed_Multiplier(TClass) * SpeedBias;
+	// Preserve the three separate narrowing steps. Some map bonuses
+	// deliberately wrap at the first one, before throttle and veterancy.
+	int speed = RuleMath::ToInt(Get_Max_Speed() * House->Speed_Multiplier(TClass) * SpeedBias);
 	if (Has_Ability(ABILITY_FASTER)) {
-		speed *= Rule->VeteranSpeed;
+		speed = RuleMath::ToInt(speed * Rule->VeteranSpeed);
 	}
-	speed *= Speed;
+	speed = RuleMath::ToInt(speed * Speed);
 	if (RTTI == RTTI_UNIT && ((UnitClass *)this)->Flagged != HOUSE_NONE) {
 		speed /= 2;
 	}

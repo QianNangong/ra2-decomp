@@ -5,6 +5,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
 #include "geometry.h"
 #include "globals.h"
 #include "overtype.h"
@@ -17,6 +19,7 @@
 #include "aircraft.h"
 #include "anim.h"
 #include "building.h"
+#include "builtype.h"
 #include "bullettype.h"
 #include "ccrand.h"
 #include "cell.h"
@@ -565,6 +568,14 @@ void BulletClass::AI(void)
 		case IMPACT_NORMAL: {
 			Mark();
 			PositionCoord = coord;
+			if (Edition::IsRA2() && !Class->IsIgnoresFirestorm) {
+				auto *wall = Map[coord].Cell_Building();
+				if (wall && wall->Class->IsFirestormWall && wall->House->FirestormDefenseActivated && wall->House != Firer_House()) {
+					wall->Crossing_Firestorm(this, false);
+					Delete_Me();
+					break;
+				}
+			}
 			if (!forced) {
 				Coord cur_coord = PositionCoord;
 				forced = Is_Forced_To_Explode(cur_coord);
@@ -583,7 +594,7 @@ void BulletClass::AI(void)
 				}
 			} else {
 				if (TarCom != NULL) {
-					if ((fuse == FUSE_EXPLODE_CLOSE || collided) && (!Class->IsAirburst || Class->IsInvisible) && !Class->IsInaccurate) {
+					if ((fuse == FUSE_EXPLODE_CLOSE || collided) && (!Class->IsAirburst || (!Edition::IsRA2() && Class->IsInvisible)) && !Class->IsInaccurate) {
 						Coord midpoint = coord;
 						Coord target_coord = TarCom->As_Coord();
 						midpoint.Z = (midpoint.Z + target_coord.Z) / 2;
@@ -942,7 +953,7 @@ void BulletClass::Detonate(Coord const & coord)
 		Map.ScreenY = Sim_Random_Pick(Warhead->ShakeYlo, Warhead->ShakeYhi);
 	}
 
-	if (WeaponType != NULL && WeaponType->RadLevel > 0) {
+	if (WeaponType != NULL && WeaponType->WarheadPtr && WeaponType->RadLevel > 0) {
 		ApplyRadiationToCell(coord.As_Cell(), (int)WeaponType->WarheadPtr->SpreadFactor, WeaponType->RadLevel);
 	}
 
@@ -964,7 +975,7 @@ void BulletClass::Detonate(Coord const & coord)
 		BombListInstance.Plant(Payback, As_Techno(TarCom));
 	} else if (Warhead->ElectricAssault) {
 		if (TarCom && TarCom->Fetch_RTTI() == RTTI_BUILDING && Payback &&
-			(Payback->Fetch_RTTI() == RTTI_INFANTRY || Payback->Fetch_RTTI() == RTTI_UNIT)) {
+			(Payback->Fetch_RTTI() == RTTI_INFANTRY || (!Edition::IsRA2() && Payback->Fetch_RTTI() == RTTI_UNIT))) {
 			As_Building(TarCom)->Rotate_Overpowerer(Payback);
 		}
 	} else if (Warhead->Parasite) {
@@ -975,8 +986,8 @@ void BulletClass::Detonate(Coord const & coord)
 		auto target = As_Techno(TarCom);
 		if (Payback && Payback->TemporalImUsing && target) {
 			const auto layer = target->In_Which_Layer();
-			if (layer == LAYER_GROUND || layer == LAYER_AIR || layer == LAYER_TOP) {
-				if (target->BunkerLinkedItem && target->Fetch_RTTI() == RTTI_UNIT) {
+			if (Edition::IsRA2() || layer == LAYER_GROUND || layer == LAYER_AIR || layer == LAYER_TOP) {
+				if (!Edition::IsRA2() && target->BunkerLinkedItem && target->Fetch_RTTI() == RTTI_UNIT) {
 					target = target->BunkerLinkedItem;
 					Payback->Assign_Target(target);
 				}
@@ -1023,7 +1034,7 @@ void BulletClass::Detonate(Coord const & coord)
 	} else if (Warhead->DirectRocker && TarCom != NULL && TarCom->Fetch_RTTI() == RTTI_UNIT) {
 		TechnoClass * techno = As_Techno(TarCom);
 		if (Payback != NULL && techno != NULL && !techno->IsIronCurtained()) {
-			double force = MIN(((DamageMultiplier * Strength) >> 8) * Rule->DirectRockingCoefficient / DirectRockingDivisor, 4.0);
+			double force = MIN((RuleMath::ProjectileDamage(DamageMultiplier, Strength)) * Rule->DirectRockingCoefficient / DirectRockingDivisor, 4.0);
 			Coord tcoord = techno->PositionCoord;
 			Coord pcoord = Payback->PositionCoord;
 			TPoint3D<float> dir((float)(pcoord.X - tcoord.X), (float)(pcoord.Y - tcoord.Y), (float)(pcoord.Z - tcoord.Z));
@@ -1047,7 +1058,7 @@ void BulletClass::Detonate(Coord const & coord)
 		if (Class->ShrapnelWeapon != NULL) {
 			Shrapnel();
 		}
-		int damage = (DamageMultiplier * Strength) >> 8;
+		int damage = RuleMath::ProjectileDamage(DamageMultiplier, Strength);
 		HouseClass * house = NULL;
 		if (Payback != NULL) {
 			house = Payback->House;
@@ -1118,15 +1129,18 @@ void BulletClass::Detonate(Coord const & coord)
 	if (Class->IsAirburst) {
 		auto weapon = Class->AirburstWeapon;
 		if (!weapon || !weapon->Bullet || !weapon->WarheadPtr) return;
-		auto *cell = &Map[coord];
+		const bool ra2 = Edition::IsRA2();
+		if (ra2 && nullified) return;
+		const Coord launchCoord = ra2 ? PositionCoord : coord;
+		auto *cell = &Map[launchCoord];
 		auto launch = [&](CellClass *target) {
-			auto bullet = Create_Bullet(weapon->Bullet, target, Payback, weapon->Attack, weapon->WarheadPtr, 50, weapon->IsBright);
+			auto bullet = Create_Bullet(weapon->Bullet, target, Payback, weapon->Attack, weapon->WarheadPtr, 50, !ra2 && weapon->IsBright);
 			if (!bullet) return;
 			bullet->Set_Weapon_Type(weapon);
 			bullet->FirerHouse = Firer_House();
 			TVelocity3D<double> velocity(DirType((Dir256)Random_Pick(DIR_MIN, DIR_NE)), DirType(DIR_S), weapon->MaxSpeed / 10);
-			if (bullet->Unlimbo(coord, velocity)) {
-				Draw_Fragment_Effects(*weapon, coord, target, Payback, Firer_House());
+			if (bullet->Unlimbo(launchCoord, velocity)) {
+				if (!ra2) Draw_Fragment_Effects(*weapon, launchCoord, target, Payback, Firer_House());
 			} else {
 				bullet->Release();
 			}

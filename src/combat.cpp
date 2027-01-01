@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
 #include "_map.h"
 #include "geometry.h"
 #include "combat.h"
@@ -90,11 +92,11 @@ int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor,
 	float fmin = fdamage * warhead->PercentAtMax;
 	int spread = (int)(warhead->SpreadFactor * 256.0f);
 	if (fmin != fdamage && spread) {
-		damage = (int)((fdamage - fmin) * (spread - distance) / spread + fmin);
+		damage = RuleMath::ToInt((fdamage - fmin) * (spread - distance) / spread + fmin);
 	}
 
 	damage = MAX(damage, 0);
-	damage = (int)(damage * warhead->Modifier[armor]);
+	damage = RuleMath::ToInt(damage * warhead->Modifier[armor]);
 	return(MIN(damage, Rule->MaxDamage));
 }
 
@@ -129,11 +131,8 @@ int __fastcall Explosion_Damage(
 	}
 
 	int range = (int)(warhead->SpreadFactor * CELL_LEPTON_W);
-	bool crush = false;
-
-	if (warhead == Rule->CrushWarhead) {
-		crush = true;
-	}
+	// 1.006 excludes the firer from the cell occupier pass, even for crush damage.
+	const bool crush = !Edition::IsRA2() && warhead == Rule->CrushWarhead;
 
 	Cell cell = coord.As_Cell();
 	CellClass *cptr = &Map[cell];
@@ -218,10 +217,8 @@ int __fastcall Explosion_Damage(
 		object = cptr->Cell_Occupier(isbridge);
 
 		for (; object; object = object->Next) {
-			if ((object != source ||
-				 source->Techno_Type_Class()->DamageSelf ||
-				 crush) &&
-				object->IsActive) {
+			if (object == source && !crush && (Edition::IsRA2() || !source->Techno_Type_Class()->DamageSelf)) continue;
+			if (object->IsActive) {
 				if (object->Fetch_RTTI() == RTTI_UNIT &&
 					Scen->Special.IsHarvesterImmune) {
 					if (Rule->HarvesterUnit.Is_In_List(

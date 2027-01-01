@@ -5,6 +5,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
 #include "saverefs.h"
 #include "globals.h"
 #include "geometry.h"
@@ -1078,7 +1080,7 @@ void CellClass::Destroy_Bridge(void)
 			coord.X += Random_Double(-0.5, 0.5) * 50;
 			coord.Y += Random_Double(-0.5, 0.5) * 50;
 
-			if (Random_Double(0.0, 1.0) < 0.5) {
+			if (Random_Double(0.0, 1.0) < 0.5 && Rule->MetallicDebris.Count()) {
 				new AnimClass(Rule->MetallicDebris[Random_Pick(0, Rule->MetallicDebris.Count() - 1)], coord);
 			}
 
@@ -2415,15 +2417,15 @@ bool CellClass::Goodie_Check(FootClass * object)
 		if (OverlayData >= CRATE_COUNT) {
 			int total_shares = 0;
 			for (index = 0; index < CRATE_COUNT; ++index) {
-				total_shares += Powerups::Weights[index];
+				total_shares = RuleMath::Add(total_shares, Powerups::Weights[index]);
 			}
-			int pick = Random_Pick(1, total_shares);
+			const int pick = total_shares > 0 ? Random_Pick(1, total_shares) : 1;
 			int count = 0;
 			for (index = CRATE_FIRST; index < CRATE_COUNT; ++index) {
-				count += Powerups::Weights[index];
+				count = RuleMath::Add(count, Powerups::Weights[index]);
 				if (pick <= count) break;
 			}
-			powerup = (CrateType)index;
+			powerup = index < CRATE_COUNT ? static_cast<CrateType>(index) : CRATE_MONEY;
 		} else {
 			powerup = (CrateType)OverlayData;
 		}
@@ -2437,7 +2439,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 		} else {
 			HouseClass * house = object->House;
 			UnitTypeClass const * base_unit = house->Get_First_Ownable(Rule->BaseUnit);
-			if (house->CurBuildings == 0 &&
+			if (base_unit && house->CurBuildings == 0 &&
 					house->Available_Money() > 1500 &&
 					house->UQuantity.Value(base_unit->HeapID) == 0 &&
 					Session.Options.Bases) {
@@ -2458,7 +2460,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 					if (object->ArmorBias != 1) powerup = CRATE_MONEY;
 					break;
 				case CRATE_VETERAN:
-					if (As_Techno(object) != NULL && !object->Techno_Type_Class()->IsTrainable) {
+					if (!Edition::IsRA2() && As_Techno(object) != NULL && !object->Techno_Type_Class()->IsTrainable) {
 						powerup = CRATE_MONEY;
 						break;
 					}
@@ -2482,6 +2484,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 			}
 		}
 
+		if (powerup < CRATE_FIRST || powerup >= CRATE_COUNT) powerup = CRATE_MONEY;
 		Map.Remove_Crate(Fetch_CellID());
 
 		if (Session.Type != GAME_NORMAL && Session.Options.Goodies) {
@@ -2499,7 +2502,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 			case CRATE_GAS: {
 				DebugString("Crate at %d,%d contains poison gas\n", CellID.X, CellID.Y);
 				WarheadTypeClass * gas = WarheadTypeClass::From_Name("GAS");
-				damage = data;
+				damage = RuleMath::ToInt(data);
 				Explosion_Damage(Center_Coord(), damage, NULL, gas, false);
 				for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
 					Explosion_Damage(Adjacent_Cell(facing).Center_Coord(), damage, NULL, gas, false);
@@ -2537,7 +2540,8 @@ bool CellClass::Goodie_Check(FootClass * object)
 crate_money:
 				DebugString("Crate at %d,%d contains money\n", CellID.X, CellID.Y);
 				if (!force_money) {
-					force_money = Random_Pick((int)data, (int)data + 900);
+					const int amount = RuleMath::ToInt(data);
+					force_money = Random_Pick(amount, RuleMath::Add(amount, 900));
 				}
 				if (!object->House->Is_Player_Control() || Session.Type != GAME_NORMAL) {
 					object->House->Refund_Money(force_money);
@@ -2609,7 +2613,7 @@ crate_money:
 
 			case CRATE_EXPLOSION:
 				DebugString("Crate at %d,%d contains explosives\n", CellID.X, CellID.Y);
-				damage = data;
+				damage = RuleMath::ToInt(data);
 				if (object != NULL) {
 					int d = damage;
 					object->Take_Damage(d, 0, Rule->C4Warhead, 0, true);
@@ -2628,7 +2632,7 @@ crate_money:
 				DebugString("Crate at %d,%d contains napalm\n", CellID.X, CellID.Y);
 				coord = (object->Center_Coord() + Cell_Coord()) / 2;
 				new AnimClass(AnimTypes[ANIM_NAPALM3], coord);
-				damage = data;
+				damage = RuleMath::ToInt(data);
 				if (object != NULL) {
 					int d = damage;
 					object->Take_Damage(d, 0, Rule->FlameDamage, NULL, true);

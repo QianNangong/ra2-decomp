@@ -28,7 +28,7 @@
 #define	EMPTY		(FacingType)-2
 #define	TUNNEL		FACING_COUNT
 
-#define	EMPTY		(FacingType)-2
+static constexpr int HierNodeCapacity = 10000;
 
 #include <math.h>
 
@@ -355,7 +355,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 
 			CellSubzoneStruct * subzone = &Map.CellSubzones[Map.Get_Cell_Zone_Index(neighbor_id)];
 			short subzone_id = subzone->SubzoneID[SUBZONE_FINE];
-			if (fine_final_ids[subzone_id] != UniqueID && base_level && !neighbor_cell->AdjacentObjectCount && with_hs) {
+			if (with_hs && fine_final_ids[subzone_id] != UniqueID && base_level && !neighbor_cell->AdjacentObjectCount) {
 				continue;
 			}
 
@@ -405,7 +405,8 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 					RegularBridgeVisited[node_index] = UniqueID;
 					RegularBridgeMovementCosts[node_index] = new_node->MovementCost;
 				}
-				if (subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
+				if (with_hs && HierNodeIndex + 1 < HierSubzonePathCount[SUBZONE_FINE] &&
+					subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
 					HierNodeIndex++;
 					HierLastNodeCell = neighbor_id;
 				}
@@ -558,7 +559,7 @@ AStarClass::AStarClass(void) :
 	HierLastNodeCell(0,0)
 {
 	RegularQueue = new PriorityQueueClass<RegularOpenNode>(65536);
-	HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(10000);
+	HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(HierNodeCapacity);
 	RegularOpenNodes = new RegularOpenNodePool;
 	RegularNodes = new RegularNodePool;
 
@@ -575,7 +576,7 @@ AStarClass::AStarClass(void) :
 		memset(HierSubzonePath[i], 0, sizeof(HierSubzonePath[i]));
 		HierSubzonePathCount[i] = 0;
 	}
-	HierNodePool = new AStarHierarchicalNode[10000];
+	HierNodePool = new AStarHierarchicalNode[HierNodeCapacity];
 }
 
 // FUNCTION: GAMEMD 0x0042A900
@@ -598,38 +599,38 @@ AStarClass::~AStarClass(void)
 	RegularNodes = NULL;
 
 	if (RegularVisited != NULL) {
-		delete RegularVisited;
+		delete[] RegularVisited;
 		RegularVisited = NULL;
 	}
 
 	if (RegularBridgeVisited != NULL) {
-		delete RegularBridgeVisited;
+		delete[] RegularBridgeVisited;
 		RegularBridgeVisited = NULL;
 	}
 
 	if (RegularMovementCosts != NULL) {
-		delete RegularMovementCosts;
+		delete[] RegularMovementCosts;
 		RegularMovementCosts = NULL;
 	}
 
 	if (RegularBridgeMovementCosts != NULL) {
-		delete RegularBridgeMovementCosts;
+		delete[] RegularBridgeMovementCosts;
 		RegularBridgeMovementCosts = NULL;
 	}
 
 	for (int i = 0; i < 3; i++) {
 		if (HierOnPath[i]) {
-			delete HierOnPath[i];
+			delete[] HierOnPath[i];
 			HierOnPath[i] = NULL;
 		}
 
 		if (HierOpened[i]) {
-			delete HierOpened[i];
+			delete[] HierOpened[i];
 			HierOpened[i] = NULL;
 		}
 
 		if (HierCosts[i]) {
-			delete HierCosts[i];
+			delete[] HierCosts[i];
 			HierCosts[i] = NULL;
 		}
 	}
@@ -693,19 +694,19 @@ PathStruct * AStarClass::Build_Final_Path(RegularOpenNode *final_node, FacingTyp
 void AStarClass::Update_Map_Dimensions(Rect const & dimensions)
 {
 	if (RegularVisited != NULL) {
-		delete RegularVisited;
+		delete[] RegularVisited;
 		RegularVisited = NULL;
 	}
 	if (RegularBridgeVisited != NULL) {
-		delete RegularBridgeVisited;
+		delete[] RegularBridgeVisited;
 		RegularBridgeVisited = NULL;
 	}
 	if (RegularMovementCosts != NULL) {
-		delete RegularMovementCosts;
+		delete[] RegularMovementCosts;
 		RegularMovementCosts = NULL;
 	}
 	if (RegularBridgeMovementCosts != NULL) {
-		delete RegularBridgeMovementCosts;
+		delete[] RegularBridgeMovementCosts;
 		RegularBridgeMovementCosts = NULL;
 	}
 
@@ -1376,6 +1377,7 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 
 					if ((working_ids[to_subzone] != UniqueID || costs[to_subzone] > score) && (is_coarse || coarser_final_ids[to_coarser_subzone] == UniqueID || passability == PASSABLE_CRUSH) && pass_table[passability] == TRAVERSAL_PASSABLE) {
 						if (no_banned_edges || !Subzone_Edge_Banned(from_subzone, to_subzone, subzone_level)) {
+							if (node_count >= HierNodeCapacity) return false;
 							AStarHierarchicalNode * new_node = &HierNodePool[node_count];
 							new_node->ParentIndex = best_node - HierNodePool;
 							new_node->SubzoneID = to_subzone;
@@ -1402,6 +1404,8 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 			}
 
 			int path_count = tail_node->Depth + 1;
+			// Let the regular search handle paths beyond the hierarchy buffers.
+			if (path_count > int(ARRAY_SIZE(HierSubzonePath[subzone_level]))) return false;
 			HierSubzonePathCount[subzone_level] = path_count;
 			path_count--;
 			while (path_count > 0) {
@@ -1468,6 +1472,8 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 		}
 	}
 
+	// A fully rebuilt map can still exhaust the signed fine subzone IDs.
+	if (Map.SubzoneTrackingEntryCount[SUBZONE_FINE] == 1) with_hs = false;
 	if (with_hs) {
 		if (!Find_Path_Hierarchical(hs_from, hs_to, move_zone, foot)) {
 			DebugString("Hierarchical findpath failure: (%d,%d) to (%d, %d)\n", hs_from.X, hs_from.Y, hs_to.X, hs_to.Y);

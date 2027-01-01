@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "rule_math.h"
 #include "geometry.h"
 #include "_rules.h"
 #include "hover.h"
@@ -200,12 +201,12 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 		}
 
 		int height = LinkedTo->Get_Height();
-		int speed = (int)(LinkedTo->Current_Speed() * Acceleration);
+		int speed = RuleMath::ToInt(LinkedTo->Current_Speed() * Acceleration);
 		DirType direction = LinkedTo->Direction(HeadToCoord);
 
 		if (speed == 0 && Facing.Current().Is_Complete_Turn(direction, 0)) {
 			Start();
-			speed = (int)(LinkedTo->Current_Speed() * Acceleration);
+			speed = RuleMath::ToInt(LinkedTo->Current_Speed() * Acceleration);
 		}
 
 		Point2D delta = LinkedTo->Get_Coord();

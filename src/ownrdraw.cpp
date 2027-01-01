@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "resources/ra2_shell.h"
 #ifdef RA2_GAME_TESTS
 #include "../tests/game_driver.h"
 #endif
@@ -57,6 +59,7 @@ namespace OwnerDraw {
 		wchar_t *rejectChars;
 		int styleFlags;
 		MovieHandle *StaticMovieHandle;
+		bool StaticMovieBorrowed;
 		int StaticLoopMovie;
 		MovieHandle *StaticMovieAuxHandle;
 		BitFont *Font;
@@ -188,8 +191,9 @@ namespace OwnerDraw {
 		int bkMode;
 		COLORREF bkColor;
 		COLORREF textColor;
-		int field_138;
+		int shellBackdropState;
 		int animState;
+		bool shellLayoutApplied;
 
 		WinData(void);
 		WinData(WinData const & that);
@@ -243,6 +247,9 @@ namespace OwnerDraw {
 #include "voc.h"
 #include "vox.h"
 #include "windlg.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/movie_focus.h"
+#endif
 #include "wolopt.h"
 #include "bitfont.h"
 #include "geometry.h"
@@ -254,7 +261,8 @@ namespace OwnerDraw {
 #include "filesystem.h"
 
 #include "stringtable.h"
-#include "resources/resource_ids.h"
+#include "resources/wol_controls.h"
+#include "resources/score_controls.h"
 #include "textalgn.hh"
 #include "audpan.hh"
 
@@ -467,20 +475,10 @@ inline bool Is_Quick_Control_A(int id)
 
 inline bool Is_Quick_Control_B(int id)
 {
-	return id == IDC_PLAYER1 ||
-		id == IDC_PLAYER2 ||
-		id == IDC_MPSCORE_KILLS1 ||
-		id == IDC_MPSCORE_KILLS2 ||
-		id == IDC_MPSCORE_LOST1 ||
-		id == IDC_MPSCORE_LOST2 ||
-		id == IDC_MPSCORE_BUILT1 ||
-		id == IDC_MPSCORE_BUILT2 ||
-		id == IDC_MPSCORE_SCORE1 ||
-		id == IDC_MPSCORE_SCORE2 ||
-		id == IDC_END_FIRST_NAME ||
-		id == IDC_END_SECOND_NAME ||
-		id == IDC_END_FIRST_SCORE ||
-		id == IDC_END_SECOND_SCORE;
+	if (!Edition::IsRA2() && id >= IDC_CAMPAIGN_PLAYER1 && id <= IDC_CAMPAIGN_SCORE2) return true;
+	return id == IDC_PLAYER1 || id == IDC_PLAYER2 || id == IDC_MPSCORE_KILLS1 || id == IDC_MPSCORE_KILLS2 ||
+		(id >= IDC_MPSCORE_LOST1 && id <= IDC_MPSCORE_SCORE2) ||
+		(id >= IDC_END_SECOND_SCORE && id <= IDC_END_FIRST_SCORE);
 }
 
 inline bool Is_Quick_Control_D(int id)
@@ -529,7 +527,8 @@ inline bool Is_Quick_Control_D(int id)
 
 inline bool Has_Button_Animation(int type)
 {
-	return type == IDD_MPLAYER_HOST || type == IDD_MPLAYER_GUEST || type == IDD_SKIRMISH_GAME || type == IDD_WOL_GAMEOPT || type == IDD_WOL_GUEST || type == IDD_CAMPAIGN_SCORE;
+	return type == IDD_MPLAYER_HOST || type == IDD_MPLAYER_GUEST || type == IDD_SKIRMISH_GAME ||
+		type == IDD_WOL_GAMEOPT || type == IDD_WOL_GUEST || (!Edition::IsRA2() && type == IDD_CAMPAIGN_SCORE);
 }
 
 inline bool Has_Top_Panel_Animation(int type)
@@ -545,6 +544,11 @@ inline bool Has_Main_Screen_Animation(int type)
 inline bool Has_Score_Animation(int type)
 {
 	return type == IDD_MPSCORE || type == IDD_CAMPAIGN_SCORE;
+}
+
+inline int Score_Total_Label()
+{
+	return Edition::IsRA2() ? IDC_RA2_SCORE_TOTAL_LABEL : IDC_SCORE_TOTAL_LABEL;
 }
 
 inline OwnerDraw::WinData *Get_Data(HWND window)
@@ -587,9 +591,7 @@ int Text_Reveal_Delay(HWND dialog, HWND control)
 			    id == IDC_MPSCORE_TIME || id == IDC_CAMPAIGN_NAME) {
 				return 0x1e;
 			}
-			bool tall = id == IDC_PLAYER1 || id == IDC_PLAYER2 || id == IDC_MPSCORE_KILLS1 || id == IDC_MPSCORE_KILLS2 || id == IDC_MPSCORE_LOST1 || id == IDC_MPSCORE_LOST2 || id == IDC_MPSCORE_BUILT1 ||
-            id == IDC_MPSCORE_BUILT2 || id == IDC_MPSCORE_SCORE1 || id == IDC_MPSCORE_SCORE2 || id == IDC_END_FIRST_NAME || id == IDC_END_SECOND_NAME || id == IDC_END_FIRST_SCORE || id == IDC_END_SECOND_SCORE;
-			if (tall) {
+			if (Is_Quick_Control_B(id)) {
 				return (0x3c);
 			}
 		} else {
@@ -598,7 +600,7 @@ int Text_Reveal_Delay(HWND dialog, HWND control)
 	}
 	if ((kind == IDD_MPSCORE) || (kind == IDD_CAMPAIGN_SCORE)) {
 		if (id == IDC_MPSCORE_GAME || id == IDC_MPSCORE_TIME || id == IDC_CAMPAIGN_NAME || id == IDC_MPSCORE_MAP_NAME || id == IDC_CAMPAIGN_DIFFICULTY || id == IDC_SCORE_PLAYER_LABEL || id == IDC_SCORE_KILLS_LABEL ||
-		    id == IDC_SCORE_LOSSES_LABEL || id == IDC_SCORE_BUILT_LABEL || id == IDC_SCORE_TOTAL_LABEL || id == IDC_STATUS || id == IDC_PLAYER1 || id == IDC_PLAYER2 || id == IDC_PLAYER3 ||
+		    id == IDC_SCORE_LOSSES_LABEL || id == IDC_SCORE_BUILT_LABEL || id == Score_Total_Label() || id == IDC_STATUS || id == IDC_PLAYER1 || id == IDC_PLAYER2 || id == IDC_PLAYER3 ||
 		    id == IDC_PLAYER4 || id == IDC_PLAYER5 || id == IDC_PLAYER6 || id == IDC_PLAYER7 || id == IDC_PLAYER8) {
 			return 0x1e;
 		}
@@ -778,20 +780,7 @@ int Text_Reveal_Step(HWND dialog, HWND control)
 			id == IDC_END_TOTAL_LABEL ||
 			id == IDC_END_FIRST_PLACE_LABEL ||
 			id == IDC_END_SECOND_PLACE_LABEL ||
-			id == IDC_PLAYER1 ||
-			id == IDC_PLAYER2 ||
-			id == IDC_MPSCORE_KILLS1 ||
-			id == IDC_MPSCORE_KILLS2 ||
-			id == IDC_MPSCORE_LOST1 ||
-			id == IDC_MPSCORE_LOST2 ||
-			id == IDC_MPSCORE_BUILT1 ||
-			id == IDC_MPSCORE_BUILT2 ||
-			id == IDC_MPSCORE_SCORE1 ||
-			id == IDC_MPSCORE_SCORE2 ||
-			id == IDC_END_FIRST_NAME ||
-			id == IDC_END_SECOND_NAME ||
-			id == IDC_END_FIRST_SCORE ||
-			id == IDC_END_SECOND_SCORE) {
+			Is_Quick_Control_B(id)) {
 			return 1;
 		}
 	}
@@ -805,7 +794,7 @@ int Text_Reveal_Step(HWND dialog, HWND control)
 			id == IDC_SCORE_KILLS_LABEL ||
 			id == IDC_SCORE_LOSSES_LABEL ||
 			id == IDC_SCORE_BUILT_LABEL ||
-			id == IDC_SCORE_TOTAL_LABEL ||
+			id == Score_Total_Label() ||
 			id == IDC_STATUS ||
 			id == IDC_PLAYER1 ||
 			id == IDC_PLAYER2 ||
@@ -971,7 +960,7 @@ int Text_Reveal_Color_Length(HWND dialog, HWND control)
 			id == IDC_SCORE_KILLS_LABEL ||
 			id == IDC_SCORE_LOSSES_LABEL ||
 			id == IDC_SCORE_BUILT_LABEL ||
-			id == IDC_SCORE_TOTAL_LABEL ||
+			id == Score_Total_Label() ||
 			id == IDC_STATUS ||
 			id == IDC_PLAYER1 ||
 			id == IDC_PLAYER2 ||
@@ -1052,20 +1041,7 @@ bool Is_Text_Reveal_Control(HWND dialog, HWND control)
 			id == IDC_END_LOSSES_LABEL ||
 			id == IDC_END_BUILT_LABEL ||
 			id == IDC_END_TOTAL_LABEL ||
-			(id == IDC_PLAYER1 ||
-			 id == IDC_PLAYER2 ||
-			 id == IDC_MPSCORE_KILLS1 ||
-			 id == IDC_MPSCORE_KILLS2 ||
-			 id == IDC_MPSCORE_LOST1 ||
-			 id == IDC_MPSCORE_LOST2 ||
-			 id == IDC_MPSCORE_BUILT1 ||
-			 id == IDC_MPSCORE_BUILT2 ||
-			 id == IDC_MPSCORE_SCORE1 ||
-			 id == IDC_MPSCORE_SCORE2 ||
-			 id == IDC_END_FIRST_NAME ||
-			 id == IDC_END_SECOND_NAME ||
-			 id == IDC_END_FIRST_SCORE ||
-			 id == IDC_END_SECOND_SCORE))) {
+			Is_Quick_Control_B(id))) {
 		return true;
 	}
 	if (Has_Score_Animation(type) && (id == IDC_MPSCORE_GAME ||
@@ -1074,7 +1050,7 @@ bool Is_Text_Reveal_Control(HWND dialog, HWND control)
 			id == IDC_SCORE_KILLS_LABEL ||
 			id == IDC_SCORE_LOSSES_LABEL ||
 			id == IDC_SCORE_BUILT_LABEL ||
-			id == IDC_SCORE_TOTAL_LABEL ||
+			id == Score_Total_Label() ||
 			id == IDC_STATUS ||
 			id == IDC_PLAYER1 ||
 			id == IDC_PLAYER2 ||
@@ -1436,6 +1412,7 @@ int Control_Volume(HWND dialog, HWND control)
 ConvertClass *Get_Shell_Converter(void);
 ConvertClass *Get_Shell2_Converter(void);
 ConvertClass *Get_FS_Allied_Converter(void);
+ConvertClass *Get_FS_Screen_Converter(void);
 ConvertClass *Get_FS_Soviet_Converter(void);
 ConvertClass *Get_Side_Score_Screen_Converter(void);
 ConvertClass *Get_Wait_Cylo_Converter(void);
@@ -1492,6 +1469,9 @@ ConvertClass *Get_Static_Drawer(HWND dialog, HWND control)
 		if (id == IDC_CAMPAIGN_ALLIED) {
 			return Get_FS_Allied_Converter();
 		}
+		if (Edition::IsRA2() && id == IDC_CAMPAIGN_BOOT_CAMP) {
+			return Get_FS_Screen_Converter();
+		}
 		if (id == IDC_CAMPAIGN_SOVIET) {
 			return Get_FS_Soviet_Converter();
 		}
@@ -1517,6 +1497,7 @@ ConvertClass *Get_Static_Drawer(HWND dialog, HWND control)
 }
 
 extern SHPStruct *FSAlliedShape;
+extern SHPStruct *FSBootCampShape;
 extern SHPStruct *FSSovietShape;
 extern SHPStruct *SideScoreScreenAnimShape;
 extern SHPStruct *WaitCyloAnimShape;
@@ -1580,6 +1561,9 @@ SHPStruct *Control_Animation_Shape(HWND dialog, HWND control, bool &allocated)
 	if (type == IDD_CAMPAIGN) {
 		if (id == IDC_CAMPAIGN_ALLIED) {
 			return FSAlliedShape;
+		}
+		if (Edition::IsRA2() && id == IDC_CAMPAIGN_BOOT_CAMP) {
+			return FSBootCampShape;
 		}
 		if (id == IDC_CAMPAIGN_SOVIET) {
 			return FSSovietShape;
@@ -1752,7 +1736,7 @@ char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND contr
 			return "STT:MainButtonYuriWebSite";
 		}
 		if (id == IDC_EXIT_GAME) {
-			return "STT:MainButtonExitGamemd";
+			return Edition::Select("STT:MainButtonExitGame", "STT:MainButtonExitGamemd");
 		}
 	}
 	else if (type == IDD_SINGLE_PLAYER) {
@@ -1771,13 +1755,13 @@ char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND contr
 	}
 	else if (type == IDD_CAMPAIGN) {
 		if (id == IDC_CAMPAIGN_ALLIED) {
-			return "STT:AlliedCampaignIcon";
+			return Edition::Select("STT:CampaignAnimAllied", "STT:AlliedCampaignIcon");
 		}
 		if (id == IDC_CAMPAIGN_BOOT_CAMP) {
 			return "STT:CampaignAnimTutorial";
 		}
 		if (id == IDC_CAMPAIGN_SOVIET) {
-			return "STT:SovietCampaignIcon";
+			return Edition::Select("STT:CampaignAnimSoviet", "STT:SovietCampaignIcon");
 		}
 		if (id == IDC_DIFFICULTY_SLIDER) {
 			return "STT:CampaignSliderDifficulty";
@@ -2335,7 +2319,16 @@ char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND contr
 			return "STT:MsnSaveButtonBack";
 		}
 	}
-	else if (type == IDD_MPSCORE) {
+	else if (type == IDD_MPSCORE || (Edition::IsRA2() && type == IDD_CAMPAIGN_SCORE)) {
+		// The original co-op results use all eight multiplayer rows.
+		if (type == IDD_CAMPAIGN_SCORE) {
+			if (id >= IDC_CAMPAIGN_STATUS1 && id <= IDC_CAMPAIGN_STATUS8) return "STT:MPScoreLabelStatus";
+			if (id == IDC_CAMPAIGN_NAME) return "STT:MPScoreLabelCampaignName";
+			if (id == IDC_MPSCORE_MAP_NAME) return "STT:MPScoreLabelMapName";
+			if (id == IDC_CAMPAIGN_DIFFICULTY) return "STT:MPScoreLabelDifficulty";
+			if (id == IDC_MPSCORE_OK) return "STT:MPCampScoreContinue";
+			if (id == IDC_CANCEL) return "STT:MPCampScoreQuit";
+		}
 		if (id == IDC_MPSCORE_GAME) {
 			return "STT:MPScoreLabelGame";
 		}
@@ -2592,8 +2585,8 @@ char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND contr
 		if (id == IDC_LOBBY_PLAYBUDDY) {
 			return "STT:WOLBuddy";
 		}
-		if (id == IDC_CLAN) {
-			return "STT:WOLClan";
+		if (id == WOLControls::ClanButton(type)) {
+			return Edition::Select("STT:WOLClanLadder", "STT:WOLClan");
 		}
 		if (id == IDC_TOURNAMENT) {
 			return "STT:WOLTournament";
@@ -2749,8 +2742,8 @@ char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND contr
 		if (id == IDC_INFO_PLAY_BUDDY) {
 			return "STT:WOLBuddy";
 		}
-		if (id == IDC_CLAN) {
-			return "STT:WOLClan";
+		if (id == WOLControls::ClanButton(type)) {
+			return Edition::Select("STT:WOLClanLadder", "STT:WOLClan");
 		}
 		if (id == IDC_TOURNAMENT) {
 			return "STT:WOLTournament";
@@ -3023,19 +3016,14 @@ char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND contr
 		if (id == IDC_MPSCORE_TIME) {
 			return "STT:MPCampEndTime";
 		}
-		if (id == IDC_PLAYER1 || id == IDC_PLAYER2 || id == IDC_END_FIRST_NAME || id == IDC_END_SECOND_NAME) {
+		const auto *rows = ScoreControls::Campaign();
+		if (id == rows[0][0] || id == rows[1][0] || id == IDC_END_FIRST_NAME || id == IDC_END_SECOND_NAME) {
 			return "STT:MPScoreLabelPlayer";
 		}
-		if (id == IDC_MPSCORE_KILLS1 || id == IDC_MPSCORE_KILLS2) {
-			return "STT:MPScoreLabelKills";
-		}
-		if (id == IDC_MPSCORE_LOST1 || id == IDC_MPSCORE_LOST2) {
-			return "STT:MPScoreLabelLosses";
-		}
-		if (id == IDC_MPSCORE_BUILT1 || id == IDC_MPSCORE_BUILT2) {
-			return "STT:MPScoreLabelBuilt";
-		}
-		if (id == IDC_MPSCORE_SCORE1 || id == IDC_MPSCORE_SCORE2 || id == IDC_END_FIRST_SCORE || id == IDC_END_SECOND_SCORE) {
+		if (id == rows[0][1] || id == rows[1][1]) return "STT:MPScoreLabelKills";
+		if (id == rows[0][2] || id == rows[1][2]) return "STT:MPScoreLabelLosses";
+		if (id == rows[0][3] || id == rows[1][3]) return "STT:MPScoreLabelBuilt";
+		if (id == rows[0][4] || id == rows[1][4] || id == IDC_END_FIRST_SCORE || id == IDC_END_SECOND_SCORE) {
 			return "STT:MPScoreLabelScore";
 		}
 		if (id == IDC_MPSCORE_OK) {
@@ -3099,12 +3087,11 @@ BOOL CALLBACK Hide_Slide_Control_Proc(HWND window, LPARAM lparam)
 		((type == IDD_CAMPAIGN || type == IDD_OPT_DISPLAY || type == IDD_OPT_CTRL_GAME_SP || type == IDD_MAIN_MENU || type == IDD_OPT_MAIN || type == IDD_MOVIES_AND_CREDITS || type == IDD_MOVIE_LIST || type == IDD_OPT_IPX || type == IDD_MPLAYER_GAME_LIST || type == IDD_SINGLE_PLAYER || type == IDD_SOUND_OPTIONS_DIALOG_LITE || type == IDD_WDT_SELECT_FACTION || type == IDD_WOL_ADD_BUDDY_QUERY || type == IDD_WOL_AUTOLOGIN || type == IDD_WOL_BEGINNICK || type == IDD_WOL_BUDDY_LIST || type == IDD_WOL_LOGIN_LIMITED || type == IDD_WOL_WELCOME_LIMITED || type == IDD_WDT_LOCATION || type == IDD_WOL_LOGIN_FULL || type == IDD_WOL_MATCHING || type == IDD_WOL_MYINFO || type == IDD_WOL_NEWNICK || type == IDD_WOL_NEWNICK_CONSENT || type == IDD_WOL_NEWNICK_NEWSLETTER || type == IDD_WOL_OPTIONS || type == IDD_WOL_WELCOME || type == IDD_MPSCORE || type == IDD_CAMPAIGN_SCORE || type == IDD_CAMPAIGN_END_SCORE) && id == IDC_TOP_PANEL_ANIMATION) ||
 		(Has_Top_Panel_Animation(type) && id == IDC_PREVIEW_FRAME) ||
 		Is_Flag_Control_B(type, id) ||
-		(Has_Main_Screen_Animation(type) && (id == IDC_SCORE_TITLE || id == IDC_SCORE_MESSAGE || id == IDC_SCORE_MOVIE || id == IDC_SCORE_PAR_TIME_LABEL || id == IDC_SCORE_PAR_TIME || id == IDC_SCORE_YOUR_TIME_LABEL || id == IDC_SCORE_YOUR_TIME || id == IDC_SCORE_KILLS_LABEL || id == IDC_SCORE_HEADS_TAKEN || id == IDC_CAMPAIGN_NAME || id == IDC_CAMPAIGN_LABEL || id == IDC_CAMPAIGN_DIFFICULTY || id == IDC_MPSCORE_TIME || id == IDC_END_FIRST_PLACE_LABEL || id == IDC_END_SECOND_PLACE_LABEL || id == IDC_END_PLAYER_LABEL || id == IDC_END_KILLS_LABEL || id == IDC_END_LOSSES_LABEL || id == IDC_END_BUILT_LABEL || id == IDC_END_TOTAL_LABEL || (
-			id == IDC_PLAYER1 || id == IDC_PLAYER2 || id == IDC_MPSCORE_KILLS1 || id == IDC_MPSCORE_KILLS2 ||
-			id == IDC_MPSCORE_LOST1 || id == IDC_MPSCORE_LOST2 || id == IDC_MPSCORE_BUILT1 || id == IDC_MPSCORE_BUILT2 ||
-			id == IDC_MPSCORE_SCORE1 || id == IDC_MPSCORE_SCORE2 || id == IDC_END_FIRST_NAME || id == IDC_END_SECOND_NAME ||
-			id == IDC_END_FIRST_SCORE || id == IDC_END_SECOND_SCORE))) ||
-		(Has_Score_Animation(type) && (id == IDC_MPSCORE_GAME || id == IDC_MPSCORE_TIME || id == IDC_SCORE_PLAYER_LABEL || id == IDC_SCORE_KILLS_LABEL || id == IDC_SCORE_LOSSES_LABEL || id == IDC_SCORE_BUILT_LABEL || id == IDC_SCORE_TOTAL_LABEL || id == IDC_STATUS || id == IDC_PLAYER1 || id == IDC_PLAYER2 || id == IDC_PLAYER3 || id == IDC_PLAYER4 || id == IDC_PLAYER5 || id == IDC_PLAYER6 || id == IDC_PLAYER7 || id == IDC_PLAYER8 || (
+		(Has_Main_Screen_Animation(type) && (Is_Quick_Control_A(id) || id == IDC_SCORE_MOVIE ||
+			id == IDC_CAMPAIGN_NAME || id == IDC_CAMPAIGN_LABEL || id == IDC_CAMPAIGN_DIFFICULTY ||
+			id == IDC_MPSCORE_TIME || (id >= IDC_END_FIRST_PLACE_LABEL && id <= IDC_END_TOTAL_LABEL) ||
+			Is_Quick_Control_B(id))) ||
+		(Has_Score_Animation(type) && (id == IDC_MPSCORE_GAME || id == IDC_MPSCORE_TIME || id == IDC_SCORE_PLAYER_LABEL || id == IDC_SCORE_KILLS_LABEL || id == IDC_SCORE_LOSSES_LABEL || id == IDC_SCORE_BUILT_LABEL || id == Score_Total_Label() || id == IDC_STATUS || id == IDC_PLAYER1 || id == IDC_PLAYER2 || id == IDC_PLAYER3 || id == IDC_PLAYER4 || id == IDC_PLAYER5 || id == IDC_PLAYER6 || id == IDC_PLAYER7 || id == IDC_PLAYER8 || (
 			id == IDC_MPSCORE_KILLS1 || id == IDC_MPSCORE_KILLS2 || id == IDC_MPSCORE_KILLS3 || id == IDC_MPSCORE_KILLS4 ||
 			id == IDC_MPSCORE_KILLS5 || id == IDC_MPSCORE_KILLS6 || id == IDC_MPSCORE_KILLS7 || id == IDC_MPSCORE_KILLS8 ||
 			id == IDC_MPSCORE_LOST1 || id == IDC_MPSCORE_LOST2 || id == IDC_MPSCORE_LOST3 || id == IDC_MPSCORE_LOST4 ||
@@ -3149,7 +3136,10 @@ extern Rect *SmallButtonAnimRect;
 extern Rect *SidePanelButtonRect;
 extern Rect *SidePanelTopTransitionRect;
 extern Rect *MainScreenRect;
+extern Rect *LowerScreenRect;
 extern Rect *SidePanelTopRect;
+void __fastcall Draw_Score_Frame(Surface &surface, ConvertClass &convert, ShapeSet const *shape, int frame,
+	Point2D point, Rect const &clip);
 Point2D __fastcall Rect_Top_Left(Rect const *rect);
 void Audio_Update(void);
 int Count_Sidebar_Controls(HWND window);
@@ -3168,16 +3158,16 @@ static inline int Slide_Phase(int delta)
 	return delta;
 }
 
+static bool Advance_Static_Movie(OwnerDraw::WinData *data, HWND window);
+
 // Slides the frame pieces in sequence and then notifies the dialog.
 // FUNCTION: GAMEMD 0x006071E0
 void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 {
 	OwnerDraw::WinData *record = Get_Data(dialog);
-	bool animate_main_screen = record ? record->HasMainScreenAnimation : false;
-	record = Get_Data(dialog);
-	bool animate_buttons = record ? record->HasButtonAnimation : false;
-	record = Get_Data(dialog);
-	bool animate_top_panel = record ? record->HasTopPanelAnimation : false;
+	bool animate_main_screen = record && record->HasMainScreenAnimation;
+	bool animate_buttons = record && record->HasButtonAnimation;
+	bool animate_top_panel = record && record->HasTopPanelAnimation;
 
 	ConvertClass *drawer = Get_Shell_Converter();
 	ConvertClass *button_convert = OwnerDraw::GetSmallButtonAnimConvert();
@@ -3188,16 +3178,28 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 	ConvertClass *main_screen_convert = Get_Side_Score_Screen_Converter();
 	ShapeSet const *main_screen_shape = (ShapeSet const *)SideScoreScreenTransitionShape;
 	int count = SidePanelTileCount;
-	Rect window = AlternateSurface->Get_Rect();
-	// The rest of the dialog has already been painted, including its
-	// buttons. Do not overwrite those pixels with the last animation cel.
-	BSurface layer(window.Width, window.Height, sizeof(Pixel32));
-	layer.Blit_From(*AlternateSurface);
-	Rect top_background = *SidePanelTopRect;
-	Rect button_panel = *SidePanelButtonRect;
-	Rect top_panel = *SidePanelTopTransitionRect;
-	Rect button_row = *SmallButtonAnimRect;
-	Rect main_screen = *MainScreenRect;
+	// Only the original shell animates. The letterbox around it can be
+	// much larger than the artwork on a widescreen display.
+	const Rect view = AlternateSurface->Get_Rect();
+	const auto frame = RA2Shell::Layout(view.Width, view.Height);
+	const Rect source = Edition::IsRA2() ? Rect(frame.x, frame.y, frame.width, frame.height) : view;
+	const auto local = [&source](Rect r) {
+		r.X -= source.X;
+		r.Y -= source.Y;
+		return r;
+	};
+	BSurface layer(source.Width, source.Height, sizeof(Pixel32));
+	const Rect window = layer.Get_Rect();
+	layer.Blit_From(window, *AlternateSurface, source);
+	Rect top_background = local(*SidePanelTopRect);
+	Rect top_clip = window;
+	if (Edition::IsRA2() && VideoModeHeight < 480) top_clip.Height = top_background.Y + top_background.Height;
+	Rect button_panel = local(*SidePanelButtonRect);
+	Rect top_panel = local(*SidePanelTopTransitionRect);
+	Rect button_row = local(*SmallButtonAnimRect);
+	Rect main_screen = local(*MainScreenRect);
+	const bool large = Edition::IsRA2() ? !frame.Small() : VideoModeWidth >= StandardResWidth;
+	if (Edition::IsRA2() && VideoModeHeight < 480) main_screen.Height = LowerScreenRect->Y - main_screen.Y;
 
 	int dir = reverse ? -1 : 1;
 	int button_frame = 5;
@@ -3252,10 +3254,16 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 		moving.X = top_panel.X;
 		moving.Width = top_panel.Width;
 		moving.Y = top_panel.Y;
-		moving.Height += button_row.Y;
+		moving.Height += button_row.Y - top_panel.Y;
 	}
 	// Keep every cel and the original 30 ms cadence. Allow for the time
 	// spent drawing and presenting instead of accelerating a longer strip.
+	HWND title = GetDlgItem(dialog, IDC_TITLE_MOVIE);
+	WinData *player = title ? Find_Data(title) : nullptr;
+	RECT bounds{};
+	const bool has_title = player && player->StaticMovieHandle && Get_Display_Rect(title, &bounds);
+	const Rect movie_rect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+
 	constexpr int frame_ms = 30;
 	LARGE_INTEGER frequency, begin, now;
 	QueryPerformanceFrequency(&frequency);
@@ -3276,14 +3284,14 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 			Point2D point = Rect_Top_Left(&top_panel);
 			int phase = Slide_Phase(step - order[top_panel_index]);
 			if (phase == SLIDE_NOT_STARTED) {
-				Draw_Shape(layer, *drawer, top_background_shape, !reverse, point, window, SHAPE_WIN_REL);
+				Draw_Shape(layer, *drawer, top_background_shape, !reverse, point, top_clip, SHAPE_WIN_REL);
 			} else if (phase == SLIDE_FINISHED) {
-				Draw_Shape(layer, *drawer, top_background_shape, reverse ? 1 : 0, point, window, SHAPE_WIN_REL);
+				Draw_Shape(layer, *drawer, top_background_shape, reverse ? 1 : 0, point, top_clip, SHAPE_WIN_REL);
 			} else {
 				point = Rect_Top_Left(&top_background);
-				Draw_Shape(layer, *drawer, top_background_shape, 1, point, window, SHAPE_WIN_REL);
+				Draw_Shape(layer, *drawer, top_background_shape, 1, point, top_clip, SHAPE_WIN_REL);
 				point = Rect_Top_Left(&top_panel);
-				Draw_Shape(layer, *drawer, top_panel_shape, phase * dir + top_panel_frame, point, window, SHAPE_WIN_REL);
+				Draw_Shape(layer, *drawer, top_panel_shape, phase * dir + top_panel_frame, point, top_clip, SHAPE_WIN_REL);
 			}
 		}
 		if (animate_buttons) {
@@ -3321,7 +3329,7 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 			}
 		}
 		if (any) {
-			Point2D point(button_row.X, SidePanelBottomRect->Y - button_row.Height);
+			Point2D point(button_row.X, SidePanelBottomRect->Y - source.Y - button_row.Height);
 			int phase = Slide_Phase(step - order[count - 1]);
 			if (phase == SLIDE_NOT_STARTED) {
 				Draw_Shape(layer, *button_convert, button_shape, reverse ? 10 : 1, point, window, SHAPE_WIN_REL);
@@ -3336,33 +3344,48 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 			int phase = Slide_Phase(step - order[main_screen_index]);
 			if (phase == SLIDE_NOT_STARTED) {
 				if (!reverse) {
-					if (VideoModeWidth >= StandardResWidth) point.X += 0x50;
+					if (large) point.X += 0x50;
 				}
-				Draw_Shape(layer, *main_screen_convert, (reverse ? (ShapeSet const *)SideScoreScreenBackdropShape : main_screen_shape), 0, point, window, SHAPE_WIN_REL);
+				Draw_Score_Frame(layer, *main_screen_convert, reverse ? (ShapeSet const *)SideScoreScreenBackdropShape : main_screen_shape, 0, point, window);
 			} else if (phase == SLIDE_FINISHED) {
 				if (reverse) {
-					if (VideoModeWidth >= StandardResWidth) point.X += 0x50;
+					if (large) point.X += 0x50;
 				}
-				Draw_Shape(layer, *main_screen_convert, (reverse ? main_screen_shape : (ShapeSet const *)SideScoreScreenBackdropShape), 0, point, window, SHAPE_WIN_REL);
+				Draw_Score_Frame(layer, *main_screen_convert, reverse ? main_screen_shape : (ShapeSet const *)SideScoreScreenBackdropShape, 0, point, window);
 			} else {
-				if (VideoModeWidth >= StandardResWidth) point.X += 0x50;
-				Draw_Shape(layer, *main_screen_convert, main_screen_shape, phase * dir + main_screen_frame, point, window, SHAPE_WIN_REL);
+				if (large) point.X += 0x50;
+				Draw_Score_Frame(layer, *main_screen_convert, main_screen_shape, phase * dir + main_screen_frame, point, window);
 			}
 		}
 #ifdef RA2_GAME_TESTS
 		GameTest::Menu_Event("cel", GetDialogID(dialog), step);
 #endif
-		if (reverse && step == 0) {
-			// All controls and the first movie frame have been composed.
+		// This loop is synchronous, so the static control's WM_TIMER cannot
+		// run. Advance the same decoder and present both regions atomically.
+		const bool new_frame = has_title && Advance_Static_Movie(player, title);
+		if (has_title && !step && !new_frame) player->StaticMovieHandle->Blit();
+#ifdef RA2_GAME_TESTS
+		if (has_title && dynamic_cast<BinkMovieHandle *>(player->StaticMovieHandle)) {
+			auto *bink = reinterpret_cast<BinkHandle *>(player->StaticMovieHandle->Player);
+			GameTest::Menu_Event("title", GetDialogID(dialog), bink->StartFrame);
+		}
+#endif
+		VisibleSurface->Lock();
+		if (reverse && step == 0 && source == view) {
 			VisibleSurface->Blit_From(layer);
 		} else {
-			VisibleSurface->Lock();
-			VisibleSurface->Blit_From(moving, layer, moving, false, true);
+			// The incoming dialog already contains the first movie frame
+			// and cleared margins. Publish it with the first moving pieces.
+			if (reverse && step == 0) VisibleSurface->Blit_From(*AlternateSurface);
+			VisibleSurface->Blit_From(moving.Bias_To(source), layer, moving, false, true);
 			if (animate_main_screen) {
-				VisibleSurface->Blit_From(main_screen, layer, main_screen, false, true);
+				VisibleSurface->Blit_From(main_screen.Bias_To(source), layer, main_screen, false, true);
 			}
-			VisibleSurface->Unlock();
 		}
+		if (has_title && (!step || new_frame)) {
+			VisibleSurface->Blit_From(movie_rect, *AlternateSurface, movie_rect, false, true);
+		}
+		VisibleSurface->Unlock();
 		// The synchronous slide does not pump queued presents between
 		// steps. Finish a deferred first frame before starting its delay.
 		Display::FlushPending();
@@ -3391,10 +3414,6 @@ void Slide_Pending_Dialog(HWND dialog)
 {
 	OwnerDraw::WinData *data = Find_Data(dialog);
 	if (data != NULL && data->HasFadeAnimation) {
-		HWND item = GetDlgItem(dialog, IDC_TITLE_MOVIE);
-		if (item != NULL) {
-			SendMessage(item, OD_STOPMOVIE, 0, 0);
-		}
 		data->HasFadeAnimation = false;
 		OwnerDraw::DrawCampaignMenuTransition(dialog, false);
 	}
@@ -3529,6 +3548,37 @@ inline int Get_Layout_Dialog_Type(HWND dialog)
 	return 0;
 }
 
+// The final co-op standings share the single player score frame. The two
+// lower displays hold placement, name and score instead of mission times.
+static bool Campaign_End_Control_Rect(int id, int x, Rect *out)
+{
+	switch (id) {
+	case IDC_CAMPAIGN_NAME:         *out = Rect(x + 45,   8, 382, 21); break;
+	case IDC_CAMPAIGN_LABEL:        *out = Rect(x + 45,  30, 110, 21); break;
+	case IDC_CAMPAIGN_DIFFICULTY:   *out = Rect(x + 155, 30, 162, 21); break;
+	case IDC_MPSCORE_TIME:          *out = Rect(x + 317, 30, 110, 21); break;
+	case IDC_END_FIRST_PLACE_LABEL: *out = Rect(x + 81, 368, 134, 21); break;
+	case IDC_END_FIRST_NAME:        *out = Rect(x + 81, 389, 134, 21); break;
+	case IDC_END_FIRST_SCORE:       *out = Rect(x + 81, 410, 134, 21); break;
+	case IDC_END_SECOND_PLACE_LABEL:*out = Rect(x + 256,368, 134, 21); break;
+	case IDC_END_SECOND_NAME:       *out = Rect(x + 256,389, 134, 21); break;
+	case IDC_END_SECOND_SCORE:      *out = Rect(x + 256,410, 134, 21); break;
+	default: {
+		const auto *rows = ScoreControls::Campaign();
+		const int edges[] = {45, 151, 220, 289, 358, 427};
+		for (int col = 0; col < 5; ++col) {
+			const int row = id == IDC_END_PLAYER_LABEL + col ? 0 :
+				id == rows[0][col] ? 1 : id == rows[1][col] ? 2 : -1;
+			if (row < 0) continue;
+			*out = Rect(x + edges[col], 59 + row * 22, edges[col + 1] - edges[col], 22);
+			return true;
+		}
+		return false;
+	}
+	}
+	return true;
+}
+
 // FUNCTION: GAMEMD 0x00608500
 bool __fastcall Select_Control_Rect(HWND parent, HWND child, Rect *out)
 {
@@ -3537,6 +3587,27 @@ bool __fastcall Select_Control_Rect(HWND parent, HWND child, Rect *out)
 
 	type = Get_Layout_Dialog_Type(parent);
 	int id = GetDlgCtrlID(child);
+	if (Edition::IsRA2() && type == IDD_CAMPAIGN) {
+		// The small template already contains the three clickable pictures.
+		// The large artwork has its own hit boxes, including Boot Camp.
+		if (RA2Shell::Layout(VideoModeWidth, VideoModeHeight).Small()) return false;
+		switch (id) {
+		case IDC_CAMPAIGN_ALLIED: *out = Rect(30, 26, 570, 135); break;
+		case IDC_CAMPAIGN_BOOT_CAMP: *out = Rect(82, 187, 468, 108); break;
+		case IDC_CAMPAIGN_SOVIET: *out = Rect(98, 298, 444, 149); break;
+		case IDC_DIFFICULTY_SLIDER: *out = Rect(177, 509, 272, 21); break;
+		case IDC_CAMPAIGN_DIFFICULTY_TITLE: *out = Rect(177, 476, 141, 20); break;
+		case IDC_DIFFICULTY_LABEL: *out = Rect(309, 476, 141, 20); break;
+		default: return false;
+		}
+		return true;
+	}
+	if (Edition::IsRA2() && (type == IDD_MPLAYER_HOST || type == IDD_MPLAYER_GUEST ||
+		type == IDD_WOL_GAMEOPT || type == IDD_WOL_GUEST)) {
+		if (id != IDC_CAMPAIGN_DESCRIPTION) return false;
+		*out = RA2Shell::Layout(VideoModeWidth, VideoModeHeight).Small() ? Rect(52, 78, 396, 143) : Rect(132, 138, 396, 143);
+		return true;
+	}
 	if (type == IDD_CAMPAIGN) {
 		if (VideoModeWidth >= StandardResWidth) {
 			if (id == IDC_CAMPAIGN_ALLIED) {
@@ -3555,48 +3626,27 @@ bool __fastcall Select_Control_Rect(HWND parent, HWND child, Rect *out)
 				rect = new Rect(0xa, 0x1f9, 0x262, 0x14);
 			}
 		}
-	} else if (type == IDD_SINGLE_PLAYER_SCORE) {
+	} else if (type == IDD_SINGLE_PLAYER_SCORE || type == IDD_CAMPAIGN_END_SCORE) {
+		// Both games use the same inset displays around the animated crest.
+		// Anchor the text to the artwork, independent of Windows dialog units.
+		const int x = RA2Shell::Layout(VideoModeWidth, VideoModeHeight).Small() ? 0 : 80;
 		if (id == IDC_SCORE_MOVIE) {
-			int side = Scen->PlayerSideIndex;
-			if (VideoModeWidth >= StandardResWidth) {
-				if (side == SIDE_GDI) {
-					rect = new Rect(0x68, 0x8e, 0x1a8, 0xdc);
-				} else if (side == SIDE_NOD) {
-					rect = new Rect(0x67, 0x82, 0x1a8, 0xe6);
-				} else {
-					rect = new Rect(0x67, 0x82, 0x1a8, 0xe6);
-				}
-			} else {
-				if (side == SIDE_GDI) {
-					rect = new Rect(0x18, 0x8e, 0x1a8, 0xdc);
-				} else if (side == SIDE_NOD) {
-					rect = new Rect(0x17, 0x82, 0x1a8, 0xe6);
-				} else {
-					rect = new Rect(0x17, 0x82, 0x1a8, 0xe6);
-				}
-			}
+			*out = Scen->PlayerSideIndex == SIDE_GDI ? Rect(x + 24, 142, 424, 220) : Rect(x + 23, 130, 424, 230);
+			return true;
 		}
-	} else if (type == IDD_CAMPAIGN_END_SCORE) {
-		if (id == IDC_SCORE_MOVIE) {
-			int side = Scen->PlayerSideIndex;
-			if (VideoModeWidth >= StandardResWidth) {
-				if (side == SIDE_GDI) {
-					rect = new Rect(0x68, 0x8e, 0x1a8, 0xdc);
-				} else if (side == SIDE_NOD) {
-					rect = new Rect(0x67, 0x82, 0x1a8, 0xe6);
-				} else {
-					rect = new Rect(0x67, 0x82, 0x1a8, 0xe6);
-				}
-			} else {
-				if (side == SIDE_GDI) {
-					rect = new Rect(0x18, 0x8e, 0x1a8, 0xdc);
-				} else if (side == SIDE_NOD) {
-					rect = new Rect(0x17, 0x82, 0x1a8, 0xe6);
-				} else {
-					rect = new Rect(0x17, 0x82, 0x1a8, 0xe6);
-				}
-			}
+		if (type == IDD_CAMPAIGN_END_SCORE) return Campaign_End_Control_Rect(id, x, out);
+		switch (id) {
+		case IDC_SCORE_TITLE:           *out = Rect(x + 45,  10, 382, 22); break;
+		case IDC_SCORE_MESSAGE:         *out = Rect(x + 45,  32, 382, 72); break;
+		case IDC_SCORE_KILLS_LABEL:     *out = Rect(x + 45, 105, 165, 22); break;
+		case IDC_SCORE_HEADS_TAKEN:     *out = Rect(x + 217, 105, 210, 22); break;
+		case IDC_SCORE_PAR_TIME_LABEL:  *out = Rect(x + 81, 375, 134, 23); break;
+		case IDC_SCORE_PAR_TIME:        *out = Rect(x + 81, 402, 134, 23); break;
+		case IDC_SCORE_YOUR_TIME_LABEL: *out = Rect(x + 256, 375, 134, 23); break;
+		case IDC_SCORE_YOUR_TIME:       *out = Rect(x + 256, 402, 134, 23); break;
+		default: return false;
 		}
+		return true;
 	} else if (type == IDD_MPLAYER_HOST) {
 		if (id == IDC_CAMPAIGN_DESCRIPTION) {
 			if (VideoModeWidth == LowResWidth) {
@@ -3968,12 +4018,12 @@ bool __fastcall Is_Sidebar_Control(HWND parent, HWND child)
 		return id == IDC_INFO_PLAY_BUDDY ||
 			id == IDC_MANAGE_ACCOUNT ||
 			id == IDC_FORGETACCOUNT ||
-			id == IDC_CLAN ||
+			id == WOLControls::ClanButton(type) ||
 			id == IDC_TOURNAMENT;
 	}
 	if (type == IDD_WOL_CUSTOM_MATCH) {
 		return id == IDC_OPTIONBTN ||
-			id == IDC_CLAN ||
+			id == WOLControls::ClanButton(type) ||
 			id == IDC_TOURNAMENT ||
 			id == IDC_NEWS ||
 			id == IDC_LOBBY_PLAYBUDDY ||
@@ -4278,22 +4328,6 @@ int __fastcall Has_Bottom_Control(HWND dialog)
 
 namespace OwnerDraw {
 // FUNCTION: GAMEMD 0x0060A330
-extern SHPStruct * SideButtonShape;
-ConvertClass *GetSideButtonConvert(void);
-
-static bool Game_Message(HWND dialog)
-{
-	if (!Session.Is_In_Game()) return false;
-	const auto data = Find_Data(dialog);
-	return data && (data->DialogID == IDD_MSGBOX_1 || data->DialogID == IDD_MSGBOX_3 || data->DialogID == IDD_MSGBOX_2BUTTON ||
-		data->DialogID == IDD_MSGBOX_3BUTTON);
-}
-
-static bool Faction_Message_Buttons(HWND dialog)
-{
-	return Game_Message(dialog) && SideButtonShape && GetSideButtonConvert();
-}
-
 // OwnerDraw::ClassifyLayoutBand
 BOOL CALLBACK ClassifyLayoutBand(HWND window, LPARAM lparam)
 {
@@ -4309,7 +4343,7 @@ BOOL CALLBACK ClassifyLayoutBand(HWND window, LPARAM lparam)
 			return TRUE;
 		}
 		if (Is_Popup_Button(parent, window)) {
-			data->LayoutBand = Faction_Message_Buttons(parent) ? LAYOUT_BAND_GAME_SIDEBAR : LAYOUT_BAND_POPUP;
+			data->LayoutBand = LAYOUT_BAND_POPUP;
 		}
 	}
 	return TRUE;
@@ -4467,6 +4501,15 @@ void __fastcall Move_Control_To_Rect(HWND window, Rect *rect)
 		int hv = (spanY - StandardResHeight) / 2;
 		dy = (((spanY - StandardResHeight) / 2) < 0) ? 0 : hv;
 	}
+	if (Edition::IsRA2() && !compact) {
+		const auto shell = RA2Shell::Layout(span, spanY);
+		dx = shell.x;
+		dy = shell.y;
+		if (shell.Shortfall()) {
+			rect->Y = MulDiv(rect->Y, LowerScreenRect->Y, MainScreenRect->Height);
+			rect->Height = MulDiv(rect->Height, LowerScreenRect->Y, MainScreenRect->Height);
+		}
+	}
 	MoveWindow(window, rect->X + dx, rect->Y + dy, rect->Width, rect->Height, FALSE);
 	InvalidateRect(window, NULL, FALSE);
 }
@@ -4552,6 +4595,11 @@ void __fastcall Move_Sidebar_Button(HWND window, Point2D const &size)
 		height = OwnerDraw::SmallButtonAnimShape->Get_Height();
 		Rect *strip = SidePanelTileRect;
 		x = parent_rect.right - offset - parent_rect.left - 156;
+		if (Edition::IsRA2()) {
+			const auto shell = RA2Shell::Layout(area.Width, area.Height);
+			x = shell.x + shell.width - 156;
+			shift = shell.y - shell.Shortfall() - RA2Shell::Layout(size.X, size.Y).y;
+		}
 		int top = strip->Y;
 		int pos = rect.top - top - parent_rect.top + shift;
 		int row = pos / strip->Height;
@@ -4595,6 +4643,18 @@ void __fastcall Move_Sidebar_Control(HWND window, Point2D const &size)
 	}
 	int width = rect.right - rect.left;
 	int height = rect.bottom - rect.top;
+	if (Edition::IsRA2() && !compact) {
+		const auto shell = RA2Shell::Layout(area.Width, area.Height);
+		offset = area.Width - shell.width - shell.x;
+		shift = shell.y - RA2Shell::Layout(size.X, size.Y).y;
+		if (rect.top - parent_rect.top >= SidePanelTileRect->Y) shift -= shell.Shortfall();
+		if (shell.Shortfall() && GetDlgCtrlID(window) == IDC_PREVIEW_FRAME) {
+			// Multiplayer setup adds two lines of text between the preview
+			// and the first button. The map picker needs no text below it.
+			const int bottom = SidePanelTileRect->Y - (GetDlgItem(parent, IDC_GAME_MODE_NAME) ? 32 : 0);
+			height = MIN(height, bottom - (rect.top - parent_rect.top + shift));
+		}
+	}
 	MoveWindow(window, parent_rect.right - Sidebar_Margin(window, width) - width - offset - parent_rect.left, rect.top - parent_rect.top + shift, width, height, FALSE);
 }
 
@@ -4626,6 +4686,10 @@ void __fastcall Move_Bottom_Button(HWND window)
 		w = OwnerDraw::SmallButtonAnimShape->Get_Width();
 		h = OwnerDraw::SmallButtonAnimShape->Get_Height();
 		x = frame.right - dx - frame.left - 156;
+		if (Edition::IsRA2()) {
+			const auto shell = RA2Shell::Layout(span, frame.bottom - frame.top);
+			x = shell.x + shell.width - 156;
+		}
 		int top = SidePanelTileRect->Y;
 		int height = SidePanelTileRect->Height;
 		y = top + ((SidePanelBottomRect->Y - top) / height - 1) * height;
@@ -4652,6 +4716,10 @@ void __fastcall Move_Bottom_Control(HWND window)
 	int h = own.bottom - own.top;
 	int half = Sidebar_Margin(window, w);
 	int x = client.right - half - w - dx - client.left;
+	if (Edition::IsRA2() && !compact) {
+		const auto shell = RA2Shell::Layout(span, client.bottom - client.top);
+		x = shell.x + shell.width - half - w;
+	}
 	MoveWindow(window, x, compact ? SideAddonRect->Y - h : SidePanelBottomRect->Y - h, w, h, FALSE);
 }
 
@@ -4678,6 +4746,11 @@ void __fastcall Move_Hint_Line(HWND window)
 	}
 	int h = own.bottom - own.top;
 	int w = own.right - own.left;
+	if (Edition::IsRA2() && !compact) {
+		const auto shell = RA2Shell::Layout(span, spanY);
+		dx = shell.x;
+		dy = spanY - shell.height - shell.y;
+	}
 	MoveWindow(window, dx + client.left + 10, client.bottom - h - dy - 1, w, h, FALSE);
 }
 
@@ -4700,6 +4773,10 @@ void __fastcall Move_Version_Text(HWND window)
 	int h = own.bottom - own.top;
 	int half = Sidebar_Margin(window, w);
 	int x = client.right - half - w - dx - client.left;
+	if (Edition::IsRA2() && !compact) {
+		const auto shell = RA2Shell::Layout(span, client.bottom - client.top);
+		x = shell.x + shell.width - half - w;
+	}
 	MoveWindow(window, x, compact ? SideAddonRect->Height + SideAddonRect->Y - h : SidePanelBottomRect->Height + SidePanelBottomRect->Y - h, w, h, FALSE);
 }
 
@@ -4728,6 +4805,20 @@ static void Centre_Control(HWND window, const Point2D &template_size)
 	auto data = Find_Data(window);
 	if (data && data->ControlType == CONTROL_COMBOBOX) ComboBox_GetDroppedControlRect(window, &own);
 	MapWindowPoints(nullptr, parent, reinterpret_cast<POINT *>(&own), 2);
+	if (Edition::IsRA2()) {
+		// RA2 templates use 640x480 as their reference. Keep the native
+		// control sizes, including the drop-down portion of combo boxes.
+		int x = own.left + (VideoModeWidth - template_size.X) / 2;
+		int y = own.top + (VideoModeHeight - template_size.Y) / 2;
+		int height = own.bottom - own.top;
+		if (!Session.Is_In_Game() && VideoModeHeight < 480) {
+			// Keep interactive content above the lower hint bar in 640x400.
+			y = MulDiv(own.top, VideoModeHeight - 32, 480 - 32);
+			height = MulDiv(height, VideoModeHeight - 32, 480 - 32);
+		}
+		MoveWindow(window, x, y, own.right - own.left, height, FALSE);
+		return;
+	}
 
 	// These dialogs share the 800x600 resource layout. Their actual units
 	// vary with the selected dialog font, so use this template's measured size.
@@ -4783,6 +4874,19 @@ static void Centre_Dialog_Content(HWND dialog)
 		const int h = MulDiv(area.bottom - area.top, target_height, height);
 		MoveWindow(child, x, y, w, h, FALSE);
 	}
+	if (Edition::IsRA2() && VideoModeHeight < 480 && OwnerDraw::GetDialogID(dialog) == IDD_OPT_KEYBOARD) {
+		// Win32 keeps the closed combo at its font's height when the 640x400
+		// layout compresses the other rows. Leave room for the group caption.
+		HWND box = GetDlgItem(dialog, IDC_KEY_DESCRIPTION_BOX);
+		HWND text = GetDlgItem(dialog, IDC_KEY_DESCRIPTION);
+		RECT category{}, frame{}, label{};
+		if (!content(GetDlgItem(dialog, IDC_KEY_CATEGORY), category) || !content(box, frame) || !content(text, label)) return;
+		const int offset = category.bottom + 2 - frame.top;
+		if (offset > 0) {
+			MoveWindow(box, frame.left, frame.top + offset, frame.right - frame.left, frame.bottom - frame.top - offset, FALSE);
+			MoveWindow(text, label.left, label.top + offset, label.right - label.left, label.bottom - label.top, FALSE);
+		}
+	}
 }
 
 
@@ -4833,9 +4937,6 @@ void __fastcall Adjust_Control_Position(HWND window)
 			y -= 1;
 		} else if (id == IDC_SHORT_GAME || id == IDC_MCV_REPACKS || id == IDC_CRATES_APPEAR || id == IDC_SUPER_WEAPONS) {
 			x -= 1;
-		} else if (id == IDC_PLAYER_NAME) {
-			x += 1;
-			w += 1;
 		}
 	} else if (type == IDD_MPLAYER_GAME_LIST) {
 		if (id == IDC_INPUT) {
@@ -4851,13 +4952,6 @@ void __fastcall Adjust_Control_Position(HWND window)
 		} else if (id == IDC_CREDITS) {
 			y -= 1;
 		}
-	} else if (type == IDD_SINGLE_PLAYER_SCORE) {
-		if (Is_Quick_Control_A(id)) {
-			if (VideoModeWidth >= StandardResWidth) {
-				y += 10 - (StandardResHeight - LowResHeight) / 2;
-			}
-		}
-	} else if (type == IDD_CAMPAIGN_END_SCORE) {
 	} else if (type == IDD_MPSCORE) {
 		if (id == IDC_MPSCORE_BAR3 || id == IDC_MPSCORE_BAR4 || id == IDC_MPSCORE_BAR2 || id == IDC_MPSCORE_BAR5) {
 			y += 1;
@@ -4878,9 +4972,6 @@ void __fastcall Adjust_Control_Position(HWND window)
 		if (id == IDC_ICON_BADGE_RANK2) {
 			x += 1;
 		}
-	}
-	if (type == IDD_SKIRMISH_GAME) {
-		x += 0;
 	}
 	if (x != old_x || y != old_y || w != old_w || h != old_h) {
 		MoveWindow(window, x, y, w, h, FALSE);
@@ -4911,12 +5002,15 @@ BOOL CALLBACK Move_Child_For_Resolution(HWND window, LPARAM lparam)
 			Move_Hint_Line(window);
 		} else if (Is_Version_Text(parent, window)) {
 			Move_Version_Text(window);
-		} else if (Has_Centred_Content(parent)) {
+		} else if ((Edition::IsRA2() && !Session.Is_In_Game()) || Has_Centred_Content(parent)) {
 			Centre_Control(window, *reinterpret_cast<const Point2D *>(lparam));
 		} else {
 			Keep_Control_Position(window);
 		}
-		Adjust_Control_Position(window);
+		// These are offsets from the template. Reapplying them after each
+		// resolution change walks the title out of the monitor frame.
+		const auto owner = Find_Data(parent);
+		if (!owner || !owner->shellLayoutApplied) Adjust_Control_Position(window);
 	}
 	return TRUE;
 }
@@ -4934,6 +5028,21 @@ void __fastcall UpdateControlPosition(HWND dialog, LPARAM lparam)
 	const bool centred = Has_Centred_Content(dialog);
 	EnumChildWindows(dialog, Move_Child_For_Resolution, centred || Session.Is_In_Game() ? LPARAM(&size) : lparam);
 	if (centred) Centre_Dialog_Content(dialog);
+	if (OwnerDraw::GetDialogID(dialog) == IDD_SKIRMISH_GAME) {
+		// Both templates give the name edit and the AI slots the same column.
+		// Use the final combo bounds after dialog-unit conversion and centering.
+		// The edit painter includes its right edge, the combo painter does not.
+		const HWND name = GetDlgItem(dialog, IDC_PLAYER_NAME);
+		RECT edit{}, slot{};
+		if (GetWindowRect(name, &edit) && GetWindowRect(GetDlgItem(dialog, IDC_SKIRMISH_AI1), &slot)) {
+			POINT origin{slot.left, edit.top};
+			ScreenToClient(dialog, &origin);
+			MoveWindow(name, origin.x, origin.y, slot.right - slot.left - 1, edit.bottom - edit.top, FALSE);
+		}
+	}
+	if (Edition::IsRA2() && !Session.Is_In_Game()) {
+		if (auto data = Find_Data(dialog)) data->shellLayoutApplied = true;
+	}
 }
 }
 
@@ -5193,6 +5302,7 @@ void __fastcall LoadNotInGameResources(HWND dialog)
 	if (data == NULL) {
 		return;
 	}
+	data->shellBackdropState = 0;
 	int type = data->DialogID;
 	if (type == IDD_CAMPAIGN) {
 		data->StaticShapeDrawer = Get_FS_Backdrop_Converter();
@@ -5214,6 +5324,12 @@ void __fastcall LoadNotInGameResources(HWND dialog)
 		data->StaticShapeDrawer = Get_Side_Score_Screen_Converter();
 		data->DialogBackground = SideScoreScreenBackdropShape;
 		data->DialogBackgroundEx = SideScoreScreenBackdropShape;
+	} else if (Edition::IsRA2()) {
+		// RA2 uses the common shell for the lobby, skirmish and map picker.
+		// The per-dialog SHP/PAL pairs are exclusive to the expansion.
+		data->StaticShapeDrawer = Get_Shell_Converter();
+		data->DialogBackground = MainScreenShape640;
+		data->DialogBackgroundEx = MainScreenShape;
 	} else if (type == IDD_CHOOSE_MAP) {
 		data->StaticShapeDrawer = Get_Customize_Battle_Converter();
 		data->DialogBackground = MainScreenShape640;
@@ -5296,7 +5412,6 @@ int __fastcall GetDialogID(HWND dialog)
 }
 }
 
-void __fastcall Show_Title_Movie(HWND dialog);
 namespace OwnerDraw {
 	void Display_Dialog(HWND window);
 	HWND __fastcall Begin_Dialog(int resource, DLGPROC proc, int param);
@@ -5304,16 +5419,14 @@ namespace OwnerDraw {
 }
 
 // FUNCTION: GAMEMD 0x0060D380
-int __fastcall Dialog_Box(int resource, DLGPROC proc, bool focus)
+int __fastcall Dialog_Box(int resource, DLGPROC proc, OwnerDraw::TitleMovie *title)
 {
 	int result;
 	HWND dialog = OwnerDraw::Begin_Dialog(resource, proc, 0);
 	result = 0;
 	if (dialog != NULL) {
 		SetWindowLong(dialog, DWL_USER, (LONG)&result);
-		if (focus) {
-			Show_Title_Movie(dialog);
-		}
+		if (title) title->Attach(dialog);
 		OwnerDraw::Display_Dialog(dialog);
 #ifdef RA2_GAME_TESTS
 		const DWORD test_start = GetTickCount();
@@ -5323,7 +5436,7 @@ int __fastcall Dialog_Box(int resource, DLGPROC proc, bool focus)
 #ifdef RA2_GAME_TESTS
 			if (resource == IDD_SINGLE_PLAYER && GetTickCount() - test_start > 650) {
 				GameTest::Capture(L"single.png");
-				const bool start = !GameTest::Finished && (GameTest::Save || GameTest::Logic || GameTest::Menus || GameTest::Focus);
+				const bool start = !GameTest::Finished && (GameTest::CampaignRun || GameTest::Save || GameTest::Logic || GameTest::Menus || GameTest::Focus);
 				const int id = !GameTest::Finished && GameTest::Load ? IDC_LOAD_SAVED_GAME : !start ? IDC_BACK :
 					GameTest::Skirmish ? IDC_SKIRMISH : IDC_NEW_CAMPAIGN;
 				if (!GameTest::Click_Control(id) || result == 0) break;
@@ -5502,7 +5615,7 @@ LRESULT CALLBACK OwnerDraw::ComboDropWinCtrlProc(HWND window, UINT message, WPAR
 		OwnerDraw::ComboDropActiveParentHwnd = NULL;
 		ReleaseCapture();
 		KillTimer(window, 0);
-		break;
+		return DefWindowProcA(window, message, wparam, lparam);
 	case WM_VSCROLL: {
 		int top = SendMessageA(data->attachedWindow, SBM_GETPOS, 0, 0);
 		if (top != SendMessageA(window, CB_GETTOPINDEX, 0, 0)) {
@@ -5597,18 +5710,10 @@ LRESULT CALLBACK OwnerDraw::ComboDropWinCtrlProc(HWND window, UINT message, WPAR
 			}
 			SendMessageA(OwnerComboHandle, CB_SETCURSEL, clamped, 0);
 			int id = GetWindowLongA(OwnerComboHandle, GWL_ID);
-			if (need_scrollbar) {
-				DestroyWindow(data->attachedWindow);
-			}
-			ReleaseCapture();
 			SendMessageA(OwnerComboHandle, CB_SHOWDROPDOWN, FALSE, 0);
 			PostMessageA(parent, WM_COMMAND, (id & 0xffff) | (CBN_SELCHANGE << 16), (LPARAM)OwnerComboHandle);
 			return 0;
 		}
-		if (need_scrollbar) {
-			DestroyWindow(data->attachedWindow);
-		}
-		ReleaseCapture();
 		SendMessageA(OwnerComboHandle, CB_SHOWDROPDOWN, FALSE, 0);
 		return 0;
 	}
@@ -5746,8 +5851,14 @@ LRESULT CALLBACK OwnerDraw::ComboDropWinCtrlProc(HWND window, UINT message, WPAR
 		return 0;
 	}
 	case WM_DESTROY:
+		// The scrollbar is a sibling. All close paths (including
+		// CB_SHOWDROPDOWN(FALSE)) must remove it from the dialog's hit tests.
+		if (data && data->attachedWindow) {
+			auto *scroll = Find_Data(data->attachedWindow);
+			if (scroll && scroll->ownerWindow == window) DestroyWindow(data->attachedWindow);
+		}
 		Remove_Audio_File_Window(window);
-		break;
+		return DefWindowProcA(window, message, wparam, lparam);
 	}
 	if (need_scrollbar == 1) {
 		if (data && !data->attachedWindow) {
@@ -6293,12 +6404,10 @@ LRESULT CALLBACK OwnerDraw::CtrlProc(HWND window, UINT message, WPARAM wparam, L
 	ctrlmessages.add(key, processing);
 
 	const bool is_paint = message == WM_PAINT;
-	if (is_paint) {
-		if (!GameInFocus && SpecialDialog == SDLG_NONE) {
-			ValidateRect(window, NULL);
-			ctrlmessages.remove(key);
-			return(0);
-		}
+	if (is_paint && !GameInFocus) {
+		ValidateRect(window, NULL);
+		ctrlmessages.remove(key);
+		return 0;
 	}
 
 	if (GameInFocus == true && !was_in_focus) {
@@ -6964,7 +7073,7 @@ LRESULT CALLBACK OwnerDraw::ButtonCtrlProc(HWND window, UINT message, WPARAM wpa
 					int side = Scen->PlayerSideIndex;
 					if (side == SIDE_GDI) {
 						pixel = DSurface::Build_Hicolor_Pixel(AlliedButtonDisabledColor);
-					} else if (side == SIDE_NOD) {
+					} else if (side == SIDE_NOD || Edition::IsRA2()) {
 						pixel = DSurface::Build_Hicolor_Pixel(SovietButtonDisabledColor);
 					} else {
 						pixel = DSurface::Build_Hicolor_Pixel(YuriButtonDisabledColor);
@@ -7759,37 +7868,107 @@ LRESULT CALLBACK OwnerDraw::NewEditHandler(HWND window, UINT message, WPARAM wpa
 // Advances the movie a static control plays.
 #define STATIC_MOVIE_TIMER	101
 
-static inline void Stop_Static_Movie(OwnerDraw::WinData *data, HWND window)
+static void Stop_Static_Movie(OwnerDraw::WinData *data, HWND window)
 {
-	if (data->StaticMovieHandle != NULL) {
-		delete data->StaticMovieHandle;
-		data->StaticMovieHandle = NULL;
-	}
 	KillTimer(window, STATIC_MOVIE_TIMER);
-	if (data->StaticMovieAuxHandle != NULL) {
-		delete data->StaticMovieAuxHandle;
-		data->StaticMovieAuxHandle = NULL;
+	if (!data->StaticMovieBorrowed) delete data->StaticMovieHandle;
+	data->StaticMovieHandle = nullptr;
+	data->StaticMovieBorrowed = false;
+	delete data->StaticMovieAuxHandle;
+	data->StaticMovieAuxHandle = nullptr;
+}
+
+static void Start_Static_Movie(OwnerDraw::WinData *data, HWND window, MovieHandle *movie, bool borrowed)
+{
+	if (!movie) return;
+	data->StaticMovieHandle = movie;
+	data->StaticMovieBorrowed = borrowed;
+	RECT drect;
+	Get_Display_Rect(window, &drect);
+	movie->SetPosition(drect.left, drect.top);
+	int height = movie->Height;
+	// The 640x400 shell uses the 640x480 clip. Keep its bottom above the hint bar.
+	if (Edition::IsRA2() && VideoModeHeight < 480 && GetDlgCtrlID(window) == IDC_TITLE_MOVIE &&
+			LowerScreenRect && LowerScreenRect->Y > drect.top && dynamic_cast<BinkMovieHandle *>(movie)) {
+		height = LowerScreenRect->Y - drect.top;
+		reinterpret_cast<BinkHandle *>(movie->Player)->DestRect.Height = height;
+	}
+	MoveWindow(window, drect.left, drect.top, movie->Width, height, FALSE);
+	SetTimer(window, STATIC_MOVIE_TIMER, 34, NULL);
+}
+
+static void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char const *movieName)
+{
+	Stop_Static_Movie(data, window);
+	Start_Static_Movie(data, window, OwnerDraw_InitMovieHandle(movieName, AlternateSurface, nullptr), false);
+}
+
+OwnerDraw::TitleMovie::~TitleMovie()
+{
+	delete current;
+}
+
+void OwnerDraw::TitleMovie::Suspend()
+{
+	if (current && !suspended) {
+		current->Pause(true);
+		suspended = true;
 	}
 }
 
-static inline void Play_Static_Movie(OwnerDraw::WinData *data, HWND window, char const *movieName)
+// FUNCTION: GAMEMD 0x0052B9B0
+void OwnerDraw::TitleMovie::Attach(HWND dialog)
 {
-	Stop_Static_Movie(data, window);
-	RECT drect;
-	Get_Display_Rect(window, &drect);
-	data->StaticMovieHandle = OwnerDraw_InitMovieHandle(movieName, AlternateSurface, NULL);
-	if (data->StaticMovieHandle != NULL) {
-		data->StaticMovieHandle->SetPosition(drect.left, drect.top);
-		MovieHandle *movie = data->StaticMovieHandle;
-		MoveWindow(window, drect.left, drect.top, movie->Width, movie->Height, FALSE);
-		SetTimer(window, STATIC_MOVIE_TIMER, 34, NULL);
-	} else {
-		KillTimer(window, STATIC_MOVIE_TIMER);
-		if (data->StaticMovieAuxHandle != NULL) {
-			delete data->StaticMovieAuxHandle;
-			data->StaticMovieAuxHandle = NULL;
+	HWND control = GetDlgItem(dialog, IDC_TITLE_MOVIE);
+	WinData *data = control ? Find_Data(control) : nullptr;
+	if (!data) return;
+	Stop_Static_Movie(data, control);
+	const auto frame = RA2Shell::Layout(VideoModeWidth, VideoModeHeight);
+	const bool compact = Edition::IsRA2() ? frame.Small() : VideoModeWidth == 640;
+	const int x = Edition::IsRA2() ? frame.x : MAX(0, (VideoModeWidth - 800) / 2);
+	const int y = Edition::IsRA2() ? frame.y : MAX(0, (VideoModeHeight - 600) / 2);
+	SetWindowPos(control, NULL, x, y, -1, -1, SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW);
+	if (!current || compact != compactMovie || target != AlternateSurface) {
+		delete current;
+		compactMovie = compact;
+		target = AlternateSurface;
+		current = OwnerDraw_InitMovieHandle(compactMovie ? "Ra2ts_s" : "Ra2ts_l", target, nullptr);
+#ifdef RA2_GAME_TESTS
+		auto *movie = dynamic_cast<BinkMovieHandle *>(current);
+		GameTest::Menu_Event("title-open", GetDialogID(dialog),
+			movie ? reinterpret_cast<BinkHandle *>(movie->Player)->Bink->Frames : 0);
+#endif
+	} else if (suspended) {
+		current->Pause(false);
+	}
+	suspended = false;
+	data->StaticLoopMovie = true;
+	Start_Static_Movie(data, control, current, true);
+}
+
+static bool Advance_Static_Movie(OwnerDraw::WinData *data, HWND window)
+{
+	MovieHandle *movie = data->StaticMovieHandle;
+	if (!movie) return false;
+	const bool changed = movie->AdvanceFrame();
+#ifdef RA2_GAME_TESTS
+	if (GameTest::Focus && data->StaticMovieBorrowed && dynamic_cast<BinkMovieHandle *>(movie)) {
+		auto *bink = reinterpret_cast<BinkHandle *>(movie->Player);
+		static GameTest::MovieFocusCheck focus(*bink->Bink, true);
+		focus.Poll(bink->StartFrame);
+	}
+#endif
+	if (movie->FramesLeft()) {
+		if (data->StaticLoopMovie) {
+#ifdef RA2_GAME_TESTS
+			if (data->StaticMovieBorrowed) GameTest::Menu_Event("title-loop", OwnerDraw::GetDialogID(GetParent(window)));
+#endif
+			movie->SeekToFrame(1);
+		} else {
+			Stop_Static_Movie(data, window);
 		}
 	}
+	return changed;
 }
 
 // FUNCTION: GAMEMD 0x006153E0
@@ -7818,16 +7997,7 @@ LRESULT CALLBACK OwnerDraw::StaticCtrlProc(HWND window, UINT message, WPARAM wpa
 		} else if (data->StaticDrawMode == STATIC_DRAW_ANIMATED) {
 			KillTimer(window, 0);
 		}
-		HWND const movieWindow = window;
-		if (data->StaticMovieHandle != NULL) {
-			delete data->StaticMovieHandle;
-			data->StaticMovieHandle = NULL;
-		}
-		KillTimer(movieWindow, STATIC_MOVIE_TIMER);
-		if (data->StaticMovieAuxHandle != NULL) {
-			delete data->StaticMovieAuxHandle;
-			data->StaticMovieAuxHandle = NULL;
-		}
+		Stop_Static_Movie(data, window);
 	}
 	default:
 		goto call_original;
@@ -7871,12 +8041,7 @@ LRESULT CALLBACK OwnerDraw::StaticCtrlProc(HWND window, UINT message, WPARAM wpa
 			if (data->text != NULL && (text || (typewriter && data->StaticAnimationRunning))) {
 				LONG style = GetWindowLong(window, GWL_STYLE);
 				int draw_flags = 16;
-				if (GetDlgCtrlID(window) == IDC_MSGBOX_TEXT && Game_Message(GetParent(window))) {
-					draw_flags = DT_CENTER | DT_WORDBREAK;
-					int width, height;
-					data->Font->GetTextDimension(data->text, &width, &height, text_rect.right - text_rect.left);
-					if (height <= text_rect.bottom - text_rect.top) draw_flags |= DT_VCENTER;
-				} else if (style & SS_CENTER) {
+				if (style & SS_CENTER) {
 					draw_flags = 17;
 				} else if (style & SS_RIGHT) {
 					draw_flags = 18;
@@ -7947,7 +8112,18 @@ LRESULT CALLBACK OwnerDraw::StaticCtrlProc(HWND window, UINT message, WPARAM wpa
 							Point2D point(rect.X, rect.Y);
 							Rect bounds = AlternateSurface->Get_Rect();
 							int frame = data->StaticCurrentFrame;
-							Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
+							if (Edition::IsRA2() && VideoModeHeight < 480 && height > rect.Height &&
+									(OwnerDraw::GetDialogID(GetParent(window)) == IDD_CAMPAIGN || GetDlgCtrlID(window) == IDC_SCORE_MOVIE)) {
+								// The controls use 480-line SHPs. Composite the transparent
+								// frame at native size, then fit it to its shorter hit rectangle.
+								BSurface emblem(width, height, sizeof(Pixel32));
+								Rect native = emblem.Get_Rect();
+								emblem.Blit_From(native, *AlternateSurface, rect);
+								Draw_Shape(emblem, *drawer, (ShapeSet const *)shapes, frame, Point2D(0, 0), native, SHAPE_WIN_REL);
+								AlternateSurface->Blit_From(rect, emblem, native);
+							} else {
+								Draw_Shape(*AlternateSurface, *drawer, (ShapeSet const *)shapes, frame, point, bounds, SHAPE_WIN_REL);
+							}
 							if (animated && data->StaticAnimationRunning) {
 								if (++frame >= data->StaticFrameCount) {
 									frame = 0;
@@ -8086,19 +8262,7 @@ LRESULT CALLBACK OwnerDraw::StaticCtrlProc(HWND window, UINT message, WPARAM wpa
 
 	case WM_TIMER: {
 		if (wparam == STATIC_MOVIE_TIMER) {
-			if (data->StaticMovieHandle != NULL) {
-				if (data->StaticMovieHandle->AdvanceFrame()) {
-					InvalidateRect(window, NULL, FALSE);
-				}
-				if (data->StaticMovieHandle->FramesLeft()) {
-					if (data->StaticLoopMovie) {
-						data->StaticMovieHandle->SeekToFrame(1);
-						DebugString("Looping movie\n");
-					} else {
-						Stop_Static_Movie(data, window);
-					}
-				}
-			}
+			if (Advance_Static_Movie(data, window)) InvalidateRect(window, NULL, FALSE);
 			break;
 		}
 		if (data->StaticDrawMode == STATIC_DRAW_TYPEWRITER) {
@@ -8604,59 +8768,38 @@ LRESULT CALLBACK OwnerDraw::ComboBoxCtrlProc(HWND window, UINT message, WPARAM w
 			break;
 		}
 
-		RECT parent_rect;
-		Get_Display_Rect(GetParent(window), &parent_rect);
+		const HWND parent = GetParent(window);
+		RECT parent_rect{}, drop_rect{};
+		if (!Get_Display_Rect(parent, &parent_rect) ||
+				!SendMessage(window, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&drop_rect)) return FALSE;
 
-		RECT drop_rect;
-		SendMessage(window, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&drop_rect);
-		if (drop_rect.bottom > parent_rect.bottom) {
-			drop_rect.bottom = parent_rect.bottom;
-		}
+		// Windows reports the native drop rectangle in screen coordinates.
+		// Only its height is useful here. Position and clip the custom list
+		// in the parent dialog, independently of the monitor or window origin.
+		const int item_height = SendMessage(window, CB_GETITEMHEIGHT, 0, 0);
+		const int count = SendMessage(window, CB_GETCOUNT, 0, 0);
+		if (item_height <= 0 || count <= 0) return FALSE;
+		const int limit = data->ComboBoxMaxVisibleDropItems > 0
+			? data->ComboBoxMaxVisibleDropItems
+			: MAX(1, int(drop_rect.bottom - drop_rect.top) / item_height);
+		const int top = display_rect.top + client_rect.bottom + 1;
+		const int rows = MIN(MIN(count, limit), int(parent_rect.bottom - top) / item_height);
+		if (rows < 1) return FALSE;
 
-		int item_height = SendMessage(window, CB_GETITEMHEIGHT, 0, 0);
-		int height = drop_rect.bottom - drop_rect.top;
-		int visible = (height - 1) / item_height;
-		int count = SendMessage(window, CB_GETCOUNT, 0, 0);
-		if (count < 1) {
-			count = 1;
-		}
-		if (data->ComboBoxMaxVisibleDropItems > 0) {
-			if (count >= data->ComboBoxMaxVisibleDropItems) {
-				count = data->ComboBoxMaxVisibleDropItems;
-			}
-			height = count * item_height + 1;
-		} else if (visible > count) {
-			height = count * item_height + 1;
-		}
-
-		if (display_rect.bottom + height > parent_rect.bottom) {
-			height = parent_rect.bottom - display_rect.bottom;
-			if (height < item_height) {
-				height = parent_rect.bottom - display_rect.bottom;
-			}
-		}
-
-		RECT parent_display;
-		RECT combo_display;
-		HWND parent = GetParent(window);
-		Get_Display_Rect(parent, &parent_display);
-		Get_Display_Rect(window, &combo_display);
-
-		int x = combo_display.left - parent_display.left;
-		int y = combo_display.top - parent_display.top;
 		HWND dropdown_window = CreateWindowEx(
 			0,
 			"ComboDropWin",
 			NULL,
 			WS_CHILD,
-			x,
-			client_rect.bottom + y + 1,
+			display_rect.left - parent_rect.left,
+			top - parent_rect.top,
 			client_rect.right,
-			height - height % item_height,
-			GetParent(window),
+			rows * item_height,
+			parent,
 			NULL,
 			ProgramInstance,
 			window);
+		if (!dropdown_window) return FALSE;
 
 		OwnerDraw::WinData *dropdown_data = NULL;
 		if (!OwnerDraw::Dialogs.getPointer(dropdown_window, &dropdown_data)) {
@@ -8664,7 +8807,6 @@ LRESULT CALLBACK OwnerDraw::ComboBoxCtrlProc(HWND window, UINT message, WPARAM w
 			OwnerDraw::Dialogs.add(dropdown_window, tmp);
 		}
 
-		Add_Audio_File_Window(dropdown_window);
 		Add_Audio_File_Window(dropdown_window);
 		SendMessage(dropdown_window, OD_DROPSUBCLASSED, 0, 0);
 		SendMessage(GetParent(window), OD_SETTOP, (WPARAM)dropdown_window, 1);
@@ -8925,13 +9067,6 @@ LRESULT CALLBACK OwnerDraw::ComboBoxCtrlProc(HWND window, UINT message, WPARAM w
 	case WM_PAINT: {
 		BitFont *font = data->Font;
 		LRESULT dropped = SendMessage(window, CB_GETDROPPEDSTATE, 0, 0);
-		RECT wrect;
-		GetWindowRect(window, &wrect);
-		RECT dropped_rect;
-		SendMessage(window, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&dropped_rect);
-
-		dropped_rect.top += (display_rect.bottom - display_rect.top + 1);
-		dropped_rect.bottom = dropped_rect.bottom + display_rect.top - display_rect.bottom - 1;
 
 		Rect rect(display_rect.left, display_rect.top, display_rect.right - display_rect.left, 24);
 
@@ -10931,7 +11066,7 @@ void ODCacheImages(void)
 	SurfaceCache.CachePCX("lati.pcx");
 	SurfaceCache.CachePCX("rusi.pcx");
 	SurfaceCache.CachePCX("obsi.pcx");
-	SurfaceCache.CachePCX("yrii.pcx");
+	if (!Edition::IsRA2()) SurfaceCache.CachePCX("yrii.pcx");
 	SurfaceCache.CachePCX("arrow_uu.pcx");
 	SurfaceCache.CachePCX("arrow_ud.pcx");
 	SurfaceCache.CachePCX("arrow_du.pcx");
@@ -11007,27 +11142,29 @@ void ODCacheImages(void)
 	SurfaceCache.CachePCX("wolrslkob.pcx");
 	SurfaceCache.CachePCX("wolrslknob.pcx");
 	SurfaceCache.CachePCX("gt18.pcx");
-	SurfaceCache.CachePCX("private.pcx");
-	SurfaceCache.CachePCX("corporal.pcx");
-	SurfaceCache.CachePCX("sergeant.pcx");
-	SurfaceCache.CachePCX("lieutena.pcx");
-	SurfaceCache.CachePCX("major.pcx");
-	SurfaceCache.CachePCX("colonel.pcx");
-	SurfaceCache.CachePCX("stargen.pcx");
-	SurfaceCache.CachePCX("briggenr.pcx");
-	SurfaceCache.CachePCX("general.pcx");
-	SurfaceCache.CachePCX("comchief.pcx");
-	SurfaceCache.CachePCX("cooperat.pcx");
-	SurfaceCache.CachePCX("number0.pcx");
-	SurfaceCache.CachePCX("number1.pcx");
-	SurfaceCache.CachePCX("number2.pcx");
-	SurfaceCache.CachePCX("number3.pcx");
-	SurfaceCache.CachePCX("number4.pcx");
-	SurfaceCache.CachePCX("number5.pcx");
-	SurfaceCache.CachePCX("number6.pcx");
-	SurfaceCache.CachePCX("number7.pcx");
-	SurfaceCache.CachePCX("number8.pcx");
-	SurfaceCache.CachePCX("number9.pcx");
+	if (!Edition::IsRA2()) {
+		SurfaceCache.CachePCX("private.pcx");
+		SurfaceCache.CachePCX("corporal.pcx");
+		SurfaceCache.CachePCX("sergeant.pcx");
+		SurfaceCache.CachePCX("lieutena.pcx");
+		SurfaceCache.CachePCX("major.pcx");
+		SurfaceCache.CachePCX("colonel.pcx");
+		SurfaceCache.CachePCX("stargen.pcx");
+		SurfaceCache.CachePCX("briggenr.pcx");
+		SurfaceCache.CachePCX("general.pcx");
+		SurfaceCache.CachePCX("comchief.pcx");
+		SurfaceCache.CachePCX("cooperat.pcx");
+		SurfaceCache.CachePCX("number0.pcx");
+		SurfaceCache.CachePCX("number1.pcx");
+		SurfaceCache.CachePCX("number2.pcx");
+		SurfaceCache.CachePCX("number3.pcx");
+		SurfaceCache.CachePCX("number4.pcx");
+		SurfaceCache.CachePCX("number5.pcx");
+		SurfaceCache.CachePCX("number6.pcx");
+		SurfaceCache.CachePCX("number7.pcx");
+		SurfaceCache.CachePCX("number8.pcx");
+		SurfaceCache.CachePCX("number9.pcx");
+	}
 	SurfaceCache.CachePCX("dnarrowp.pcx");
 	SurfaceCache.CachePCX("uparrowp.pcx");
 	SurfaceCache.CachePCX("dnarrowr.pcx");
@@ -11072,15 +11209,18 @@ void ODCacheImages(void)
 	SurfaceCache.CachePCX("bud_mi24.pcx");
 	SurfaceCache.CachePCX("bud_ri24.pcx");
 	SurfaceCache.CachePCX("wolreslk.pcx");
-	SurfaceCache.CachePCX("woluclan.pcx");
-	SurfaceCache.CachePCX("woldclan.pcx");
-	SurfaceCache.CachePCX("wolupriv.pcx");
-	SurfaceCache.CachePCX("woldpriv.pcx");
-	SurfaceCache.CachePCX("wolurslkob.pcx");
-	SurfaceCache.CachePCX("woldrslkob.pcx");
+	if (!Edition::IsRA2()) {
+		SurfaceCache.CachePCX("woluclan.pcx");
+		SurfaceCache.CachePCX("woldclan.pcx");
+		SurfaceCache.CachePCX("wolupriv.pcx");
+		SurfaceCache.CachePCX("woldpriv.pcx");
+		SurfaceCache.CachePCX("wolurslkob.pcx");
+		SurfaceCache.CachePCX("woldrslkob.pcx");
+	}
 	SurfaceCache.CachePCX("pingg.pcx");
 	SurfaceCache.CachePCX("pingy.pcx");
 	SurfaceCache.CachePCX("pingr.pcx");
+	if (Edition::IsRA2()) return;
 	SurfaceCache.CachePCX("mpascrnlbar01.pcx");
 	SurfaceCache.CachePCX("mpascrnlbar02.pcx");
 	SurfaceCache.CachePCX("mpascrnlbar03.pcx");
@@ -11471,9 +11611,7 @@ extern bool GameInFocus;
 // OwnerDraw::PrintTextFixedLength
 int __fastcall OwnerDraw::PrintTextFixedLength(unsigned color, BitFont * font, Rect const & rect, wchar_t const * text, int length, int x_alignment, int y_alignment, Surface * surface, int reveal)
 {
-	if (!GameInFocus && SpecialDialog == SDLG_NONE) {
-		return 0;
-	}
+	if (!GameInFocus) return 0;
 	if (surface == NULL) {
 		surface = AlternateSurface;
 	}
@@ -11699,12 +11837,14 @@ void __fastcall ODDrawBevelDarken(Rect const &rect, Surface &surface, int xpos, 
 // FUNCTION: GAMEMD 0x00621B80
 void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, Pixel32 color, int alpha)
 {
+	const Rect clipped = Intersect(surface->Get_Rect(), *rect);
+	if (!clipped.Is_Valid()) return;
 	Pixel32 * pixels = (Pixel32 *)surface->Lock();
 	if (pixels) {
 		int stride = surface->Stride() / int(sizeof(Pixel32));
-		for (int y = rect->Y; y < rect->Y + rect->Height; ++y) {
-			int index = y * stride + rect->X;
-			for (int x = rect->X; x < rect->X + rect->Width; ++x) {
+		for (int y = clipped.Y; y < clipped.Y + clipped.Height; ++y) {
+			int index = y * stride + clipped.X;
+			for (int x = clipped.X; x < clipped.X + clipped.Width; ++x) {
 				pixels[index] = OD_Blend_Color(pixels[index], color, alpha);
 				++index;
 			}
@@ -11751,6 +11891,7 @@ extern SHPStruct * YuriPopupBackdropShape;
 void __fastcall Draw_Sidebar_Art(Surface * surface, Rect const * rect, bool command_bar_open);
 bool Is_Interface_Art_Loaded(void);
 void __fastcall Draw_Interface_Frame(Surface * surface, Rect const * rect, bool hide_button);
+void __fastcall Fill_Surface_Rect(Surface * surface, Rect const * rect, bool hide_button);
 void __fastcall Draw_Dialog_Backdrop(Surface * surface, Rect const * area, ConvertClass * convert, SHPStruct * shape800, SHPStruct * shape);
 void __fastcall Draw_Side_Panel_Top(Surface * surface, Rect const * rect);
 void __fastcall Draw_Side_Panel_Button(Surface * surface, Rect const * rect);
@@ -11774,8 +11915,19 @@ void Draw_Message_Background(HWND window, Surface *fallback)
 {
 	if (!AlternateSurface || !VisibleSurface) return;
 	auto data = window ? Find_Data(window) : nullptr;
-	// The cached menu art has no text, selection bar or list rows. If
-	// the prompt was opened over the map, use the saved game image.
+	// WWMessageBox originally called Darken_Surface, which actually paints
+	// the neutral interface. Compose it on the dialog surface so presenting
+	// a popup never overwrites the tactical back buffer or exposes list rows.
+	if (Session.Is_In_Game() && data && data->LayoutBand == DIALOG_BAND_MENU) {
+		MouseCursor->Hide_Mouse();
+		const auto bounds = AlternateSurface->Get_Rect();
+		AlternateSurface->Fill(0);
+		Fill_Surface_Rect(AlternateSurface, &bounds, false);
+		VisibleSurface->Blit_From(*AlternateSurface);
+		MouseCursor->Show_Mouse();
+		return;
+	}
+	// Prompts with no page (e.g. over the map) retain the previous scene.
 	auto source = fallback;
 	if (data && data->LayoutBand == DIALOG_BAND_MENU && data->cachedSurface
 		&& data->cachedSurface->Get_Rect() == AlternateSurface->Get_Rect()) {
@@ -11794,10 +11946,11 @@ void Draw_Message_Background(HWND window, Surface *fallback)
 static SHPStruct * Popup_Backdrop(ConvertClass * & palette)
 {
 	if (!Session.Is_In_Game()) {
-		palette = Get_Dialog_N_Converter();
+		palette = Edition::IsRA2() ? Get_Dialog_Converter() : Get_Dialog_N_Converter();
 		return PopupBackdropShape;
 	}
-	switch (Scen->PlayerSideIndex) {
+	const int side = Scen->PlayerSideIndex;
+	switch (Edition::IsRA2() && side != SIDE_GDI ? SIDE_NOD : side) {
 	case SIDE_GDI:
 		palette = Get_Dialog_Converter();
 		return AlliedPopupBackdropShape;
@@ -11821,29 +11974,8 @@ static bool Layout_Popup_Dialog(HWND dialog)
 	if (!shape || !GetClientRect(dialog, &client) || IsRectEmpty(&client)) return false;
 	const int width = shape->Get_Width(), height = shape->Get_Height();
 	if (width <= 0 || height <= 0) return false;
-	// In-game notices have a faction-specific frame and button art. Keep
-	// their text and actions within that frame, independent of desktop DPI.
-	if (OwnerDraw::Game_Message(dialog)) {
-		const auto button = OwnerDraw::Faction_Message_Buttons(dialog) ?
-			OwnerDraw::SideButtonShape : OwnerDraw::CloseButtonShape;
-		HWND actions[] = {GetDlgItem(dialog, IDC_MSGBOX_OK), GetDlgItem(dialog, IDCANCEL),
-			GetDlgItem(dialog, IDC_MSGBOX_BTN3)};
-		if (OwnerDraw::GetDialogID(dialog) == IDD_MSGBOX_1) actions[0] = GetDlgItem(dialog, IDC_CANCEL);
-		const int count = actions[2] ? 3 : actions[1] ? 2 : 1;
-		const int bw = button ? button->Get_Width() : 120;
-		const int bh = button ? button->Get_Height() : 26;
-		const int gap = MIN(24, MAX(0, (width - count * bw - 32) / count));
-		const int left = (width - count * bw - (count - 1) * gap) / 2;
-		const int top = height - bh - 40;
-		if (left >= 0 && top > 60) {
-			MoveWindow(dialog, 0, 0, width, height, FALSE);
-			MoveWindow(GetDlgItem(dialog, IDC_MSGBOX_TEXT), 32, 24, width - 64, top - 40, FALSE);
-			for (int i = 0; i < count; ++i) {
-				if (actions[i]) MoveWindow(actions[i], left + i * (bw + gap), top, bw, bh, FALSE);
-			}
-			return true;
-		}
-	}
+	// The backdrop changes with the player's side. The text anchor and
+	// button order come from the dialog template in both the shell and game.
 	for (HWND child = GetWindow(dialog, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
 		RECT rect{};
 		const auto data = Find_Data(child);
@@ -11898,6 +12030,7 @@ void __fastcall OwnerDraw::Draw_Dialog_Back(HWND window)
 		if (!surf) {
 			surf = new BSurface(rcClient.right, rcClient.bottom, sizeof(Pixel32));
 			entry->cachedSurface = surf;
+			entry->shellBackdropState = 0;
 			OwnerDraw::CachedSurfaceCount++;
 		}
 
@@ -11906,6 +12039,15 @@ void __fastcall OwnerDraw::Draw_Dialog_Back(HWND window)
 			if (Session.Is_In_Game()) {
 				Draw_Sidebar_Art(surf, &rFull, false);
 			} else if (Is_Interface_Art_Loaded()) {
+				// Lobby controls can trigger repeated paints before the first
+				// slide. Reuse the immutable base and skip the black margins.
+				const int state = entry->IsWaiting ? 2 : 1;
+				if (Edition::IsRA2() && entry->shellBackdropState == state) {
+					const auto shell = RA2Shell::Layout(VideoModeWidth, VideoModeHeight);
+					const Rect panel(shell.x, shell.y, shell.width, shell.height);
+					AlternateSurface->Blit_From(panel, *surf, panel);
+					return;
+				}
 				Draw_Interface_Frame(surf, &rFull, !entry->IsWaiting);
 
 				ConvertClass *a = Control_Drawer(window);
@@ -11921,6 +12063,7 @@ void __fastcall OwnerDraw::Draw_Dialog_Back(HWND window)
 				if (Get_Main_Screen_Animation_Flag(window)) {
 					Draw_Side_Score_Screen_Transition(surf, &rFull);
 				}
+				entry->shellBackdropState = state;
 			}
 		} else if (mode == DIALOG_BAND_POPUP) {
 			Rect dst = rFull;
@@ -12042,7 +12185,13 @@ HWND __fastcall OwnerDraw::Begin_Dialog(int resource, DLGPROC proc, int param)
 	init.id = (unsigned short)resource;
 	init.param = param;
 
+#ifdef RA2_GAME_TESTS
+	GameTest::Menu_Event("create", resource);
+#endif
 	HWND dialog = CreateDialogIndirectParam(ProgramInstance, templ, MainWindow, proc, (LPARAM)&init);
+#ifdef RA2_GAME_TESTS
+	GameTest::Menu_Event("created", resource);
+#endif
 	if (dialog == NULL) {
 		g_DialogCount--;
 		return NULL;
@@ -12099,7 +12248,10 @@ void __fastcall OwnerDraw::End_Dialog(HWND window)
 // FUNCTION: GAMEMD 0x00622800
 void OwnerDraw::Display_Dialog(HWND window)
 {
-	// Opening a pause menu on application deactivation must not steal focus.
+#ifdef RA2_GAME_TESTS
+	GameTest::Menu_Event("show", GetDialogID(window));
+#endif
+	// A dialog created in the background must not steal input focus.
 	ShowWindow(window, GameInFocus ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
 	if (GameInFocus) SetForegroundWindow(window);
 	Keyboard->Clear();
@@ -12257,6 +12409,35 @@ bool OwnerDraw::Dialog_Message_Handler(void)
 	return false;
 }
 
+#ifdef RA2_GAME_TESTS
+namespace OwnerDraw {
+// The title, mode and map captions are slowly revealed by WM_TIMER.
+// Capture their actual final paint instead of sampling the first glyph.
+bool Text_Revealed(HWND window)
+{
+	if (!window || !IsWindowVisible(window)) return true;
+	const WinData *data = Find_Data(window);
+	if (!data || data->StaticDrawMode != STATIC_DRAW_TYPEWRITER || data->skipDraw ||
+		!data->text || !*data->text) return true;
+	return data->StaticTextRevealCount >= int(wcslen(data->text)) + data->StaticColorAdjust + 1;
+}
+
+bool Wait_For_Dialog_Text(HWND dialog)
+{
+	const DWORD start = GetTickCount();
+	while (IsWindow(dialog)) {
+		if (Dialog_Message_Handler()) return false;
+		if (Text_Revealed(GetDlgItem(dialog, IDC_DIALOG_TITLE)) &&
+			Text_Revealed(GetDlgItem(dialog, IDC_GAME_MODE_NAME)) &&
+			Text_Revealed(GetDlgItem(dialog, IDC_SCENARIONAME))) return true;
+		if (GetTickCount() - start >= 3000) break;
+		MsgWaitForMultipleObjectsEx(0, nullptr, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+	}
+	return false;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00623170
 int OwnerDraw::Move_Dialog(HWND window, int x, int y)
 {
@@ -12304,12 +12485,6 @@ HWND OwnerDraw::Custom_Message_Box(wchar_t const * btn1txt, wchar_t const * btn2
 	if (dlg != NULL) {
 		SetWindowLong(dlg, 8, (LONG)cancelled);
 		HWND label = GetDlgItem(dlg, IDC_MSGBOX_TEXT);
-		if (!btn2txt && Game_Message(dlg)) {
-			// A progress message does not need the normal button row.
-			RECT client;
-			GetClientRect(dlg, &client);
-			MoveWindow(label, 32, 24, client.right - 64, client.bottom - 48, FALSE);
-		}
 		SendMessage(label, OD_SETTEXTW, 0, (LPARAM)btn1txt);
 		if (btn2txt) {
 			HWND handle = GetDlgItem(dlg, IDC_CANCEL);

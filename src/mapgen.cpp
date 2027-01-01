@@ -11,6 +11,7 @@
 #include "rect.h"
 #include "_rules.h"
 #include "mapgen.h"
+#include "saveaux.h"
 #include "house.h"
 #include "_keyboar.h"
 #include "_map.h"
@@ -3046,6 +3047,21 @@ MapGeneratorClass::~MapGeneratorClass(void)
 	}
 }
 
+namespace {
+bool SaveRandomPreview()
+{
+	return save::PublishAuxiliary("RandMap.img", [](FileClass &out) {
+		return Write_PCX_File(out, *RandomMapGen.MapPreview->Get_Preview_Surface(), &GamePalette);
+	});
+}
+
+void WriteDebugMap()
+{
+	const save::Path path("RandMap.Map");
+	if (path.Available(true)) Write_Scenario_INI(path.c_str(), true);
+}
+}
+
 // FUNCTION: GAMEMD 0x00595BC0
 int Do_Random_Map_Dialog(bool (*callback)())
 {
@@ -3091,8 +3107,7 @@ int Do_Random_Map_Dialog(bool (*callback)())
 
 	if (RandomMapGen.MapPreview != NULL) {
 		if (RandomMapGen.MapPreview->Get_Preview_Surface() != NULL) {
-			RawFileClass file("RandMap.img");
-			Write_PCX_File(file, *RandomMapGen.MapPreview->Get_Preview_Surface(), &GamePalette);
+			if (!SaveRandomPreview() && res == IDOK) res = IDCANCEL;
 		}
 		delete RandomMapGen.MapPreview;
 		RandomMapGen.MapPreview = NULL;
@@ -3109,12 +3124,16 @@ int Do_Random_Map_Dialog(bool (*callback)())
 // FUNCTION: GAMEMD 0x00595CE0
 void Clean_Up_RMCache(void)
 {
+	const save::Path cache("rmcache");
+	if (!save::EnsureDirectory(false) || !save::LocalDirectory(cache.c_str(), false)) return;
 	WIN32_FIND_DATA *ff;
 
 	DynamicVectorClass<WIN32_FIND_DATA *> files;
 
 	ff = new WIN32_FIND_DATA;
-	HANDLE handle = FindFirstFile("rmcache\\*.mmp", ff);
+	char pattern[MAX_PATH];
+	sprintf_s(pattern, "%s\\*.mmp", cache.c_str());
+	HANDLE handle = FindFirstFileA(pattern, ff);
 
 	if (handle != INVALID_HANDLE_VALUE) {
 		files.Add(ff);
@@ -3164,7 +3183,7 @@ void Clean_Up_RMCache(void)
 		}
 
 		char path[_MAX_PATH];
-		if (_snprintf_s(path, _TRUNCATE, "rmcache\\%s", files[oldest]->cFileName) < 0 || !DeleteFileA(path)) {
+		if (_snprintf_s(path, _TRUNCATE, "%s\\%s", cache.c_str(), files[oldest]->cFileName) < 0 || !DeleteFileA(path)) {
 			break;
 		}
 
@@ -3189,18 +3208,18 @@ void Do_Random_Map(HWND dialog, bool (*callback)())
 		RandomMapGen.SeedData.NumPlayers = 4;
 	}
 	char *digest = CalcRandomMapDigest();
+	const save::Path cache("rmcache");
 	char name[128];
-	sprintf_s(name, "rmcache\\%s.mmp", digest);
+	sprintf_s(name, "%s\\%s.mmp", cache.c_str(), digest);
 	delete[] digest;
-	CCFileClass cfile(name);
 
-	if (cfile.Is_Available()) {
+	if (save::EnsureDirectory(false) && save::LocalDirectory(cache.c_str(), false) &&
+		RawFileClass(name).Is_Available()) {
 		if (RandomMapGen.MapPreview == NULL) {
 			RandomMapGen.MapPreview = new MapPreviewClass;
 		}
 		if (RandomMapGen.MapPreview->Read_PCX_Preview(name)) {
-			RawFileClass file("RandMap.img");
-			Write_PCX_File(file, *RandomMapGen.MapPreview->Get_Preview_Surface(), &GamePalette);
+			SaveRandomPreview();
 			delete RandomMapGen.MapPreview;
 			RandomMapGen.MapPreview = NULL;
 			return;
@@ -3232,13 +3251,10 @@ void Do_Random_Map(HWND dialog, bool (*callback)())
 
 	if (RandomMapGen.MapPreview != NULL) {
 		if (RandomMapGen.MapPreview->Get_Preview_Surface() != NULL) {
-			RawFileClass file("RandMap.img");
-			Write_PCX_File(file, *RandomMapGen.MapPreview->Get_Preview_Surface(), &GamePalette);
-			if (GetFileAttributesA("rmcache") == INVALID_FILE_ATTRIBUTES) {
-				CreateDirectory("rmcache", 0);
+			if (SaveRandomPreview() && save::LocalDirectory(cache.c_str(), true)) {
+				CopyFileA(save::Path("RandMap.img").c_str(), name, FALSE);
+				Clean_Up_RMCache();
 			}
-			CopyFile("RandMap.img", name, FALSE);
-			Clean_Up_RMCache();
 		}
 		delete RandomMapGen.MapPreview;
 		RandomMapGen.MapPreview = NULL;
@@ -3495,12 +3511,12 @@ BOOL CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 					if (Debug_Map) {
 						if (!RandomMapGen.Generate_Random_Map(false, window)) return 0;
 						Scen->Set_Scenario_Name("Random Map");
-						Write_Scenario_INI("RandMap.Map", true);
+						WriteDebugMap();
 					} else if (RandomMapGen.MapPreview == NULL || RandomMapGen.MapPreview->Get_Preview_Surface() == NULL) {
 						if (!RandomMapGen.Generate_Random_Map(true, window)) return 0;
 						if (Debug_Map) {
 							Scen->Set_Scenario_Name("Random Map");
-							Write_Scenario_INI("RandMap.Map", true);
+							WriteDebugMap();
 						}
 					}
 					*state = 1;
@@ -3925,7 +3941,6 @@ bool MapSeedClass::Save_File(const char * file_name, const wchar_t * descr)
 {
 	if (file_name != NULL) {
 		DebugString("Saving random map: %s - %ls\n", file_name, descr);
-		CCFileClass file(file_name);
 		INIClass ini;
 		if (descr && descr != MapDescription) wcsncpy_s(MapDescription, descr, _TRUNCATE);
 		ini.Put_UnicodeString("RandomMap", "Description", MapDescription);
@@ -3945,7 +3960,7 @@ bool MapSeedClass::Save_File(const char * file_name, const wchar_t * descr)
 		ini.Put_Int("RandomMap", "Vegetation", Vegetation, 0);
 		ini.Put_Int("RandomMap", "UrbanPresence", Cities, 0);
 		ini.Put_Int("RandomMap", "Resources", Resources, 0);
-		return ini.Save(file) > 0;
+		return save::PublishAuxiliary(file_name, [&](FileClass &out) { return ini.Save(out) > 0; });
 	}
 	return(false);
 }
@@ -3968,7 +3983,9 @@ bool MapSeedClass::Load_File(const char * file_name)
 {
 	if (file_name != NULL) {
 		DebugString("Loading random map: %s\n", file_name);
-		CCFileClass file(file_name);
+		const save::Path path(file_name);
+		if (!path.Available()) return false;
+		RawFileClass file(path.c_str());
 		INIClass ini;
 
 		if (ini.Load(file, false)) {
@@ -4016,7 +4033,9 @@ bool MapSeedClass::Read_File(FileEntryClass * entry, WIN32_FIND_DATAA * ff)
 
 	if (entry != NULL && ff != NULL) {
 		if (stricmp(ff->cFileName, RANDOM_MAP_FILE_NAME) && stricmp(ff->cFileName, "lastmap.sed")) {
-			CCFileClass file(ff->cFileName);
+			const save::Path path(ff->cFileName);
+			if (!path.Available()) return false;
+			RawFileClass file(path.c_str());
 			INIClass ini;
 			if (ini.Load(file, false)) {
 				if (ini.Get_UnicodeString("RandomMap", "Description", L"", buffer, ARRAY_SIZE(buffer)) > 0) {
@@ -4160,7 +4179,7 @@ static inline void Initialize_Map_Progress(HWND dialog)
 void MapGeneratorClass::Load_Settings(void)
 {
 	static char const * section = "General";
-	CCFileClass file("RMGMD.INI");
+	CCFileClass file(Edition::Select("RMG.INI", "RMGMD.INI"));
 	CCINIClass * ini = new CCINIClass;
 	ini->Reset();
 	ini->Load(file, false, false);

@@ -5,6 +5,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "rule_math.h"
+#include "game_edition.h"
 #include "placement.h"
 #include "shadow_plane.h"
 #include "voxlib.h"
@@ -473,7 +475,7 @@ void AircraftClass::AI(void)
 			int dy = Scen->RandomNumber(-170, 170);
 			int dx = Scen->RandomNumber(-170, 170);
 			coord = PositionCoord + Coord(dx, dy, -HeightAGL);
-			new AnimClass(Rule->Wake, coord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
+			if (Rule->Wake) new AnimClass(Rule->Wake, coord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 		}
 	}
 
@@ -781,7 +783,7 @@ int AircraftClass::Paradrop_Cargo(void)
 
 	Coord drop = Center_Coord();
 	bool clear = Map.In_Local_Radar(drop);
-	if (clear && passenger->RTTI == RTTI_UNIT) {
+	if (clear && !Edition::IsRA2() && passenger->RTTI == RTTI_UNIT) {
 		// A vehicle occupies a full cell. Keep the altitude of the aircraft.
 		Coord center = Map[drop].Center_Coord();
 		drop = Coord(center.X, center.Y, drop.Z - 1);
@@ -791,9 +793,12 @@ int AircraftClass::Paradrop_Cargo(void)
 		const double rad = dir.As_Radian();
 		drop.X = int(fastmath::cos(rad) * 128.0 + drop.X);
 		drop.Y = int(double(drop.Y) - fastmath::sin(rad) * 128.0);
-		clear = Map.In_Local_Radar(drop) && passenger->Can_Enter_Cell(&Map[drop]) == MOVE_OK;
+		// The original transport alternates both cargo types to its sides
+		// and tests a ground-level landing spot before releasing the chute.
+		clear = Map.In_Local_Radar(drop) &&
+			passenger->Can_Enter_Cell(&Map[drop], FACING_NONE, Edition::IsRA2() ? 0 : -1) == MOVE_OK;
 		if (clear) {
-			Coord spot = Map[drop].Closest_Free_Spot(drop, false, Map[drop].IsUnderBridge, false);
+			Coord spot = Map[drop].Closest_Free_Spot(drop, false, !Edition::IsRA2() && Map[drop].IsUnderBridge, false);
 			clear = spot != COORD_NONE;
 			drop.X = spot.X;
 			drop.Y = spot.Y;
@@ -873,7 +878,7 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 	switch (res) {
 		case RESULT_DESTROYED:
 			Death_Announcement(NULL);
-			if (Class->Explosion.Count() > 0) {
+			if (!Firestorm_Death(warhead) && Class->Explosion.Count() > 0) {
 				new AnimClass(Class->Explosion.Pick(Scen->RandomNumber), Target_Coord());
 			}
 
@@ -3048,7 +3053,7 @@ bool AircraftClass::Handle_Notification(DWORD message, DWORD extra)
 {
 	if (IsAttackedByLocomotor) {
 		int strength = Rule->CurrentStrengthDamage ? Strength : Class->MaxStrength;
-		int damage = (int)(strength * Rule->FallingDamageMultiplier);
+		int damage = RuleMath::ToInt(strength * Rule->FallingDamageMultiplier);
 		if (damage < 0) damage = 0;
 
 		TechnoClass * payback = this;

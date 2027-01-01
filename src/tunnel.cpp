@@ -5,6 +5,7 @@
 
 #include "always.h"
 #include "movement.h"
+#include "rule_math.h"
 #include "geometry.h"
 #include "_tactica.h"
 #include "tunnel.h"
@@ -291,7 +292,7 @@ void TunnelLocomotionClass::Process_Descending(void)
 
 	if (coord.Z > mheight) {
 
-		int speed = int(LinkedTo->Current_Speed() * Rule->TunnelSpeed);
+		int speed = RuleMath::ToInt(LinkedTo->Current_Speed() * Rule->TunnelSpeed);
 		if (speed <= 5) {
 			speed = 5;
 		}
@@ -358,7 +359,7 @@ void TunnelLocomotionClass::Process_Ascending(void)
 	if (coord.Z < mheight) {
 		int height = LinkedTo->HeightAGL;
 
-		int speed = int(LinkedTo->Current_Speed() * Rule->TunnelSpeed);
+		int speed = RuleMath::ToInt(LinkedTo->Current_Speed() * Rule->TunnelSpeed);
 		if (speed <= 5) {
 			speed = 5;
 		}

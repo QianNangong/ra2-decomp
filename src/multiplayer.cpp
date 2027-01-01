@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "lobby_edition.h"
 #include <wchar.h>
 #include "multiplayer.h"
 #include "geometry.h"
@@ -127,12 +129,14 @@ int MultiplayerGameMode::DefaultCountry(void)
 // FUNCTION: GAMEMD 0x005D5DC0
 int MultiplayerGameMode::DefaultTeam(void)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	return(MustAlly ? 0 : LOBBY_RANDOM);
 }
 
 // FUNCTION: GAMEMD 0x005D5DD0
 int MultiplayerGameMode::DefaultAITeam(void)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	return(AlliesAllowed ? 3 : LOBBY_RANDOM);
 }
 
@@ -413,7 +417,8 @@ bool MultiplayerGameMode::UnfixAlliances(void)
 // FUNCTION: GAMEMD 0x005D67A0
 bool MultiplayerGameMode::IsCountryAllowed(unsigned country)
 {
-	return(true);
+	return country <= (unsigned)Lobby::LastCountry() || country == (unsigned)LOBBY_RANDOM ||
+		country == (unsigned)LOBBY_OBSERVER;
 }
 
 // FUNCTION: GAMEMD 0x005D67B0
@@ -507,12 +512,14 @@ Cell * MultiplayerGameMode::AssignStartingPositionsToHouse(Cell * result, int ho
 // FUNCTION: GAMEMD 0x005D6BE0
 bool MultiplayerGameMode::StartingPositionsToHouseBaseCells(char unused)
 {
+	// The original game chooses all starts in Assign_Start_Positions.
+	if (Edition::IsRA2()) return true;
 	DynamicVectorClass<Cell> cells = Build_Start_Waypoint_List(unused);
 	for (int i = 0; i < Houses.Count(); i++) {
 		HouseClass * house = Houses[i];
 		if (!house->Class->IsMultiplayPassive) {
 			int point = house->StartingPoint;
-			if (point != LOBBY_RANDOM) {
+			if (point >= 0 && point < cells.Count() && point < ARRAY_SIZE(Scen->HouseIndices)) {
 				house->Set_Base_Spawn_Cell(cells[point]);
 				Scen->HouseIndices[point] = i;
 			}
@@ -744,7 +751,7 @@ static inline void Trim_Trailing(Wstring & string)
 // FUNCTION: GAMEMD 0x005D7590
 void __fastcall Read_Game_Modes(Wstring const & section, MultiplayerGameMode::InitializerBase & init)
 {
-	CCFileClass file("MPModesMD.ini");
+	CCFileClass file(Edition::Select("MPModes.ini", "MPModesMD.ini"));
 	if (file.Is_Available(false)) {
 		INIClass ini;
 		if (ini.Load(file, false) > 0) {
@@ -857,6 +864,7 @@ void Free_Game_Modes(void)
 	for (int i = 0; i < Game_Modes().Count(); i++) {
 		delete Game_Modes()[i];
 	}
+	Game_Modes().Clear();
 }
 
 // SYNTHETIC: GAMEMD 0x005D7F20

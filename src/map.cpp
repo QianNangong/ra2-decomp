@@ -55,6 +55,7 @@
 #include "multiplayer.h"
 #include "overlay.hh"
 #include "ramp.hh"
+#include <climits>
 #include <new>
 #include <cmath>
 #include <stdio.h>
@@ -8697,6 +8698,16 @@ static inline CellSubzoneStruct * Subzone_Of(MapClass * map, Cell const & cell)
 	return(&map->CellSubzones[map->Get_Cell_Zone_Index(cell)]);
 }
 
+// Keep the old IDs until Update_Cell_Subzones has removed their reverse
+// edges. It assigns new IDs in scan order, so the original count tells us
+// which blocks the current batch already rebuilt. A full reset covers all.
+static void Refresh_Subzone(MapClass *map, Cell const &cell, int &first_new)
+{
+	if (Subzone_Of(map, cell)->SubzoneID[SUBZONE_FINE] >= first_new) return;
+	map->Update_Cell_Subzones(cell);
+	if (first_new == 1 || map->SubzoneTrackingEntryCount[SUBZONE_FINE] < first_new) first_new = 0;
+}
+
 // FUNCTION: GAMEMD 0x00581140
 void MapClass::Collapse_Cliff(CellClass *cptr)
 {
@@ -8714,6 +8725,7 @@ void MapClass::Collapse_Cliff(CellClass *cptr)
 		slope2->Unlimbo(Coord(point + Cell(3, 0)), DIR_N);
 		Zone_Reset();
 		IsometricTileTypeClass *ittype = IsometricTileTypes[IsometricTileTypeClass::DestroyableCliffs];
+		int first_new = SubzoneTrackingEntryCount[SUBZONE_FINE];
 		IsoTileSet const *image = (IsoTileSet const *)ittype->Get_Image_Data();
 		int x;
 		int y;
@@ -8722,7 +8734,6 @@ void MapClass::Collapse_Cliff(CellClass *cptr)
 				Cell cell = point + Cell(x, y);
 				if (image->Fetch_Record_Pointer_Unsafe(x + y * ittype->Width) != NULL) {
 					if (In_Local_Radar(cell, true)) {
-						Subzone_Of(this, cell)->SubzoneID[SUBZONE_FINE] = 0;
 						Map[cell].Recalc_Attributes();
 					}
 				}
@@ -8732,8 +8743,8 @@ void MapClass::Collapse_Cliff(CellClass *cptr)
 			for (x = 0; x < ittype->Width; x++) {
 				Cell cell = point + Cell(x, y);
 				if (image->Fetch_Record_Pointer_Unsafe(x + y * ittype->Width) != NULL) {
-					if (In_Local_Radar(cell, true) && Subzone_Of(this, cell)->SubzoneID[SUBZONE_FINE] == 0) {
-						Update_Cell_Subzones(cell);
+					if (In_Local_Radar(cell, true)) {
+						Refresh_Subzone(this, cell, first_new);
 					}
 				}
 			}
@@ -8803,6 +8814,7 @@ void MapClass::Collapse_Cliff(CellClass *cptr)
 		Zone_Reset();
 		IsometricTileTypeClass *ittype =
 		    IsometricTileTypes[IsometricTileTypeClass::DestroyableCliffs + DESTROYABLE_CLIFFS_COUNT - 1];
+		int first_new = SubzoneTrackingEntryCount[SUBZONE_FINE];
 		IsoTileSet const *image = (IsoTileSet const *)ittype->Get_Image_Data();
 		int x;
 		int y;
@@ -8813,7 +8825,6 @@ void MapClass::Collapse_Cliff(CellClass *cptr)
 				Cell cell = point + Cell(x, y);
 				if (image->Fetch_Record_Pointer_Unsafe(x + y * row_width) != NULL) {
 					if (In_Local_Radar(cell, true)) {
-						Subzone_Of(this, cell)->SubzoneID[SUBZONE_FINE] = 0;
 						Map[cell].Recalc_Attributes();
 					}
 				}
@@ -8824,8 +8835,8 @@ void MapClass::Collapse_Cliff(CellClass *cptr)
 			for (x = 0; x < row_width; row_width = ittype->Width, x++) {
 				Cell cell = point + Cell(x, y);
 				if (image->Fetch_Record_Pointer_Unsafe(x + y * row_width) != NULL) {
-					if (In_Local_Radar(cell, true) && Subzone_Of(this, cell)->SubzoneID[SUBZONE_FINE] == 0) {
-						Update_Cell_Subzones(cell);
+					if (In_Local_Radar(cell, true)) {
+						Refresh_Subzone(this, cell, first_new);
 					}
 				}
 			}
@@ -8939,6 +8950,17 @@ void MapClass::Reset_Subzone(int subzone)
 			zoneptr++;
 			X++;
 		} else {
+			// Even a fresh partition can exceed the signed cell ID range on
+			// very fragmented maps. Keep only the outside node for this level.
+			// Ordinary cell movement checks still apply without a hierarchy.
+			if (entry_count > SHRT_MAX) {
+				DebugString("Map exceeds subzone capacity at level %d, using regular pathfinding\n", subzone);
+				for (int i = 0; i < CellZoneCount; ++i) CellSubzones[i].SubzoneID[subzone] = 0;
+				set->Clear();
+				track->Set_Active(1);
+				SubzoneTrackingEntryCount[subzone] = 1;
+				return;
+			}
 			LastAdjacentZone = 0;
 			int count = Subzone_Span(subptr, subzone, entry_count, bounds, Cell(X, Y));
 
@@ -9667,6 +9689,11 @@ bool MapClass::Build_Reachable_Subzones(CellClass *cptr, int layer, DynamicVecto
 // FUNCTION: GAMEMD 0x00584550
 void MapClass::Update_Cell_Subzones(Cell const & cell)
 {
+	// Another terrain change may bring the number of subzones back in range.
+	if (SubzoneTrackingEntryCount[SUBZONE_FINE] == 1) {
+		Reset_All_Subzones();
+		return;
+	}
 	if (In_Local_Radar(cell, true)) {
 
 		int y;
@@ -9727,7 +9754,12 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 						CellSubzoneStruct * subptr = Subzone_Of(this, Cell(x, y));
 						int passability = Zone_Of(this, Cell(x, y))->Passability;
 						if (passability != PASSABLE_OUTSIDE && subptr->SubzoneID[subzone] == 0) {
-
+							// Retired IDs still count. Compact the graph before
+							// the next assignment would produce a negative short.
+							if (entry_count > SHRT_MAX) {
+								Reset_All_Subzones();
+								return;
+							}
 							Cell seed(x, y);
 							Subzone_Span(subptr, subzone, entry_count, bounds, seed);
 
@@ -9746,10 +9778,6 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 							added->ThreatRegion = Cell_Region(Cell(x, y));
 
 							entry_count++;
-							if (entry_count == 0) {
-								Reset_All_Subzones();
-								return;
-							}
 						}
 					}
 				}
@@ -9836,6 +9864,7 @@ void MapClass::Unregister_Subzone_Connection(ZoneConnectionClass * connection)
 	int sidx1;
 	int sidx2;
 	for (int i = 0; i < ARRAY_SIZE(SubzoneTracking); i++) {
+		if (SubzoneTrackingEntryCount[i] == 1) continue;
 		sidx1 = Subzone_Of(this, from)->SubzoneID[i];
 		sidx2 = Subzone_Of(this, to)->SubzoneID[i];
 
@@ -9888,6 +9917,7 @@ void MapClass::Register_Subzone_Connection(ZoneConnectionClass * connection)
 	int sidx1;
 	int sidx2;
 	for (int i = 0; i < ARRAY_SIZE(SubzoneTracking); i++) {
+		if (SubzoneTrackingEntryCount[i] == 1) continue;
 		sidx1 = Subzone_Of(this, from)->SubzoneID[i];
 		sidx2 = Subzone_Of(this, to)->SubzoneID[i];
 
@@ -10363,9 +10393,9 @@ void MapClass::Recalc_Cells_In_Rect(Rect const & rect)
 void MapClass::Recalc_Cells_In_List(DynamicVectorClass<Cell> const & vec)
 {
 	int i;
+	int first_new = SubzoneTrackingEntryCount[SUBZONE_FINE];
 	for (i = vec.Count() - 1; i >= 0; i--) {
 		if (In_Local_Radar(vec[i])) {
-			CellSubzones[Get_Cell_Zone_Index(vec[i])].SubzoneID[0] = 0;
 			CellClass * cptr = &Map[vec[i]];
 			cptr->Recalc_Attributes();
 		}
@@ -10373,9 +10403,7 @@ void MapClass::Recalc_Cells_In_List(DynamicVectorClass<Cell> const & vec)
 	for (i = vec.Count() - 1; i >= 0; i--) {
 		Cell cell = vec[i];
 		if (In_Local_Radar(cell)) {
-			if (CellSubzones[Get_Cell_Zone_Index(cell)].SubzoneID[0] == 0) {
-				Update_Cell_Subzones(cell);
-			}
+			Refresh_Subzone(this, cell, first_new);
 		}
 	}
 }

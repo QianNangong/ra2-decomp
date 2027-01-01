@@ -13,6 +13,10 @@
 #include "special.hh"
 #include "windlg.h"
 #include "xmouse.h"
+#include <mmsystem.h>
+#include <dsound.h>
+
+extern void *GetPrimaryBuffer(void);
 
 extern int AudioFocusLocks;
 extern Mouse *MouseCursor;
@@ -20,11 +24,19 @@ extern Mouse *MouseCursor;
 namespace GameTest {
 namespace {
 constexpr UINT_PTR focusTimer = 63002;
-enum class Stage { Idle, Inactive, Restored, Resuming, Finished };
+enum class Stage { Idle, Inactive, Resuming, Finished };
 Stage stage = Stage::Idle;
-DWORD started, changed;
+DWORD started;
 int pausedFrame, locks;
-HWND menu;
+bool primaryWasPlaying;
+
+bool Primary_Playing()
+{
+	auto *buffer = static_cast<IDirectSoundBuffer *>(GetPrimaryBuffer());
+	DWORD status = 0;
+	return buffer && SUCCEEDED(buffer->GetStatus(&status)) &&
+		(status & (DSBSTATUS_PLAYING | DSBSTATUS_BUFFERLOST)) == DSBSTATUS_PLAYING;
+}
 
 bool CheckMove(LONG x, LONG y)
 {
@@ -64,38 +76,48 @@ void CALLBACK Poll(HWND, UINT, UINT_PTR, DWORD)
 	if (now - started > 8000) return Fail("waiting for menu transition");
 
 	if (stage == Stage::Resuming) {
-		if (Frame <= pausedFrame) return;
-		if (!GameInFocus || SpecialDialog != SDLG_NONE || WS_Top_Window() ||
-			!Scen->ElapsedTimer.Is_Active() || AudioFocusLocks != locks || !MouseCursor->Is_Captured()) {
-			return Fail("did not resume gameplay");
-		}
-		stage = Stage::Finished;
-		KillTimer(MainWindow, focusTimer);
-		DebugString("TEST focus and movement checks complete\n");
+		if (Frame > pausedFrame) Finish_Focus_Check();
 		return;
 	}
 
-	if (Frame != pausedFrame || SpecialDialog != SDLG_OPTIONS) return Fail("advanced while paused");
-	if (stage == Stage::Inactive) {
-		if (GameInFocus || AudioFocusLocks != locks + 1) return Fail("background activation or audio");
-		if (now - changed < 500 || WS_Top_Window_ID() != IDD_OPT_CTRL_SP || !IsWindowVisible(WS_Top_Window())) return;
-		menu = WS_Top_Window();
-		if (!GetDlgItem(menu, IDC_GOPTIONS_RESUME) || Scen->ElapsedTimer.Is_Active() ||
-			MouseCursor->Is_Captured()) return Fail("inactive pause state");
-		Capture(L"unfocused.png");
-		stage = Stage::Restored;
-		changed = now;
-		Activate(true);
-		return;
-	}
+	if (Frame != pausedFrame || SpecialDialog != SDLG_NONE || WS_Top_Window()) return Fail("advanced or opened a menu while inactive");
+	if (GameInFocus || AudioFocusLocks != locks + 1 || MouseCursor->Is_Captured()) return Fail("background activation or audio");
+	if (now - started < 750) return;
 
-	if (stage == Stage::Restored && now - changed >= 150) {
-		if (!GameInFocus || AudioFocusLocks != locks || WS_Top_Window() != menu ||
-			Scen->ElapsedTimer.Is_Active() || MouseCursor->Is_Captured()) return Fail("lost pause on activation");
-		stage = Stage::Resuming;
-		Resume(menu);
-	}
+	// Re-activation must resume this match without a synthetic Escape,
+	// a click or user input. The timer also proves the message pump runs.
+	Capture(L"unfocused.png");
+	DebugString("TEST local focus held frame %d for %lu ms without a dialog\n", Frame, now - started);
+	stage = Stage::Resuming;
+	Activate(true);
 }
+}
+
+bool Check_Open_Menu_Focus(HWND dialog)
+{
+	const int frame = Frame;
+	const int audio = AudioFocusLocks;
+	Activate(false);
+	const bool paused = !GameInFocus && AudioFocusLocks == audio + 1 && WS_Top_Window() == dialog;
+	Activate(true);
+	return paused && GameInFocus && AudioFocusLocks == audio && Frame == frame && WS_Top_Window() == dialog &&
+		SpecialDialog == SDLG_OPTIONS && !Scen->ElapsedTimer.Is_Active() && !MouseCursor->Is_Captured();
+}
+
+void Finish_Focus_Check()
+{
+	if (stage == Stage::Finished) return;
+	if (stage != Stage::Resuming || Frame <= pausedFrame || !GameInFocus ||
+		SpecialDialog != SDLG_NONE || WS_Top_Window() || !Scen->ElapsedTimer.Is_Active() ||
+		AudioFocusLocks != locks || !MouseCursor->Is_Captured()) {
+		return Fail("did not resume gameplay");
+	}
+	const bool playing = Primary_Playing();
+	DebugString("TEST DirectSound primary playing before=%d after=%d\n", primaryWasPlaying, playing);
+	if (primaryWasPlaying && !playing) return Fail("audio buffer stopped");
+	stage = Stage::Finished;
+	KillTimer(MainWindow, focusTimer);
+	DebugString("TEST focus and movement checks complete\n");
 }
 
 void Begin_Focus_Check()
@@ -110,14 +132,15 @@ void Begin_Focus_Check()
 		!CheckMove(40, GetSystemMetrics(SM_CYSCREEN) + 64)) return Fail("primary monitor clamp");
 
 	pausedFrame = Frame;
+	primaryWasPlaying = Primary_Playing();
 	locks = AudioFocusLocks;
-	started = changed = GetTickCount();
+	started = GetTickCount();
 	stage = Stage::Inactive;
 	// Losing focus during a map drag must also release Win32 capture.
 	SetCapture(MainWindow);
 	if (GetCapture() != MainWindow) return Fail("map capture");
 	Activate(false);
-	if (GameInFocus || SpecialDialog != SDLG_OPTIONS || AudioFocusLocks != locks + 1 ||
+	if (GameInFocus || SpecialDialog != SDLG_NONE || WS_Top_Window() || AudioFocusLocks != locks + 1 ||
 		GetCapture() == MainWindow) {
 		return Fail("lost deactivation");
 	}

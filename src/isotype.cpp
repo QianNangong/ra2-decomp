@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include <vector>
 #include "_convert.h"
 #include "_rules.h"
@@ -565,7 +566,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	IsometricTileTypeClass::Init_Drawers();
 
 	char ininame[20];
-	sprintf(ininame, "%sMD.INI", Theaters[theater].Root);
+	sprintf(ininame, Edition::Select("%s.INI", "%sMD.INI"), Theaters[theater].Root);
 	CCFileClass inifile(ininame);
 	ini.Load(inifile, false, false);
 
@@ -869,7 +870,10 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 				};
 				found_image = available(Theaters[theater].Suffix);
 				if (!found_image && _NonMarbleMadness) {
-					found_image = available(Theaters[theater].MMExtension) || available(".TEM") || available(".URB");
+					found_image = available(Theaters[theater].MMExtension);
+					if (!found_image && !Edition::IsRA2()) {
+						found_image = available(".TEM") || available(".URB");
+					}
 				}
 
 				if (tile_count != 0) {

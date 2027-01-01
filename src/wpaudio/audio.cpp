@@ -3,6 +3,7 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #include "always.h"
+#include "game_edition.h"
 #include "audplay.h"
 #include "geometry.h"
 #include "mixfile.h"
@@ -138,7 +139,7 @@ int __fastcall Audio_Init(int enable)
 			enable = 0;
 		} else {
 			Audio_Global_Levels = &AudioMainDevice->Attribs;
-			if (CCFileClass("AUDIOMD.MIX").Is_Available()) {
+			if (!Edition::IsRA2() && CCFileClass("AUDIOMD.MIX").Is_Available()) {
 				AudioMix = new MixFileClass("AUDIOMD.MIX", &FastKey);
 			} else {
 				AudioMix = new MixFileClass("AUDIO.MIX", &FastKey);

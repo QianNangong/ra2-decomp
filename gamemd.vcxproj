@@ -14,6 +14,8 @@
     <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)\build\modern\nuget\</BaseIntermediateOutputPath>
     <RestorePackagesPath>$(MSBuildProjectDirectory)\build\modern\packages</RestorePackagesPath>
     <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+    <!-- A commit can change the resource version without touching a tracked source file. -->
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
   <ItemGroup>
     <ProjectCapability Include="PackageReferences" />
@@ -86,19 +88,22 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="tests\game_lan.cpp" Condition="'$(RA2LanTests)'=='true'" />
-    <ClCompile Include="tests\game_driver.cpp;tests\game_checks.cpp;tests\game_models.cpp;tests\focus.cpp" Condition="'$(RA2GameTests)'=='true'" />
+    <ClCompile Include="tests\game_driver.cpp;tests\game_checks.cpp;tests\game_models.cpp;tests\focus.cpp;tests\edition_gameplay.cpp" Condition="'$(RA2GameTests)'=='true'" />
     <ClCompile Include="src\*.cpp" />
     <ClCompile Include="src\vqalib\*.cpp"><ObjectFileName>$(IntDir)vqalib\</ObjectFileName></ClCompile>
     <ClCompile Include="src\wpaudio\*.cpp"><ObjectFileName>$(IntDir)wpaudio\</ObjectFileName></ClCompile>
     <ClInclude Include="include\**\*.h;include\**\*.hh" />
-    <ResourceCompile Include="src\resources\gamemd.rc" />
+    <ResourceCompile Include="src\resources\modern.rc">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
   </ItemGroup>
   <Target Name="PrepareHeaders" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(RA2LanTests)'=='true' and '$(RA2GameTests)'!='true'" Text="RA2LanTests requires RA2GameTests=true for private desktop isolation." />
     <Error Condition="'$(Platform)' != 'Win32' or !$([System.Text.RegularExpressions.Regex]::IsMatch('$(VCToolsVersion)', '^14\.5[0-9]\.'))" Text="Install the VS 2026 v145 (14.5x) Win32 MSVC toolset with ATL." />
     <Error Condition="'$(Internal_YY_Thunks_File)' != 'YY_Thunks_for_Win7.obj'" Text="The Win7 YY-Thunks object is required. Restore the NuGet package (msbuild /restore) and check WindowsTargetPlatformMinVersion." />
     <Message Text="Toolset $(PlatformToolset), $(Internal_YY_Thunks_File), compiler $(VCToolsInstallDir)bin\Hostx64\x86\cl.exe" Importance="High" />
-    <Exec Command="&quot;$(PythonExe)&quot; tools\modern\prepare.py --game-dir &quot;$(RA2GameDir)&quot;" WorkingDirectory="$(ProjectDir)" />
+    <Exec Command="&quot;$(PythonExe)&quot; tools\modern\prepare.py --game-dir &quot;$(RA2GameDir)&quot; --version-header &quot;$(IntDir)ra2_build_version.h&quot;"
+          EnvironmentVariables="RA2CommitCount=$(RA2CommitCount)" WorkingDirectory="$(ProjectDir)" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

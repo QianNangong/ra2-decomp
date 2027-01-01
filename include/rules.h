@@ -77,6 +77,7 @@ class RulesClass
 
 		bool Special_Weapons(CCINIClass & ini);
 		bool Audio_Visual_Rules(CCINIClass const & ini);
+		void Read_Visual_Assets(CCINIClass const & ini, char const *section);
 		bool Crate_Rules(CCINIClass const & ini);
 		bool Radiation(CCINIClass const & ini);
 		bool Elevation_Model(CCINIClass const & ini);
@@ -177,6 +178,28 @@ class RulesClass
 		int VeinholeShrinkRate;
 		AnimTypeClass const * VeinAttack;
 		int VeinDamage;
+
+		// Additional 1.006 references. Some remain unused by the shipped maps.
+		UnitTypeClass const * UnloadingHarvester;
+		UnitTypeClass const * GDIHunterSeeker;
+		UnitTypeClass const * NodHunterSeeker;
+		BuildingTypeClass const * GDIPowerTurbine;
+		BuildingTypeClass const * GDIFirestormGenerator;
+		WarheadTypeClass const * FirestormWarhead;
+		WarheadTypeClass const * VeinholeWarhead;
+		ParticleSystemTypeClass const * DefaultFirestormExplosionSystem;
+		AnimTypeClass const * FirestormActiveAnim;
+		AnimTypeClass const * FirestormIdleAnim;
+		AnimTypeClass const * FirestormAirAnim;
+		AnimTypeClass const * FirestormGroundAnim;
+		TypeList<BuildingTypeClass const *> HSBuilding;
+		double DamageToFirestormDamageCoefficient;
+		int HunterSeekerDetonateProximity;
+		int HunterSeekerDescendProximity;
+		int HunterSeekerDescentSpeed;
+		int HunterSeekerAscentSpeed;
+		int HunterSeekerEmergeSpeed;
+
 		int MaximumQueuedObjects;
 		int AircraftFogReveal;
 		OverlayTypeClass const * WoodCrateImg;

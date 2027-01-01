@@ -5,6 +5,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
 #include "saverefs.h"
 #include "ftimer.h"
 #include "geometry.h"
@@ -988,11 +990,11 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			}
 			int turret_frame = 0;
 			int barrel_frame = 0;
-			if (Class->AuxVoxel.MotLib != NULL) {
+			if (Class->AuxVoxel.MotLib && Class->AuxVoxel.MotLib->Get_Frame_Count() > 0) {
 				turret_frame =
 					TurretAnimFrame % Class->AuxVoxel.MotLib->Get_Frame_Count();
 			}
-			if (Class->AuxVoxel2.MotLib != NULL) {
+			if (Class->AuxVoxel2.MotLib && Class->AuxVoxel2.MotLib->Get_Frame_Count() > 0) {
 				barrel_frame =
 					TurretAnimFrame % Class->AuxVoxel2.MotLib->Get_Frame_Count();
 			}
@@ -1346,7 +1348,7 @@ bool BuildingClass::Mark(MarkType mark)
 										if (cptr->Smudge != SMUDGE_NONE) {
 											SmudgeTypeClass * sptr = SmudgeTypes[cptr->Smudge];
 											Cell position = cptr->CellID;
-											int width = sptr->Width;
+											int width = MAX(1, sptr->Width);
 											int xx = cptr->SmudgeData % width;
 											int yy = cptr->SmudgeData / width;
 											position -= Cell(xx, yy);
@@ -1414,7 +1416,7 @@ bool BuildingClass::Mark(MarkType mark)
 							if (cptr->Smudge != SMUDGE_NONE) {
 								SmudgeTypeClass * sptr = SmudgeTypes[cptr->Smudge];
 								Cell position = cptr->CellID;
-								int width = sptr->Width;
+								int width = MAX(1, sptr->Width);
 								int xx = cptr->SmudgeData % width;
 								int yy = cptr->SmudgeData / width;
 								position -= Cell(xx, yy);
@@ -1627,6 +1629,15 @@ void BuildingClass::AI(void)
 			Mark(MARK_CHANGE);
 		}
 
+		if (Edition::IsRA2() && Class->IsFirestormWall && House->FirestormDefenseActivated && (Frame & 7) == 0) {
+			const int links = FirestormWallFrame & MAX_FIRESTORM_WALL_FRAMES;
+			if (links != 5 && links != 10 && !Anims[BANIM_SPECIAL_TWO] && Rule->FirestormIdleAnim &&
+				(Scen->RandomNumber() & MAX_FIRESTORM_WALL_FRAMES) == 0) {
+				Anims[BANIM_SPECIAL_TWO] = new AnimClass(Rule->FirestormIdleAnim, PositionCoord - Coord(740, 740, 0),
+					0, 1, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_TRANSLUCENT50), -10);
+			}
+		}
+
 		if (TarCom != NULL && !IsCloseEnoughToAttack(TarCom)) {
 			if (TarCom->Fetch_RTTI() != RTTI_AIRCRAFT) {
 				Assign_Target(NULL);
@@ -1795,6 +1806,13 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			}
 		}
 
+		if (Edition::IsRA2() && Class->IsFirestormWall) {
+			Update_FS_Wall_State();
+			for (int face = FACING_N; face < FACING_COUNT; face += FACING_90) {
+				auto *wall = Map[cell].Adjacent_Cell(FacingType(face)).Cell_Building();
+				if (wall && wall->Class->IsFirestormWall) wall->Update_FS_Wall_State();
+			}
+		}
 		House->Recalc_Center();
 		House->Active_Add(this);
 		House->IsRecalcNeeded = true;
@@ -2154,6 +2172,17 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 					}
 
 				case RESULT_MAJOR:
+					// In GAME.EXE a badly damaged dock calls off nearby
+					// vehicles before it is destroyed. Aircraft stay linked.
+					if (Edition::IsRA2() && !Class->IsHelipad) {
+						for (int index = 0; index < RadioLinks.Length(); ++index) {
+							TechnoClass *contact = Radio_Link(index);
+							if (contact && Center_Coord().Distance_To(contact->Center_Coord()) < 2 * CELL_LEPTON) {
+								Transmit_Message(RADIO_RUN_AWAY, contact);
+								contact->QueueUpToEnter = nullptr;
+							}
+						}
+					}
 					if (Techno_Type_Class()->DamageSound == VOC_NONE) {
 						VocClass::PlayIndexAtPos(Rule->BuildingDamageSound, PositionCoord, 0);
 					}
@@ -2169,16 +2198,19 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 								case 3:
 								case 4:
 								case 5:
+									if (Rule->OnFire.Count() < 1) break;
 									anim = new AnimClass(Rule->OnFire[0], Coord_Scatter(coord, 3 * CELL_LEPTON / 8, false), 0, Random_Pick(1, 3), ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 									break;
 
 								case 6:
 								case 7:
 								case 8:
+									if (Rule->OnFire.Count() < 2) break;
 									anim = new AnimClass(Rule->OnFire[1], Coord_Scatter(coord, 3 * CELL_LEPTON / 8, false), 0, Random_Pick(1, 3), ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 									break;
 
 								case 9:
+									if (Rule->OnFire.Count() < 3) break;
 									anim = new AnimClass(Rule->OnFire[2], Coord_Scatter(coord, 3 * CELL_LEPTON / 8, false), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 									break;
 							}
@@ -3184,11 +3216,7 @@ void BuildingClass::Grand_Opening(bool captured)
 
 		if (!HasOpened) {
 			if (Class->IsRefinery) {
-				int level = (int)Storage.Get_Total_Amount();
-				if (level != 0) {
-					level = (4 * (int)Storage.Get_Total_Amount()) / Class->Capacity;
-				}
-				StorageFilledSlots = level;
+				StorageFilledSlots = Storage_Level();
 				if (StorageFilledSlots >= 3) {
 					Replay_Anim(this, BANIM_ACTIVE_FOUR, HealthRatio <= Rule->ConditionYellow);
 				} else if (StorageFilledSlots >= 2) {
@@ -3358,7 +3386,7 @@ void BuildingClass::Grand_Opening(bool captured)
 			}
 		}
 
-		if (!Rule->IsSeparate && Class->IsHoverPad && !captured) {
+		if (!Rule->IsSeparate && Class->IsHoverPad && !captured && Rule->PadAircraft.Count() && Rule->PadAircraft[0]) {
 			ScenarioInit++;
 			AircraftClass * air = new AircraftClass(Rule->PadAircraft[0], House);
 			if (air) {
@@ -3500,7 +3528,8 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 		}
 	} else if (action == ACTION_ATTACK) {
 		if (PrimaryWeapon != NULL) {
-			if (Class->IsEMPulseCannon) {
+			if (Class->IsEMPulseCannon || (Edition::IsRA2() &&
+				(!PrimaryWeapon->Bullet || !PrimaryWeapon->Bullet->IsAntiGround))) {
 				action = ACTION_NONE;
 			}
 			if (CurrentMission == MISSION_DECONSTRUCTION) {
@@ -3577,7 +3606,8 @@ ActionType BuildingClass::What_Action(Cell const & cell, bool check_fog, bool di
 	}
 
 	if (action == ACTION_ATTACK && PrimaryWeapon != NULL) {
-		if (Class->IsEMPulseCannon) {
+		if (Class->IsEMPulseCannon || (Edition::IsRA2() &&
+			(!PrimaryWeapon->Bullet || !PrimaryWeapon->Bullet->IsAntiGround))) {
 			action = ACTION_NONE;
 		}
 		if (CurrentMission == MISSION_DECONSTRUCTION) {
@@ -3701,7 +3731,7 @@ Coord BuildingClass::Destination_Coord(TechnoClass * docker) const
 // FUNCTION: GAMEMD 0x00447F10
 FireErrorType BuildingClass::Can_Fire(AbstractClass * target, int which, bool check_range) const
 {
-	if (Class->CanBeOccupied && (!Class->CanOccupyFire || !GetOccupantCount())) {
+	if (Class->CanBeOccupied && (!GetOccupantCount() || (!Edition::IsRA2() && !Class->CanOccupyFire))) {
 		return(FIRE_ILLEGAL);
 	}
 	if (IsBeingDrained()) {
@@ -3830,15 +3860,14 @@ bool BuildingClass::Captured(HouseClass * newowner, bool announce)
 							VoxClass::Play("EVA_TechBuildingLost", -1, -1);
 						}
 						if (newowner->Is_Player_Control()) {
-							if (newowner->Is_Player_Control()) {
-								int capture_event = Class->CaptureEvaEvent;
-								if (capture_event != -1) {
-									VoxClass::PlayIndex(capture_event, -1, -1);
-								}
+							if (Edition::IsRA2()) {
+								VoxClass::Play("EVA_TechBuildingCaptured", -1, -1);
+							} else if (Class->CaptureEvaEvent != -1) {
+								VoxClass::PlayIndex(Class->CaptureEvaEvent, -1, -1);
 							}
 						}
 					}
-				} else if (!Considered_Vehicle() && RadarEventClass::Create(RADAREVENT_BUILDING_CAPTURED, Get_Cell())) {
+				} else if ((Edition::IsRA2() || !Considered_Vehicle()) && RadarEventClass::Create(RADAREVENT_BUILDING_CAPTURED, Get_Cell())) {
 					VoxClass::Play("EVA_BuildingCaptured", -1, -1);
 				}
 			}
@@ -4265,7 +4294,19 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 		if (Can_Be_Undeployed() && (Class->IsArtillary || Class->IsTickTank)) {
 			Assign_Target(NULL);
 		}
-		if (Can_Be_Undeployed() && Class->UndeploysInto != NULL) {
+		// In 1.006 a sell order on a repair depot first applies to the unit
+		// actually parked on its pad. FootClass handles its refund and EVA.
+		if (Edition::IsRA2() && Class->IsCanUnitRepair && RadioLinks.Length()) {
+			auto *client = Radio_Link(0);
+			if (client && client->IsActive && client->Is_Foot() && client->House == House &&
+				Transmit_Message(RADIO_NEED_TO_MOVE, client) == RADIO_ROGER && Distance_To(client) < CELL_LEPTON / 2) {
+				Transmit_Message(RADIO_OVER_OUT, client);
+				client->Sell_Back(1);
+				QueueMission(MISSION_GUARD, false);
+				return 1;
+			}
+		}
+		if (!Edition::IsRA2() && Can_Be_Undeployed() && Class->UndeploysInto != NULL) {
 			VoiceDeploy();
 			if (Techno_Type_Class()->DeploySound != VOC_NONE) {
 				VocClass::PlayAt(Techno_Type_Class()->DeploySound, PositionCoord);
@@ -5105,7 +5146,7 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 				if (!bullet->Unlimbo(launch, TVelocity3D<double>(DirType(DIR_N), DirType(DIR_N), 10))) {
 					delete bullet;
 					bullet = NULL;
-				} else {
+				} else if (Rule->NukeTakeOff) {
 					AnimClass * anim = new AnimClass(Rule->NukeTakeOff, launch);
 					anim->ZAdjust = -100;
 				}
@@ -5187,7 +5228,7 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 						TurretRecoil.Fire();
 						BarrelRecoil.Fire();
 					}
-					if (!Techno_Type_Class()->IsGattling) {
+					if (!Techno_Type_Class()->IsGattling && weapon->Sound.Count() > 0) {
 						VocClass::PlayAt(weapon->Sound.Pick(NonCriticalRandomNumber), Fire_Coord(0, Coord(0, 0, 0)));
 					}
 					Status = DONE;
@@ -6185,7 +6226,7 @@ void BuildingClass::Run_Delayed_Fire(void)
 						if (Can_Fire(TarCom, PrismTargetCoords.X, true) == FIRE_OK) {
 							BulletClass * bullet = Fire_At(TarCom, PrismTargetCoords.X);
 							if (bullet != NULL && SupportingPrisms != 0) {
-								bullet->DamageMultiplier = (unsigned)((Rule->PrismSupportModifier * SupportingPrisms + 100) << 8) / 100;
+								bullet->DamageMultiplier = RuleMath::PrismMultiplier(Rule->PrismSupportModifier, SupportingPrisms);
 								SupportingPrisms = 0;
 							}
 						}
@@ -6338,11 +6379,7 @@ void BuildingClass::Animation_AI(void)
 	}
 
 	if (Class->IsRefinery) {
-		int level = (int)Storage.Get_Total_Amount();
-		if (level != 0) {
-			level = (4 * (int)Storage.Get_Total_Amount()) / Class->Capacity;
-		}
-		if (StorageFilledSlots != level) {
+		if (StorageFilledSlots != Storage_Level()) {
 			if (StorageFilledSlots >= 3) {
 				End_Anim(BANIM_ACTIVE_FOUR);
 			} else if (StorageFilledSlots >= 2) {
@@ -6353,11 +6390,7 @@ void BuildingClass::Animation_AI(void)
 				End_Anim(BANIM_ACTIVE_ONE);
 			}
 
-			level = (int)Storage.Get_Total_Amount();
-			if (level != 0) {
-				level = (4 * (int)Storage.Get_Total_Amount()) / Class->Capacity;
-			}
-			StorageFilledSlots = level;
+			StorageFilledSlots = Storage_Level();
 			if (StorageFilledSlots >= 3) {
 				Replay_Anim(this, BANIM_ACTIVE_FOUR, HealthRatio <= Rule->ConditionYellow);
 			} else if (StorageFilledSlots >= 2) {
@@ -6432,7 +6465,10 @@ int BuildingClass::How_Many_Survivors(void) const
 	if (IsSurvivorless || !Class->IsCrew) return(0);
 
 	int divisor;
-	if (House->ActLike == HOUSE_GOOD) {
+	if (Edition::IsRA2()) {
+		const auto *original = InitialOwner && InitialOwner->ActLike != HOUSE_NONE ? InitialOwner : House;
+		divisor = original->ActLike == HOUSE_BAD ? Rule->SovietSurvivorDivisor : Rule->AlliedSurvivorDivisor;
+	} else if (House->ActLike == HOUSE_GOOD) {
 		divisor = Rule->AlliedSurvivorDivisor;
 	} else if (House->ActLike == HOUSE_BAD) {
 		divisor = Rule->SovietSurvivorDivisor;
@@ -7712,6 +7748,11 @@ void BuildingClass::Disable_Special_Powered_Anims(void)
 	}
 }
 
+static bool Requires_Grid_Power(BuildingTypeClass const *type)
+{
+	return type->IsPowered && type->Drain > 0 && (!Edition::IsRA2() || type->IsCanTogglePower);
+}
+
 // FUNCTION: GAMEMD 0x004549B0
 void BuildingClass::Update_Power_State(void)
 {
@@ -7733,11 +7774,11 @@ void BuildingClass::Update_Power_State(void)
 			CreateGap();
 		}
 
-		if (Class->IsPowered && Class->Drain > 0) {
+		if (Requires_Grid_Power(Class)) {
 			Enable_Powered_Anims();
 		}
 
-		if (Class->PoweredSpecial) {
+		if (!Edition::IsRA2() && Class->PoweredSpecial) {
 			Enable_Special_Powered_Anims();
 		}
 	} else {
@@ -7770,11 +7811,11 @@ void BuildingClass::Update_Power_State(void)
 			}
 		}
 
-		if (Class->IsPowered && Class->Drain > 0) {
+		if (Requires_Grid_Power(Class)) {
 			Disable_Powered_Anims();
 		}
 
-		if (Class->PoweredSpecial) {
+		if (!Edition::IsRA2() && Class->PoweredSpecial) {
 			HouseClass * house = House;
 			if ((int)house->PowerBlackoutTimer != 0 || house->IsBeingDrained) {
 				Disable_Special_Powered_Anims();
@@ -7975,14 +8016,15 @@ bool BuildingClass::IsPowerOnline(void) const
 	if ((!IsOn && Overpowerers.Count() < 2) ||
 		(int)StunDuration > 0 ||
 		Strength == 0 ||
-		(Class->IsPowered && Class->Drain > 0 && House->Power_Fraction() < 1.0 && Overpowerers.Count() < 2) ||
-		(Class->PoweredSpecial && ((int)House->PowerBlackoutTimer != 0 || House->IsBeingDrained)) ||
-		(Class->NeedsEngineer && !HasEngineer) ||
-		Get_Mission() == MISSION_CONSTRUCTION ||
-		Get_Mission() == MISSION_DECONSTRUCTION) {
+		(Requires_Grid_Power(Class) && House->Power_Fraction() < 1.0 && Overpowerers.Count() < 2) ||
+		(Class->NeedsEngineer && !HasEngineer)) {
 		return false;
 	}
-	return true;
+	// In 1.006 construction affects the working state in AI(), independently
+	// of power availability. YR folds the mission into this query.
+	if (Edition::IsRA2()) return true;
+	if (Class->PoweredSpecial && ((int)House->PowerBlackoutTimer != 0 || House->IsBeingDrained)) return false;
+	return Get_Mission() != MISSION_CONSTRUCTION && Get_Mission() != MISSION_DECONSTRUCTION;
 }
 
 // FUNCTION: GAMEMD 0x004556D0
@@ -8085,6 +8127,69 @@ int BuildingClass::Get_Firestorm_Wall_Frame(void)
 		}
 	}
 	return(frame);
+}
+
+// 1.006 retains wall connections and collision effects even though the
+// stock factions no longer have the Firestorm super weapon.
+void BuildingClass::Update_FS_Wall_State()
+{
+	if (!Class->IsFirestormWall) return;
+	auto &cell = Map[Get_Coord()];
+	const bool active = House->FirestormDefenseActivated;
+	const int links = Get_Firestorm_Wall_Frame();
+	const int frame = links + (active ? 32 : 0);
+	if (frame != FirestormWallFrame) {
+		FirestormWallFrame = frame;
+		IsToDisplay = true;
+		cell.Recalc_Attributes();
+	}
+	if (!active || links == 5 || links == 10) {
+		End_Anim(BANIM_SPECIAL_ONE);
+	} else if (!Anims[BANIM_SPECIAL_ONE] && Rule->FirestormActiveAnim) {
+		auto *anim = new AnimClass(Rule->FirestormActiveAnim, PositionCoord - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0),
+			1, 0, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER), -10);
+		Anims[BANIM_SPECIAL_ONE] = anim;
+		if (anim) anim->IsFogged = IsFogged;
+	}
+	if (!active) return;
+	const Coord center = cell.Cell_Coord();
+	// Catch both occupants and units already committed to entering this cell.
+	for (int x = -2; x <= 2; ++x) {
+		for (int y = -2; y <= 2; ++y) {
+			const Cell spot = cell.CellID + Cell(x, y);
+			if (!Map.Is_Valid(spot)) continue;
+			for (auto *object = Map[spot].Cell_Occupier(); object;) {
+				auto *next = object->Next;
+				if (object->Is_Foot()) {
+					auto *foot = static_cast<FootClass *>(object);
+					if (!foot->TClass->IsIgnoresFirestorm) {
+						if (!x && !y) {
+							Crossing_Firestorm(foot, true);
+						} else if (Rule->C4Warhead && foot->Locomotion && foot->Locomotion->Is_Moving_Here(center)) {
+							int damage = foot->Strength;
+							foot->Take_Damage(damage, 0, Rule->C4Warhead, nullptr, true, true);
+						}
+					}
+				}
+				object = next;
+			}
+		}
+	}
+}
+
+bool BuildingClass::Crossing_Firestorm(ObjectClass *object, bool damage)
+{
+	if (!object || object->Strength <= 0) return false;
+	// Take_Damage may destroy the object. Capture the effect position first.
+	const bool high = object->HeightAGL > 100;
+	const auto *effect = high ? Rule->FirestormAirAnim : Rule->FirestormGroundAnim;
+	const Coord where = high ? object->PositionCoord : PositionCoord;
+	if (damage && Rule->FirestormWarhead) {
+		int amount = object->Strength;
+		object->Take_Damage(amount, 0, Rule->FirestormWarhead, nullptr, true, true);
+	}
+	if (effect) new AnimClass(effect, where, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER), -10);
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x00455C20
@@ -8490,10 +8595,14 @@ void BuildingClass::Infiltrate(HouseClass * house)
 				VoxClass::Play("EVA_BuildingInfiltrated", -1, -1);
 				VoxClass::Play("EVA_EnemyBasePoweredDown", -1, -1);
 			}
-		} else if (Rule->BuildTech.Is_In_List(Class)) {
-			if (Class->AIBasePlanningSide == SIDE_GDI) {
+		} else if ((!Edition::IsRA2() || Class->SuperWeapon == SUPER_NONE) && Rule->BuildTech.Is_In_List(Class)) {
+			// In 1.006 the current owner determines stolen technology, even
+			// in a captured enemy lab. YR uses the building's planning side.
+			const auto side = Edition::IsRA2()
+				? (House->ActLike == HOUSE_GOOD ? SIDE_GDI : SIDE_NOD) : Class->AIBasePlanningSide;
+			if (side == SIDE_GDI) {
 				house->Side0TechInfiltrated = true;
-			} else if (Class->AIBasePlanningSide == SIDE_NOD) {
+			} else if (side == SIDE_NOD) {
 				house->Side1TechInfiltrated = true;
 			} else {
 				house->Side2TechInfiltrated = true;
@@ -8813,7 +8922,7 @@ int BuildingClass::GetOccupantCount(void) const
 // FUNCTION: GAMEMD 0x00458200
 void BuildingClass::Update_Garrison_Owner(void)
 {
-	if (Class->Level == -1) {
+	if (Edition::IsRA2() || Class->Level == -1) {
 		if (Is_Red_HP()) {
 			Eject_Occupants(GarrisonExit::Damage);
 		}
@@ -8823,9 +8932,10 @@ void BuildingClass::Update_Garrison_Owner(void)
 		for (int i = 0; i < count; i++) {
 			if (Houses[i]->Class->Side == side) {
 				civilian = Houses[i];
-				break;
+				if (!Edition::IsRA2()) break;
 			}
 		}
+		if (!civilian) return;
 		if (GetOccupantCount() == 0 && House != civilian) {
 			if (House->Is_Player_Control()) {
 				VocClass::PlayGlobal(Rule->BuildingAbandonedSound, 1.0f, AUDIO_PAN_CENTER);
@@ -8839,6 +8949,10 @@ void BuildingClass::Update_Garrison_Owner(void)
 		if (GetOccupantCount() > 0 && House == civilian) {
 			Refresh_State_Animations();
 			Captured(Occupants[0]->House, false);
+			if (Edition::IsRA2() && Occupants[0]->House->Is_Player_Control()) {
+				VoxClass::Play("EVA_StructureGarrisoned", -1, -1);
+				VocClass::PlayAt(Rule->BuildingGarrisonedSound, Center_Coord(), nullptr);
+			}
 		}
 	}
 }
@@ -8946,7 +9060,7 @@ Matrix3D BuildingClass::Get_Barrel_Matrix(void) const
 // FUNCTION: GAMEMD 0x004589C0
 int BuildingClass::Storage_Level(void) const
 {
-	if ((int)Storage.Get_Total_Amount() == 0) {
+	if (Class->Capacity <= 0 || (int)Storage.Get_Total_Amount() == 0) {
 		return(0);
 	}
 	return((int)Storage.Get_Total_Amount() * 4 / Class->Capacity);

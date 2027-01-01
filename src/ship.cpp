@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "rule_math.h"
 #include "savefields.h"
 #include "geometry.h"
 #include "rect.h"
@@ -623,7 +624,7 @@ bool ShipLocomotionClass::While_Moving(bool just_started)
 	int maxspeed = LinkedTo->Current_Speed();
 
 	int actual;
-	actual = SpeedAccum + (just_started ? 0 : maxspeed);
+	actual = RuleMath::Add(SpeedAccum, just_started ? 0 : maxspeed);
 
 	FacingType nextface;
 	nextface = LinkedTo->Path[0];

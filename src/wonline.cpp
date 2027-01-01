@@ -5,6 +5,7 @@
 
 #define RA2_OWN_GEOMETRY_SENTINELS
 #include "always.h"
+#include "game_edition.h"
 #include "d2d_display.h"
 #include "firewall.h"
 #include "ipxaddr.h"
@@ -82,6 +83,7 @@ extern int WestwoodOnline_Tournament;
 #include "widewstring.h"
 #include "ccini.h"
 #include "rawfile.h"
+#include "savepath.h"
 #include "playerprofile.h"
 #include "ownrdraw.h"
 #include "rcptr.h"
@@ -251,7 +253,7 @@ ArrayList<User> g_UserList;
 // FUNCTION: GAMEMD 0x0077BA20
 ArrayList<unsigned int> g_ChanListQueue;
 
-#include "resources/resource_ids.h"
+#include "resources/wol_controls.h"
 
 enum WolEntryState {
 	WOL_ENTRY_STATE_NONE
@@ -685,34 +687,85 @@ void DoFindPage(void)
 
 void __fastcall Do_Web_Page_Dialog(const char * name);
 
+// The original RA2 templates have no embedded browser. Use the game's
+// configured external link ("X" suffix), or its regular URL if available.
+static bool Get_RA2_Web_Link(const char *page, char (&url)[512])
+{
+	HKEY key;
+	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, Edition::UrlKey(), 0, KEY_READ, &key) != ERROR_SUCCESS) return false;
+	char external[64];
+	sprintf_s(external, "%sX", page);
+	const char *values[] = {external, page};
+	bool found = false;
+	for (const char *value : values) {
+		DWORD type, size = sizeof(url);
+		if (RegQueryValueExA(key, value, nullptr, &type, (BYTE *)url, &size) != ERROR_SUCCESS ||
+			type != REG_SZ || !size || url[size - 1] != '\0' || strlen(url) + 1 != size) continue;
+		if (!WOLControls::IsWebLink(url)) continue;
+		found = true;
+		break;
+	}
+	RegCloseKey(key);
+	return found;
+}
+
+static void Open_WOL_Page(const char *page)
+{
+	if (!Edition::IsRA2()) {
+		Do_Web_Page_Dialog(page);
+		return;
+	}
+	char url[512];
+	if (Get_RA2_Web_Link(page, url)) {
+		const auto prompt = StringTable::LoadString("TXT_LAUNCHBROWSER", nullptr, __FILE__, __LINE__);
+		if (ODMessageBox(prompt, MB_YESNO, Wait_Callback_Thunk, false) != IDYES) return;
+		if ((INT_PTR)ShellExecuteA(MainWindow, "open", url, nullptr, nullptr, SW_SHOWNORMAL) > 32) return;
+	}
+	const auto unavailable = StringTable::LoadString("TXT_NOBROWSER", nullptr, __FILE__, __LINE__);
+	ODMessageBox(unavailable, MB_OK, Wait_Callback_Thunk, false);
+}
+
+static void Enable_Custom_Match_Buttons(HWND dialog, BOOL enabled)
+{
+	EnableWindow(GetDlgItem(dialog, IDC_LOBBY_PLAYBUDDY), enabled);
+	EnableWindow(GetDlgItem(dialog, WOLControls::ClanButton(IDD_WOL_CUSTOM_MATCH)), enabled);
+	if (!Edition::IsRA2()) {
+		EnableWindow(GetDlgItem(dialog, IDC_TOURNAMENT), enabled);
+		EnableWindow(GetDlgItem(dialog, IDC_NEWS), enabled);
+	}
+	EnableWindow(GetDlgItem(dialog, IDC_OPTIONBTN), enabled);
+	if (!Edition::IsRA2()) EnableWindow(GetDlgItem(dialog, IDC_PAGE), enabled);
+	EnableWindow(GetDlgItem(dialog, IDC_BACK), enabled);
+}
+
 // FUNCTION: GAMEMD 0x0077D8C0
 void Open_Battleclans_Page(void)
 {
-	Do_Web_Page_Dialog("Battleclans");
+	Open_WOL_Page(Edition::Select("Ladder", "Battleclans"));
 }
 
 // FUNCTION: GAMEMD 0x0077D8D0
 void Open_Battleclans_Page2(void)
 {
-	Do_Web_Page_Dialog("Battleclans");
+	Open_Battleclans_Page();
 }
 
 // FUNCTION: GAMEMD 0x0077D8E0
 void Open_Ladder_Page(void)
 {
-	Do_Web_Page_Dialog("Ladder");
+	Open_WOL_Page("Ladder");
 }
 
 // FUNCTION: GAMEMD 0x0077D8F0
 void Open_News_Page(void)
 {
-	Do_Web_Page_Dialog("News");
+	Open_WOL_Page("News");
 }
 
 // FUNCTION: GAMEMD 0x0077D900
 void Open_Manage_Page(void)
 {
-	Do_Web_Page_Dialog("Manage");
+	Open_WOL_Page("Manage");
 }
 
 Channel g_CurrentChannel;
@@ -934,7 +987,7 @@ void Read_WOL_Settings(void)
 // FUNCTION: GAMEMD 0x0077DFD0
 void Write_WOL_Settings(void)
 {
-	RawFileClass file("RA2MD.INI");
+	RawFileClass file(Edition::ConfigFile());
 	ConfigINI.Put_Int("WOnline", "AllowPage", g_AllowPage);
 	ConfigINI.Put_Int("WOnline", "AllowFind", g_AllowFind);
 	ConfigINI.Put_Int("WOnline", "LangFilter", g_LangFilter);
@@ -2962,6 +3015,9 @@ int g_DialogDisplaySquad;
 #include "country.hh"
 #include "slotmode.hh"
 
+Surface * __fastcall Country_Flag(int index);
+wchar_t const * __fastcall Side_Name(int side);
+
 // FUNCTION: GAMEMD 0x00783C80
 void __fastcall Draw_Player_List(int keep_selection, bool refresh_all)
 {
@@ -3166,7 +3222,7 @@ void __fastcall Draw_Player_List(int keep_selection, bool refresh_all)
 
 			slot_index = Player_Name_To_Index((char *)user.name);
 
-			house = HOUSE_GOOD;
+			house = LOBBY_RANDOM;
 			star = 0;
 			if (slot_index != -1) {
 				house = g_UserInfo[slot_index].House;
@@ -3177,8 +3233,6 @@ void __fastcall Draw_Player_List(int keep_selection, bool refresh_all)
 					star = 2;
 				}
 			}
-
-			house = MAX(house, 0);
 
 			ladder_name.set((char *)user.name);
 			ladder_name.toLower();
@@ -3191,7 +3245,8 @@ void __fastcall Draw_Player_List(int keep_selection, bool refresh_all)
 			SendDlgItemMessage(win, IDC_USERS, OD_INSERTSTRINGW, (WPARAM)-1, (LPARAM)info);
 
 			thecell.type = OwnerDraw::CellData::PRIMARY;
-			thecell.color = PlayerColorTable[g_UserInfo[slot_index].Color];
+			int color = slot_index >= 0 ? g_UserInfo[slot_index].Color : LOBBY_COLOR_OBSERVER;
+			thecell.color = PlayerColorTable[unsigned(color) < LOBBY_COLOR_COUNT ? color : LOBBY_COLOR_OBSERVER];
 			thecell.hint.set(StringTable::LoadString("TXT_UNRANKED", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x114C));
 			if (g_ActiveLadder->getValue(ladder_name, ladder)) {
 				swprintf(rank_string, L"%s %d", StringTable::LoadString("TXT_RANK", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x114F), ladder.rung);
@@ -3217,45 +3272,9 @@ void __fastcall Draw_Player_List(int keep_selection, bool refresh_all)
 			SendDlgItemMessage(win, IDC_USERS, OD_SETCELL, MAKEWPARAM(g_Col_Gameinfo, i), (LPARAM)&thecell);
 
 			thecell.type = OwnerDraw::CellData::SURFACE;
-			switch (house) {
-				case COUNTRY_AMERICA:
-					thecell.surf = SurfaceCache.GetSurface("usai.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_GDI", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x1186));
-					break;
-				case COUNTRY_KOREA:
-					thecell.surf = SurfaceCache.GetSurface("japi.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_GDI", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x118A));
-					break;
-				case COUNTRY_FRANCE:
-					thecell.surf = SurfaceCache.GetSurface("frai.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_GDI", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x118E));
-					break;
-				case COUNTRY_GERMANY:
-					thecell.surf = SurfaceCache.GetSurface("geri.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_GDI", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x1192));
-					break;
-				case COUNTRY_BRITAIN:
-					thecell.surf = SurfaceCache.GetSurface("gbri.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_GDI", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x1196));
-					break;
-				case COUNTRY_LIBYA:
-					thecell.surf = SurfaceCache.GetSurface("djbi.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_NOD", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x119A));
-					break;
-				case COUNTRY_IRAQ:
-					thecell.surf = SurfaceCache.GetSurface("arbi.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_NOD", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x119E));
-					break;
-				case COUNTRY_CUBA:
-					thecell.surf = SurfaceCache.GetSurface("lati.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_NOD", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x11A2));
-					break;
-				case COUNTRY_RUSSIA:
-					thecell.surf = SurfaceCache.GetSurface("rusi.pcx", NULL);
-					swprintf(info, L"%s", StringTable::LoadString("TXT_NOD", NULL, "D:\\ra2mdpost\\wonline.cpp", 0x11A6));
-					break;
-			}
-			thecell.hint.set(info);
+			thecell.surf = Country_Flag(house);
+			const wchar_t *hint = Side_Name(house);
+			thecell.hint.set(hint ? hint : L"");
 			SendDlgItemMessage(win, IDC_USERS, OD_SETCELL, MAKEWPARAM(g_Col_House, i), (LPARAM)&thecell);
 
 			thecell.type = OwnerDraw::CellData::SURFACE;
@@ -3416,9 +3435,9 @@ int g_Col_Wins;
 int g_Col_Losses;
 int g_Col_Disconnects;
 
-#include "../reference/tibsun/code/wolapi/wolapi_i.c"
+#include "wolapi/wolapi_i.c"
 
-#define APP_REG_KEY "SOFTWARE\\Westwood\\Yuri's Revenge"
+#define APP_REG_KEY Edition::RegistryKey()
 
 namespace OwnerDraw {
 	BOOL CALLBACK SetUserData2(HWND window, LPARAM lparam);
@@ -4540,13 +4559,7 @@ public:
 					EnableWindow(GetDlgItem(main, IDC_GAMES), TRUE);
 					EnableWindow(GetDlgItem(main, IDC_JOINLEAVE), join || observe);
 					EnableWindow(GetDlgItem(main, IDC_NEWCHAN), TRUE);
-					EnableWindow(GetDlgItem(main, IDC_LOBBY_PLAYBUDDY), TRUE);
-					EnableWindow(GetDlgItem(main, IDC_CLAN), TRUE);
-					EnableWindow(GetDlgItem(main, IDC_TOURNAMENT), TRUE);
-					EnableWindow(GetDlgItem(main, IDC_NEWS), TRUE);
-					EnableWindow(GetDlgItem(main, IDC_OPTIONBTN), TRUE);
-					EnableWindow(GetDlgItem(main, IDC_PAGE), TRUE);
-					EnableWindow(GetDlgItem(main, IDC_BACK), TRUE);
+					Enable_Custom_Match_Buttons(main, TRUE);
 					SetFocus(GetDlgItem(main, IDC_INPUT));
 				}
 			}
@@ -5089,7 +5102,8 @@ public:
 				bool exists = false;
 				bool found = Find_Local_Scenario(Session.ScenarioFileName, Session.ScenarioFileLength, Session.ScenarioDigest, Session.ScenarioIsOfficial, false);
 				if (found) {
-					RawFileClass file(Session.ScenarioFileName);
+					const save::MapFile path(Session.ScenarioFileName);
+					RawFileClass file(path.c_str());
 					if (file.Is_Available()) exists = true;
 				}
 				if (found && !exists) {
@@ -7255,13 +7269,7 @@ int __fastcall Join_WOL_Lobby(HWND win, bool first_time)
 				EnableWindow(GetDlgItem(win, IDC_GAMES), FALSE);
 				EnableWindow(GetDlgItem(win, IDC_JOINLEAVE), FALSE);
 				EnableWindow(GetDlgItem(win, IDC_NEWCHAN), FALSE);
-				EnableWindow(GetDlgItem(win, IDC_LOBBY_PLAYBUDDY), FALSE);
-				EnableWindow(GetDlgItem(win, IDC_CLAN), FALSE);
-				EnableWindow(GetDlgItem(win, IDC_TOURNAMENT), FALSE);
-				EnableWindow(GetDlgItem(win, IDC_NEWS), FALSE);
-				EnableWindow(GetDlgItem(win, IDC_OPTIONBTN), FALSE);
-				EnableWindow(GetDlgItem(win, IDC_PAGE), FALSE);
-				EnableWindow(GetDlgItem(win, IDC_BACK), FALSE);
+				Enable_Custom_Match_Buttons(win, FALSE);
 				if (Join_Lobby(false) == -1) {
 					EnableWindow(GetDlgItem(win, IDC_BACK), TRUE);
 					SetEvent(g_WaitEventHandles[EV_ERROR]);
@@ -7369,7 +7377,7 @@ int __fastcall Pick_Lobby(bool check_capacity)
 		MixFileClass * mix = new MixFileClass("WDT.MIX", &FastKey);
 
 		INIClass ini;
-		CCFileClass file("WDTMAPMD.INI");
+		CCFileClass file(Edition::Select("WDTMAP.INI", "WDTMAPMD.INI"));
 		ini.Load(file, false);
 		sprintf(entry, "Territory%02d", Session.WDTTerritory);
 		strcpy(def, entry);
@@ -8377,6 +8385,11 @@ BOOL CALLBACK WOL_Main_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 			return FALSE;
 
 		case WM_COMMAND:
+			if (LOWORD(wparam) == WOLControls::ClanButton(IDD_WOL_CUSTOM_MATCH)) {
+				Open_Battleclans_Page();
+				SetFocus(GetDlgItem(window, IDC_INPUT));
+				return FALSE;
+			}
 			switch (LOWORD(wparam)) {
 				case IDC_CHANNELS: {
 					int index = SendMessage((HWND)lparam, LB_GETCURSEL, 0, 0);
@@ -8591,22 +8604,10 @@ BOOL CALLBACK WOL_Main_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 								EnableWindow(GetDlgItem(window, IDC_NEWCHAN), FALSE);
 								EnableWindow(GetDlgItem(window, IDC_JOINLEAVE), FALSE);
 								SendMessage(GetDlgItem(window, IDC_GAMES), LB_SETCURSEL, -1, 0);
-								EnableWindow(GetDlgItem(window, IDC_LOBBY_PLAYBUDDY), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_CLAN), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_TOURNAMENT), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_NEWS), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_OPTIONBTN), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_PAGE), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_BACK), FALSE);
+								Enable_Custom_Match_Buttons(window, FALSE);
 								bool started = Join_Game_Channel(&chan, Game::ObserverMode == 1);
 								EnableWindow(GetDlgItem(window, IDC_NEWCHAN), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_LOBBY_PLAYBUDDY), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_CLAN), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_TOURNAMENT), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_NEWS), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_OPTIONBTN), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_PAGE), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_BACK), TRUE);
+								Enable_Custom_Match_Buttons(window, TRUE);
 								if (started) {
 									OwnerDraw::DrawCampaignMenuTransition(window, false);
 									Darken_Surface(NULL, true);
@@ -8626,22 +8627,10 @@ BOOL CALLBACK WOL_Main_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 					EnableWindow((HWND)lparam, FALSE);
 					EnableWindow(GetDlgItem(window, IDC_JOINLEAVE), FALSE);
 					SendMessage(GetDlgItem(window, IDC_GAMES), LB_SETCURSEL, -1, 0);
-					EnableWindow(GetDlgItem(window, IDC_LOBBY_PLAYBUDDY), FALSE);
-					EnableWindow(GetDlgItem(window, IDC_CLAN), FALSE);
-					EnableWindow(GetDlgItem(window, IDC_TOURNAMENT), FALSE);
-					EnableWindow(GetDlgItem(window, IDC_NEWS), FALSE);
-					EnableWindow(GetDlgItem(window, IDC_OPTIONBTN), FALSE);
-					EnableWindow(GetDlgItem(window, IDC_PAGE), FALSE);
-					EnableWindow(GetDlgItem(window, IDC_BACK), FALSE);
+					Enable_Custom_Match_Buttons(window, FALSE);
 					bool created = Host_Game();
 					EnableWindow((HWND)lparam, TRUE);
-					EnableWindow(GetDlgItem(window, IDC_LOBBY_PLAYBUDDY), TRUE);
-					EnableWindow(GetDlgItem(window, IDC_CLAN), TRUE);
-					EnableWindow(GetDlgItem(window, IDC_TOURNAMENT), TRUE);
-					EnableWindow(GetDlgItem(window, IDC_NEWS), TRUE);
-					EnableWindow(GetDlgItem(window, IDC_OPTIONBTN), TRUE);
-					EnableWindow(GetDlgItem(window, IDC_PAGE), TRUE);
-					EnableWindow(GetDlgItem(window, IDC_BACK), TRUE);
+					Enable_Custom_Match_Buttons(window, TRUE);
 					if (!created) {
 						SetFocus(GetDlgItem(window, IDC_INPUT));
 					}
@@ -8664,11 +8653,6 @@ BOOL CALLBACK WOL_Main_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 					}
 					return FALSE;
 				}
-
-				case IDC_CLAN:
-					Open_Battleclans_Page();
-					SetFocus(GetDlgItem(window, IDC_INPUT));
-					return FALSE;
 
 				case IDC_LOBBY_PLAYBUDDY:
 					Session.WOLWelcomeChoice = WOL_CHOICE_PLAY_BUDDY;
@@ -8732,13 +8716,7 @@ BOOL CALLBACK WOL_Main_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 								EnableWindow(GetDlgItem(window, IDC_NEWCHAN), FALSE);
 								EnableWindow(GetDlgItem(window, IDC_JOINLEAVE), FALSE);
 								SendMessage(GetDlgItem(window, IDC_GAMES), LB_SETCURSEL, -1, 0);
-								EnableWindow(GetDlgItem(window, IDC_LOBBY_PLAYBUDDY), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_CLAN), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_TOURNAMENT), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_NEWS), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_OPTIONBTN), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_PAGE), FALSE);
-								EnableWindow(GetDlgItem(window, IDC_BACK), FALSE);
+								Enable_Custom_Match_Buttons(window, FALSE);
 								if (Join_Game_Channel(&chan, Game::ObserverMode == 1)) {
 									OwnerDraw::DrawCampaignMenuTransition(window, false);
 									Darken_Surface(NULL, true);
@@ -8746,13 +8724,7 @@ BOOL CALLBACK WOL_Main_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 									OwnerDraw::SetUserData2(window, TRUE);
 								}
 								EnableWindow(GetDlgItem(window, IDC_NEWCHAN), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_LOBBY_PLAYBUDDY), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_CLAN), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_TOURNAMENT), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_NEWS), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_OPTIONBTN), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_PAGE), TRUE);
-								EnableWindow(GetDlgItem(window, IDC_BACK), TRUE);
+								Enable_Custom_Match_Buttons(window, TRUE);
 							}
 						} else {
 							g_LastSelectedGameName[0] = 0;
@@ -10684,7 +10656,7 @@ BOOL CALLBACK WOL_Game_Options_Proc(HWND window, UINT message, WPARAM wparam, LP
 	}
 	case WM_HSCROLL:
 	case WM_VSCROLL:
-		if ((HWND)lparam == GetDlgItem(window, IDC_CAMPAIGN_DIFFICULTY)) {
+		if (!Edition::IsRA2() && (HWND)lparam == GetDlgItem(window, IDC_CAMPAIGN_DIFFICULTY)) {
 			if (g_GameStarted)
 				goto host_unhandled;
 			Options.CampDifficulty = SendDlgItemMessageA(window, IDC_CAMPAIGN_DIFFICULTY, TBM_GETPOS, 0, 0);
@@ -11243,7 +11215,7 @@ BOOL CALLBACK WOL_Waiting_Dialog_Proc(HWND window, UINT message, WPARAM wparam, 
 		case WM_COMMAND:
 			switch (LOWORD(wparam)) {
 				case IDC_CHECK_STATUS:
-					Do_Web_Page_Dialog("NetStatus");
+					Open_WOL_Page("NetStatus");
 					return FALSE;
 
 				case IDC_DISCON:
@@ -13458,7 +13430,7 @@ void Open_Community_Page(void)
 	DWORD type;
 	char value[0x200];
 
-	if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\Westwood\\Yuri's Revenge\\URL", 0, KEY_READ, &key) == ERROR_SUCCESS) {
+	if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, Edition::UrlKey(), 0, KEY_READ, &key) == ERROR_SUCCESS) {
 		size = sizeof(value);
 		LONG status = RegQueryValueEx(key, "Community", NULL, &type, (LPBYTE)value, &size);
 		RegCloseKey(key);
@@ -13513,7 +13485,7 @@ BOOL CALLBACK Wonline_Select_Limited_Dialog_Proc(HWND window, UINT message, WPAR
 						DWORD size;
 						DWORD type;
 						char value[0x200];
-						if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\Westwood\\Yuri's Revenge\\URL", 0, KEY_READ, &key) == ERROR_SUCCESS) {
+						if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, Edition::UrlKey(), 0, KEY_READ, &key) == ERROR_SUCCESS) {
 							size = 0x200;
 							LONG status = RegQueryValueEx(key, "Community", NULL, &type, (LPBYTE)value, &size);
 							RegCloseKey(key);
@@ -13664,7 +13636,7 @@ BOOL CALLBACK Wonline_Select_Dialog_Proc(HWND window, UINT message, WPARAM wpara
 						DWORD size;
 						DWORD type;
 						char value[0x200];
-						if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\Westwood\\Yuri's Revenge\\URL", 0, KEY_READ, &key) == ERROR_SUCCESS) {
+						if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, Edition::UrlKey(), 0, KEY_READ, &key) == ERROR_SUCCESS) {
 							size = 0x200;
 							LONG status = RegQueryValueEx(key, "Community", NULL, &type, (LPBYTE)value, &size);
 							RegCloseKey(key);
@@ -13872,15 +13844,15 @@ BOOL CALLBACK My_Information_Dialog_Proc(HWND window, UINT message, WPARAM wpara
 			return TRUE;
 
 		case WM_COMMAND:
+			if (LOWORD(wparam) == WOLControls::ClanButton(IDD_WOL_MYINFO)) {
+				Open_Battleclans_Page();
+				return FALSE;
+			}
 			switch (LOWORD(wparam)) {
 				case IDC_INFO_PLAY_BUDDY:
 					Session.WOLWelcomeChoice = WOL_CHOICE_PLAY_BUDDY;
 					Session.WOLReturnChoice = WOL_CHOICE_MY_INFORMATION;
 					control->F1(window, IDC_INFO_PLAY_BUDDY);
-					return FALSE;
-
-				case IDC_CLAN:
-					Do_Web_Page_Dialog("Battleclans");
 					return FALSE;
 
 				case IDC_BACK:
@@ -13994,7 +13966,7 @@ BOOL CALLBACK My_Information_Dialog_Proc(HWND window, UINT message, WPARAM wpara
 					break;
 
 				case IDC_TOURNAMENT:
-					Do_Web_Page_Dialog("Ladder");
+					Open_Ladder_Page();
 					return FALSE;
 
 				case IDC_AUTOLOGIN:
@@ -14065,7 +14037,7 @@ BOOL CALLBACK My_Information_Dialog_Proc(HWND window, UINT message, WPARAM wpara
 					return FALSE;
 
 				case IDC_MANAGE_ACCOUNT:
-					Do_Web_Page_Dialog("Manage");
+					Open_Manage_Page();
 					return FALSE;
 			}
 			break;
@@ -14409,7 +14381,7 @@ BOOL CALLBACK Wonline_Account_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 					return FALSE;
 
 				case IDC_MANAGE_ACCOUNT:
-					Do_Web_Page_Dialog("Manage");
+					Open_Manage_Page();
 					return FALSE;
 			}
 			break;
@@ -16628,7 +16600,7 @@ void __fastcall Apply_Endpoint_Map(char * options) {
 	Session.Options.ScenarioIndex = -1;
 	HWND dialog = WS_Find_Dialog(IDD_WOL_MATCH_FOUND);
 	Do_Random_Map(dialog, Wait_Callback_Thunk);
-	RandomMapGen.SeedData.Save(RANDOM_MAP_FILE_NAME);
+	if (!RandomMapGen.SeedData.Save(RANDOM_MAP_FILE_NAME)) return;
 	bool found = false;
 	int index;
 	for (index = 0; index < Session.Scenarios.Count(); index++) {

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import time
 
 import win32api
@@ -15,27 +16,83 @@ import win32gui
 import win32process
 
 from stage import ROOT, stage
+from import_artwork import ResourceReader, group_id
 from verify_pe import inspect
 
 OUTPUT = ROOT / 'build/modern/Player'
 PLAYER = ROOT / 'build/modern/Release/gamemd-modern.exe'
 
 
-def prepare(game_dir):
+def prepare(game_dir, ra2_only):
     if OUTPUT.resolve() != OUTPUT or OUTPUT == game_dir.resolve() or OUTPUT in game_dir.resolve().parents:
         raise ValueError('A dedicated local directory is required')
     inspect(PLAYER)
-    stage(game_dir, 'Player')
+    stage(game_dir, OUTPUT.name, ra2_only=ra2_only)
     exe = OUTPUT / PLAYER.name
-    config = OUTPUT / 'RA2MD.INI'
-    if exe.is_symlink() or config.is_symlink():
-        raise ValueError('Expected local test files')
+    if exe.is_symlink():
+        raise ValueError('Expected a local test executable')
     shutil.copyfile(PLAYER, exe)
     if exe.read_bytes() != PLAYER.read_bytes():
         raise ValueError('Test binary differs from the Release build')
-    # The separate movie test already covers first-run playback.
-    config.write_bytes(b'[Intro]\r\nPlay=no\r\n[Video]\r\nScreenWidth=1920\r\nScreenHeight=1080\r\n')
+    for edition in (['RA2'] if ra2_only else ['RA2', 'YR']):
+        configure(edition)
     return exe
+
+
+def configure(edition, video='ScreenWidth=1920\r\nScreenHeight=1080\r\n'):
+    config = OUTPUT / ('RA2.INI' if edition == 'RA2' else 'RA2MD.INI')
+    if config.is_symlink():
+        raise ValueError('Expected a local configuration file')
+    # The separate movie test already covers first-run playback.
+    config.write_bytes(('[Intro]\r\nPlay=no\r\n[Video]\r\n' + video).encode('ascii'))
+
+
+def check_identity(user, exe, window, edition):
+    expected = 'Red Alert 2' if edition == 'RA2' else "Yuri's Revenge"
+    if win32gui.GetClassName(window) != expected or win32gui.GetWindowText(window) != expected:
+        raise RuntimeError(f'Incorrect class/title, expected {expected}')
+
+    # Compare both icon images Windows receives, not process-local handles.
+    ptr, word = ctypes.c_void_p, ctypes.c_int
+    user.LoadImageW.argtypes = [ptr, ptr, word, word, word, word]
+    user.LoadImageW.restype = ptr
+    user.DestroyIcon.argtypes = [ptr]
+    gdi = ctypes.WinDLL('gdi32', use_last_error=True)
+    gdi.GetBitmapBits.argtypes = [ptr, word, ptr]
+
+    def bitmap(handle):
+        if not handle:
+            return b''
+        handle = int(handle)
+        size = gdi.GetBitmapBits(handle, 0, None)
+        data = ctypes.create_string_buffer(size)
+        if not size or gdi.GetBitmapBits(handle, size, data) != size:
+            raise RuntimeError('Cannot read icon bitmap')
+        return data.raw
+
+    def image(handle):
+        if not handle:
+            raise RuntimeError('Missing window icon')
+        _, _, _, mask, color = win32gui.GetIconInfo(handle)
+        try:
+            return bitmap(mask), bitmap(color)
+        finally:
+            for h in (mask, color):
+                if h:
+                    win32gui.DeleteObject(h)
+
+    with ResourceReader(exe) as reader:
+        for which, width, height in ((1, 11, 12), (0, 49, 50)):
+            actual = win32gui.SendMessage(window, win32con.WM_GETICON, which, 0)
+            ref = user.LoadImageW(reader.module, group_id(93, edition == 'YR'), win32con.IMAGE_ICON,
+                                  user.GetSystemMetrics(width), user.GetSystemMetrics(height), 0)
+            try:
+                if image(actual) != image(ref):
+                    raise RuntimeError(f'Unexpected {expected} window icon ({which})')
+            finally:
+                if ref:
+                    user.DestroyIcon(ref)
+    print(f'{exe.name} title, window class and both {expected} icons passed', flush=True)
 
 
 def monitor(window):
@@ -69,12 +126,12 @@ def move_player(window):
     return None
 
 
-def exercise(user, desktop, child, pid, mode, borderless):
+def exercise(user, desktop, child, pid, mode, borderless, exe, edition, shell):
     windows = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
     def collect(hwnd, _):
-        if win32process.GetWindowThreadProcessId(hwnd)[1] == pid and win32gui.GetClassName(hwnd) == "Yuri's Revenge":
+        if win32process.GetWindowThreadProcessId(hwnd)[1] == pid and win32gui.GetClassName(hwnd) in ("Yuri's Revenge", "Red Alert 2"):
             windows.append(hwnd)
         return 1
 
@@ -115,7 +172,7 @@ def exercise(user, desktop, child, pid, mode, borderless):
         left, top, right, bottom = win32gui.GetWindowRect(button)
         x, y = win32gui.ScreenToClient(main, ((left + right) // 2, (top + bottom) // 2))
         _, _, width, height = win32gui.GetClientRect(main)
-        gw, gh = (1920, 1080) if game else (800, 600)
+        gw, gh = (1920, 1080) if game else shell
         if not (0 <= x < gw and 0 <= y < gh and width and height):
             raise ValueError(f'Unexpected menu geometry {x}, {y} in {width}x{height}')
         w, h = min(width, height * gw // gh), min(height, width * gh // gw)
@@ -135,6 +192,8 @@ def exercise(user, desktop, child, pid, mode, borderless):
         elapsed = time.monotonic() - start
         time.sleep(0.65)  # The original 18-cel slide takes 540 ms.
         button = wait_for(marker, action, 3)
+        if action == 1667 or name == 'identity':
+            check_identity(user, exe, windows[0], edition)
         if not borderless and action == 1667:
             moved_to = move_player(windows[0])
         if moved_to and monitor(windows[0]) != moved_to:
@@ -156,11 +215,14 @@ def exercise(user, desktop, child, pid, mode, borderless):
                 win32gui.PostMessage(windows[0], win32con.WM_KEYUP, win32con.VK_ESCAPE, -1073676287)
         raise TimeoutError(f'Waiting for the pause menu, visible buttons {sorted(controls())}')
 
-    press('main', 1006, 1667, timeout=90)
+    if mode == 'identity':
+        press('identity', 1667, 1006, timeout=90)
+    else:
+        press('main', 1006, 1667, timeout=90)
     if mode == 'load':
         press('single player', 1670, 1673)
         press('load saved game', 1670, 1039)
-    else:
+    elif mode != 'identity':
         press('single player', 1670, 1401)
         press('skirmish', 1559, 1450)
         press('map list', 1733, 1411)
@@ -182,12 +244,22 @@ def exercise(user, desktop, child, pid, mode, borderless):
             press('save notice', 1454, 1454, True, 45)
         press('pause menu', 1670, 1314, True)
         press('leave match', 1670, 1737, True)
-        time.sleep(2)
-        if 1059 in controls():
-            press('score', 1059, 1059, True)
-    press('skirmish', 1450, 1472, timeout=30)
-    press('single player', 1401, 1670)
-    press('main', 1667, 1006)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            visible = controls()
+            if 1450 in visible and 1472 in visible:
+                break
+            # Skirmish uses the multiplayer results template. The campaign
+            # continue button has a different ID in both editions.
+            score = next((key for key in (1745, 1059) if key in visible), None)
+            if score is not None:
+                press('score', score, score, True)
+                break
+            time.sleep(0.05)
+    if mode != 'identity':
+        press('skirmish', 1450, 1472, timeout=30)
+        press('single player', 1401, 1670)
+        press('main', 1667, 1006)
     press('confirm exit', 2, 1454)
     if win32event.WaitForSingleObject(child, 15000) == win32event.WAIT_TIMEOUT:
         raise TimeoutError('The player did not exit through the confirmation dialog')
@@ -196,7 +268,55 @@ def exercise(user, desktop, child, pid, mode, borderless):
         raise RuntimeError(f'Unexpected exit 0x{code & 0xffffffff:08x}')
 
 
-def run(exe, borderless, mode):
+def missing_data(user, desktop, child, pid, edition):
+    """No game archives are installed. Retry once, then cancel the same mode."""
+    expected = 'Red Alert 2' if edition == 'RA2' else "Yuri's Revenge"
+    archive = 'LANGUAGE.MIX' if edition == 'RA2' else 'LANGMD.MIX'
+    dialogs = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
+    def find(hwnd, _):
+        if (win32process.GetWindowThreadProcessId(hwnd)[1] == pid and
+                win32gui.GetClassName(hwnd) == '#32770' and win32gui.IsWindowVisible(hwnd)):
+            dialogs.append(hwnd)
+        return 1
+
+    def has_filename(hwnd, texts):
+        if win32gui.GetClassName(hwnd).lower() == 'static':
+            buf = ctypes.create_unicode_buffer(512)
+            user.SendMessageW(ctypes.c_void_p(hwnd), win32con.WM_GETTEXT, len(buf), buf)
+            texts.append(buf.value)
+        return True
+
+    last = None
+    for response in (win32con.IDRETRY, win32con.IDCANCEL):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if win32event.WaitForSingleObject(child, 0) != win32event.WAIT_TIMEOUT:
+                raise RuntimeError(f'{edition} closed without reporting missing data')
+            dialogs.clear()
+            user.EnumDesktopWindows(ctypes.c_void_p(desktop), find, 0)
+            if dialogs and dialogs[0] != last:
+                dialog = dialogs[0]
+                texts = []
+                win32gui.EnumChildWindows(dialog, has_filename, texts)
+                title = win32gui.GetWindowText(dialog)
+                if title != expected or not any(archive in msg.upper() for msg in texts):
+                    raise RuntimeError(f'Unexpected data prompt for {edition}: {title}, {texts}')
+                if not win32gui.GetDlgItem(dialog, response):
+                    raise RuntimeError('Missing Retry or Cancel control')
+                last = dialog
+                win32gui.PostMessage(dialog, win32con.WM_COMMAND, response, 0)
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError(f'No prompt for missing {archive}')
+    if (win32event.WaitForSingleObject(child, 10000) != win32event.WAIT_OBJECT_0 or
+            win32process.GetExitCodeProcess(child) != 1):
+        raise RuntimeError('Cancelling the resource prompt did not stop startup')
+
+
+def run(exe, borderless, mode, edition, flags=None, shell=None):
     user = ctypes.WinDLL('user32', use_last_error=True)
     user.CreateDesktopW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p,
                                     ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
@@ -209,12 +329,19 @@ def run(exe, borderless, mode):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         options = [] if borderless else ['-win']
+        options.extend(['-' + edition] if flags is None else flags)
+        if not shell:
+            shell = (1920, 1080) if edition == 'RA2' else (800, 600)
+        print(f'Checking {exe.name} {" ".join(options)} for {edition}, menu {shell}', flush=True)
         child, thread, pid, _ = win32process.CreateProcess(
             str(exe), subprocess.list2cmdline([str(exe), *options]), None, None,
-            False, 0, None, str(OUTPUT), startup)
+            False, 0, None, str(exe.parent), startup)
         thread.Close()
         try:
-            exercise(user, desktop, child, pid, mode, borderless)
+            if mode == 'missing':
+                missing_data(user, desktop, child, pid, edition)
+            else:
+                exercise(user, desktop, child, pid, mode, borderless, exe, edition, shell)
         finally:
             if win32event.WaitForSingleObject(child, 0) == win32event.WAIT_TIMEOUT:
                 win32process.TerminateProcess(child, 124)
@@ -222,7 +349,31 @@ def run(exe, borderless, mode):
             child.Close()
     finally:
         user.CloseDesktop(desktop)
-    print(f'Release player passed {mode}, return and normal shutdown')
+    print(f'Release player passed {mode} and shutdown checks')
+
+
+def identities(player):
+    with tempfile.TemporaryDirectory(dir=OUTPUT, prefix='missing-') as tmp:
+        empty = Path(tmp)
+        for item in (player, OUTPUT / 'binkw32.dll'):
+            shutil.copy2(item, empty / item.name)
+        for edition in ('RA2', 'YR'):
+            run(empty / player.name, False, 'missing', edition)
+    run(player, False, 'identity', 'YR', [])
+    run(player, False, 'identity', 'RA2', ['-rA2', '-YR', '-1280x720'], (1280, 720))
+    for alias in ('GaMe.exe', 'RA2.EXE'):
+        copy = OUTPUT / alias
+        # Never replace an existing executable, including a real installation.
+        with copy.open('xb') as file:
+            file.write(player.read_bytes())
+        try:
+            configure('RA2', '')
+            run(copy, False, 'identity', 'RA2', [], (640, 480))
+            run(copy, False, 'identity', 'YR', ['-yR', '-RA2'])
+        finally:
+            copy.unlink()
+    configure('RA2', 'ScreenWidth=1024\r\nScreenHeight=768\r\nAllowModeToggle=yes\r\n')
+    run(player, False, 'identity', 'RA2', ['-ra2'], (640, 400))
 
 
 if __name__ == '__main__':
@@ -230,18 +381,30 @@ if __name__ == '__main__':
     parser.add_argument('--game-dir', type=Path, default=ROOT / 'Command & Conquer Red Alert II')
     parser.add_argument('--borderless', action='store_true')
     parser.add_argument('--save-roundtrip', action='store_true')
+    parser.add_argument('--edition', choices=('YR', 'RA2'), default='YR')
+    parser.add_argument('--ra2-only', action='store_true')
+    parser.add_argument('--identities', action='store_true')
+    parser.add_argument('--player', type=Path, default=PLAYER)
     args = parser.parse_args()
-    player = prepare(args.game_dir)
-    if args.save_roundtrip:
-        before = set(OUTPUT.glob('*.sav'))
-        run(player, args.borderless, 'save')
-        new_files = set(OUTPUT.glob('*.sav')) - before
+    PLAYER = args.player.resolve()
+    if args.ra2_only:
+        if args.identities or args.edition != 'RA2':
+            parser.error('--ra2-only requires --edition RA2 and cannot test YR identities')
+        OUTPUT = OUTPUT.with_name('PlayerRA2')
+    player = prepare(args.game_dir, args.ra2_only)
+    if args.identities:
+        identities(player)
+    elif args.save_roundtrip:
+        saves = OUTPUT / 'Saves' / args.edition
+        before = set(saves.glob('*.sav'))
+        run(player, args.borderless, 'save', args.edition)
+        new_files = set(saves.glob('*.sav')) - before
         if len(new_files) != 1:
             raise RuntimeError(f'Expected one new save, got {new_files}')
         saved = new_files.pop()
         if not saved.stat().st_size:
             raise RuntimeError('Empty saved game')
         print(f'Player saved {saved.name}: {saved.stat().st_size} bytes')
-        run(player, args.borderless, 'load')
+        run(player, args.borderless, 'load', args.edition)
     else:
-        run(player, args.borderless, 'menus')
+        run(player, args.borderless, 'menus', args.edition)

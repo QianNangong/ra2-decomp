@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "version.h"
 #include "globals.h"
 #include "rawfile.h"
@@ -81,7 +82,7 @@ unsigned short VersionClass::Minor_Version(void)
 		return(MinorVer);
 	}
 
-	MinorVer = MINOR_VERSION;
+	MinorVer = Edition::IsRA2() ? 6 : MINOR_VERSION;
 	MinorInit = 1;
 
 	return(MinorVer);
@@ -106,7 +107,7 @@ void VersionClass::Read_Text_String(void)
 	if (file.Is_Available()) {
 		file.Read(VersionText, sizeof(VersionText));
 		VersionText[sizeof(VersionText)-1] = '\0';
-		while (VersionText[strlen(VersionText)-1] == '\r') {
+		while (*VersionText && VersionText[strlen(VersionText)-1] == '\r') {
 			VersionText[strlen(VersionText)-1] = '\0';
 		}
 	} else {

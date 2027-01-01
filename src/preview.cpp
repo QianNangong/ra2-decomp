@@ -4,11 +4,13 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "data.h"
 #include "preview.h"
 #include "preview_codec.h"
 #include "display_viewport.h"
 #include "rawfile.h"
+#include "saveaux.h"
 #include <memory>
 #include "rect.h"
 #include "overtype.h"
@@ -112,6 +114,9 @@ void MapPreviewClass::Blit_Preview(HWND window)
 		AlternateSurface->Fill_Rect(framerect, 0);
 		AlternateSurface->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
 
+		// Retail previews already mark the starts. Only YR numbers them
+		// for the start-position selectors on its lobby dialogs.
+		if (Edition::IsRA2()) return;
 		bool allocated = false;
 		static ShapeSet * button = Load_Shape_File("STARTBUT.SHP", allocated);
 		ConvertClass * convert = Get_Shell_Converter();
@@ -395,7 +400,7 @@ bool MapPreviewClass::Read_PCX_Preview(char const *filename)
 {
 	delete SurfacePtr;
 	SurfacePtr = nullptr;
-	CCFileClass file(filename);
+	CCFileClass file(save::MapFile(filename).c_str());
 	if (!file.Is_Available(true)) return false;
 	std::unique_ptr<Surface> source(Read_PCX_File(file));
 	if (!source || !PreviewCodec::Capacity(source->Get_Width(), source->Get_Height())) return false;
@@ -410,7 +415,7 @@ bool MapPreviewClass::Read_INI_Preview(char const *filename)
 {
 	delete SurfacePtr;
 	SurfacePtr = nullptr;
-	CCFileClass file(filename);
+	CCFileClass file(save::MapFile(filename).c_str());
 	if (!file.Open(FileClass::READ)) return false;
 	CCINIClass ini;
 	if (!ini.Load(file, true, false)) return false;
@@ -426,15 +431,17 @@ bool MapPreviewClass::Write_Network_Preview(char const *filename) const
 	if (!SurfacePtr) return false;
 	std::vector<unsigned char> packed;
 	if (!PreviewCodec::EncodeNetwork(*SurfacePtr, packed)) return false;
-	RawFileClass file(filename);
-	if (!file.Open(FileClass::WRITE)) return false;
 	const int size = int(packed.size());
-	return file.Write(packed.data(), size) == size;
+	return save::PublishAuxiliary(filename, [&](FileClass &file) {
+		return file.Write(packed.data(), size) == size;
+	});
 }
 
 bool MapPreviewClass::Read_Network_Preview(char const *filename)
 {
-	RawFileClass file(filename);
+	const save::Path path(filename);
+	if (!path.Available()) return false;
+	RawFileClass file(path.c_str());
 	if (!file.Open(FileClass::READ)) return false;
 	const int size = file.Size();
 	if (size <= 0 || size > PreviewCodec::Capacity(PreviewCodec::NetworkLimit, PreviewCodec::NetworkLimit)) return false;

@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "rect.h"
 #include "anim.h"
 #include "_bench.h"
@@ -46,6 +47,7 @@
 #include "swizzle.h"
 #include "tactical.h"
 #include "techno.h"
+#include "techtype.h"
 #include "tiberium.h"
 #include "tracker.h"
 #include "bench.hh"
@@ -119,6 +121,18 @@ namespace Detail { unsigned GetMinFrameRate(void); }
 // SYNTHETIC: GAMEMD 0x00421E80 SYMBOL
 // _$E46
 
+static void Resolve_Animation_Frames(AnimTypeClass *type)
+{
+	if (type->End == -1) {
+		const auto *image = static_cast<ShapeSet const *>(type->Get_Image_Data());
+		// A missing theater image can still have a damage or Next callback.
+		// Give it one tick so that the normal completion path runs.
+		const int count = image ? image->Get_Count() : 0;
+		type->End = MAX(1, type->Shadow ? count / 2 : count);
+	}
+	if (type->LoopEnd == -1) type->LoopEnd = type->End;
+}
+
 // FUNCTION: GAMEMD 0x00421EA0
 AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timedelay, int loop, ShapeFlags_Type flags, int zadjust, bool reverse) :
 	BASECLASS(),
@@ -173,15 +187,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 
 	YSortAdjust = Type->YSortAdjust;
 
-	if (Type->End == -1) {
-		Type->End = ((ShapeSet const *)Type->Get_Image_Data())->Get_Count();
-		if (Type->Shadow) {
-			Type->End /= 2;
-		}
-	}
-	if (Type->LoopEnd == -1) {
-		Type->LoopEnd = Type->End;
-	}
+	Resolve_Animation_Frames(Type);
 
 	if (zadjust != 0) {
 		ZAdjust = zadjust;
@@ -221,9 +227,10 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 		BASECLASS::Unlimbo(coord, DIR_N);
 	} else {
 		IsBouncing = true;
+		const int xyRange = MAX(1, int(Type->MaxXYVel * 2));
 		if (Type->IsMeteor) {
-			Vector3 velocity((abs(Scen->RandomNumber) % int(Type->MaxXYVel * 2)) - Type->MaxXYVel,
-							(float)((abs(Scen->RandomNumber) % int(Type->MaxXYVel * 2)) - Type->MaxXYVel), Type->MinZVel);
+			Vector3 velocity((abs(Scen->RandomNumber) % xyRange) - Type->MaxXYVel,
+							(float)((abs(Scen->RandomNumber) % xyRange) - Type->MaxXYVel), Type->MinZVel);
 
 			float negy = -velocity.Y;
 			if (velocity.X < negy) {
@@ -244,9 +251,10 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 
 			Coord center = Center_Coord() + Coord(0, 0, 10);
 			int r1 = Scen->RandomNumber, r2 = Scen->RandomNumber, r3 = Scen->RandomNumber;
-			float x = (abs(r3) % int(Type->MaxXYVel * 2)) - Type->MaxXYVel;
-			float y = (abs(r2) % int(Type->MaxXYVel * 2)) - Type->MaxXYVel;
-			float z = (abs(r1) % int(Type->MaxZVel - Type->MinZVel + 1.0)) + Type->MinZVel;
+			const int zRange = MAX(1, int(Type->MaxZVel - Type->MinZVel + 1.0));
+			float x = (abs(r3) % xyRange) - Type->MaxXYVel;
+			float y = (abs(r2) % xyRange) - Type->MaxXYVel;
+			float z = (abs(r1) % zRange) + Type->MinZVel;
 
 			Vector3 velocity(x, y, z);
 			Bounce.Init(center, Type->Elasticity, 1.4f, 0.0, velocity, 0.0);
@@ -612,6 +620,7 @@ BounceResultType AnimClass::Bounce_AI(void)
 #include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "ramp.hh"
 
 // FUNCTION: GAMEMD 0x00423AC0
 void AnimClass::AI(void)
@@ -622,6 +631,7 @@ void AnimClass::AI(void)
 
 	if (Type->IsFlamingGuy) {
 		Flaming_Guy_AI();
+		if (!IsActive) return;
 		BASECLASS::AI();
 	}
 
@@ -661,11 +671,10 @@ void AnimClass::AI(void)
 			bool bridge = PositionCoord.Z >= Map.Get_Height_GL(PositionCoord) + BRIDGE_LEPTON_HEIGHT;
 
 			if (water && !bridge) {
-				if (Type->IsMeteor) {
-					new AnimClass(Rule->SplashList[Rule->SplashList.Count()-1], PositionCoord + Coord(0, 0, 3));
-				} else {
-					new AnimClass(Rule->Wake, PositionCoord);
-					new AnimClass(Rule->SplashList[0], PositionCoord + Coord(0, 0, 3));
+				if (!Type->IsMeteor && Rule->Wake) new AnimClass(Rule->Wake, PositionCoord);
+				if (Rule->SplashList.Count()) {
+					const int index = Type->IsMeteor ? Rule->SplashList.Count() - 1 : 0;
+					new AnimClass(Rule->SplashList[index], PositionCoord + Coord(0, 0, 3));
 				}
 			} else {
 				if (Type->ExpireAnim != NULL) {
@@ -736,6 +745,7 @@ void AnimClass::AI(void)
 			Start();
 		}
 	} else if (IsActive) {
+		if (Edition::IsRA2() && Type->IsVeins) Vein_Attack_AI();
 		if (Type->IsAnimatedTiberium) {
 			OverlayType overlay = Map[Center_Coord() - Coord(CELL_LEPTON * 1.5, CELL_LEPTON * 1.5, 0)].Overlay;
 			if (overlay == OVERLAY_NONE || OverlayTypes[overlay]->CellAnim != Type) {
@@ -743,15 +753,7 @@ void AnimClass::AI(void)
 			}
 		}
 
-		if (Type->End == -1) {
-			Type->End = ((ShapeSet const *)Type->Get_Image_Data())->Get_Count();
-			if (Type->Shadow) {
-				Type->End /= 2;
-			}
-		}
-		if (Type->LoopEnd == -1) {
-			Type->LoopEnd = Type->End;
-		}
+		Resolve_Animation_Frames(Type);
 
 		Mark(MARK_CHANGE);
 
@@ -805,15 +807,7 @@ void AnimClass::AI(void)
 					if (Type->Next != NULL) {
 						Type = Type->Next;
 
-						if (Type->End == -1) {
-							Type->End = ((ShapeSet const *)Type->Get_Image_Data())->Get_Count();
-							if (Type->Shadow) {
-								Type->End /= 2;
-							}
-						}
-						if (Type->LoopEnd == -1) {
-							Type->LoopEnd = Type->End;
-						}
+						Resolve_Animation_Frames(Type);
 
 						IsToDelete = false;
 						Loops = Type->LoopCount;
@@ -919,6 +913,31 @@ void AnimClass::Attach_To(ObjectClass * owner)
 void AnimClass::Set_Attached_Bullet(BulletClass * bullet)
 {
 	AttachedBullet = bullet;
+}
+
+// The 1.006 attack animation damages susceptible ground occupants every
+// other tick. The animation unlinks itself once the solid veins are gone.
+void AnimClass::Vein_Attack_AI()
+{
+	auto &cell = Map[PositionCoord];
+	auto *object = cell.Cell_Occupier();
+	if (!object || object->HeightAGL > 0 || cell.Overlay != OVERLAY_VEINS ||
+		cell.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN || cell.Ramp != RAMP_NONE) {
+		IsToDelete = true;
+	}
+	if ((Frame & 1) || !Rule->VeinholeWarhead) return;
+	while (object) {
+		auto *next = object->Next;
+		if (object->Is_Techno()) {
+			auto *tech = static_cast<TechnoClass *>(object);
+			if (tech->IsActive && tech->Strength > 0 && tech->HeightAGL <= 5 && !tech->TClass->IsImmuneToVeins &&
+				!tech->Has_Ability(ABILITY_VEIN_PROOF)) {
+				int damage = Rule->VeinDamage;
+				tech->Take_Damage(damage, 0, Rule->VeinholeWarhead);
+			}
+		}
+		object = next;
+	}
 }
 
 void AnimClass::Create_Trailer(AnimTypeClass const *type, Coord const &where, HouseClass *owner)
@@ -1223,6 +1242,11 @@ void AnimClass::Flaming_Guy_AI(void)
 	static const int _frame_divisor = 3;
 	const int _min_stage = 0;
 
+	if (Type->RunningFrames <= 0) {
+		Delete_Me();
+		return;
+	}
+
 	if (!IsFlamingGuyEnd) {
 		Set_Rate(0);
 	}
@@ -1299,7 +1323,8 @@ void AnimClass::Flaming_Guy_AI(void)
 		Set_Stage(stage + Frame / _frame_divisor % Type->RunningFrames);
 		return;
 	} else {
-		int stage = ((ShapeSet const *)Get_Image_Data())->Get_Count() / 2 - 1;
+		const auto *image = static_cast<ShapeSet const *>(Get_Image_Data());
+		int stage = image ? image->Get_Count() / 2 - 1 : -1;
 		if (Fetch_Stage() >= stage) {
 			Delete_Me();
 		}

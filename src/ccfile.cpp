@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "win.h"
 #include "rect.h"
 
@@ -68,7 +69,7 @@ bool CCFileClass::Require(void)
 		char message[MAX_PATH + 128];
 		sprintf_s(message, "Required file missing: %.*s\nInsert the game disc or restore the file, then retry.",
 			MAX_PATH, File_Name());
-		if (MessageBoxA(MainWindow, message, "Yuri's Revenge", MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY) return false;
+		if (MessageBoxA(MainWindow, message, Edition::WindowName(), MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY) return false;
 	}
 }
 

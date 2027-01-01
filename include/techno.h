@@ -471,6 +471,7 @@ class TechnoClass : public RadioClass, public FlasherClass, public StageClass
 		virtual bool IsCloseEnoughToAttackCoords(Coord const & coord) const;
 		virtual bool InAuxiliarySearchRange(AbstractClass * target) const;
 		virtual void Death_Announcement(TechnoClass const * source=0) const = 0;
+		bool Firestorm_Death(WarheadTypeClass const *warhead);
 		virtual int GetFireErrorWithoutRange(AbstractClass * target, int which) const;
 		virtual FireErrorType Can_Fire(AbstractClass * target, int which=0, bool check_range=false) const;
 		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const;

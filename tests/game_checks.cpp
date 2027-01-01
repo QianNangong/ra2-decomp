@@ -2,10 +2,15 @@
 // Copyright 2026 ra2-decomp contributors
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
+#include "ccini.h"
+#include "savepath.h"
 #include "game_driver.h"
 #include "game_display_checks.h"
 #include "d2d_display.h"
 #include "msgloop.h"
+#include "misc.h"
 #include "session.h"
 #include "loaddlg.h"
 #include "mapgen.h"
@@ -50,15 +55,19 @@
 #include "_surface.h"
 #include "scenario.h"
 #include "unit.h"
+#include "health_bars.h"
 #include <cstdio>
 #include <memory>
 #include <new>
 
 extern SHPStruct * PopupBackdropShape;
 extern SHPStruct * AlliedPopupBackdropShape;
+extern SHPStruct * SovietPopupBackdropShape;
 int Get_Starting_Point_Count();
 bool Accept_Map_Selection(HWND dialog);
-namespace OwnerDraw { extern SHPStruct * CloseButtonShape; extern SHPStruct * SideButtonShape; }
+bool Check_Edition_Interactions(BuildingClass *building, InfantryClass *passenger);
+bool Check_Bridge_Snapshot(FILE *out, bool saving);
+namespace OwnerDraw { extern SHPStruct * CloseButtonShape; }
 
 // Record logical state, never process addresses. Compare at the saving frame
 // and again after both the uninterrupted and restored runs advance the same number of frames.
@@ -67,6 +76,15 @@ void GameTest::Snapshot(const char *filename)
 	FILE *out = fopen(filename, "wb");
 	if (!out) return;
 	fprintf(out, "scenario %s frame %d player %d\n", Scen->ScenarioName, Frame, PlayerPtr->ID);
+	const bool saving = Save && !strcmp(filename, "saved.txt");
+	if (saving || (Load && !strcmp(filename, "restored.txt"))) {
+		for (int i = 1; i < __argc; ++i) {
+			if (_stricmp(__argv[i], "-test-bridge")) continue;
+			const bool valid = Check_Bridge_Snapshot(out, saving);
+			DebugString("TEST bridge %s %s\n", saving ? "save" : "load", valid ? "preserved both lanes" : "failed");
+			break;
+		}
+	}
 	Random2Class rng = Scen->RandomNumber;
 	fputs("random", out);
 	for (int i = 0; i < 16; ++i) fprintf(out, " %d", rng());
@@ -86,6 +104,8 @@ void GameTest::Snapshot(const char *filename)
 	objects("vehicle", Units);
 	objects("infantry", Infantry);
 	objects("aircraft", Aircraft);
+	if (Session.Type != GAME_NORMAL) fprintf(out, "game speed %d\n", Options.GameSpeed);
+	if (GameTest::Endurance) fprintf(out, "game seed %d\n", ::Seed);
 	fclose(out);
 }
 
@@ -191,12 +211,12 @@ bool Check_Media()
 	} reset;
 	CCFileClass local("test_local.dat");
 	if (!local.Require() || local.Read(&value, 1) != 1 || value != 'L') return false;
-	CCFileClass mixed("RULESMD.INI");
+	CCFileClass mixed(Edition::Select("RULES.INI", "RULESMD.INI"));
 	if (!mixed.Require() || mixed.Size() < 1000 || !mixed.Open(FileClass::READ)) return false;
 	if (mixed.Read(&value, 1) != 1 || value == '!') return false;
 	mixed.Close();
 	char reopened;
-	if (_stricmp(mixed.File_Name(), "RULESMD.INI") || mixed.Read(&reopened, 1) != 1 || reopened != value) return false;
+	if (_stricmp(mixed.File_Name(), Edition::Select("RULES.INI", "RULESMD.INI")) || mixed.Read(&reopened, 1) != 1 || reopened != value) return false;
 	if (!Check_Archive_IO()) {
 		DebugString("TEST nested archive IO failed\n");
 		return false;
@@ -538,6 +558,13 @@ bool Check_Combat_Links(UnitClass *vehicle, BuildingClass *building)
 		vehicle->Get_Class_Weapon_Data(-1) || vehicle->Class->GetEliteWeapon(TechnoTypeClass::MAX_WEAPONS)) return false;
 
 	auto *passenger = new InfantryClass(InfantryTypes[0], vehicle->House);
+	if (!GameTest::Check_Health_Bar(*passenger, 8) || !GameTest::Check_Health_Bar(*vehicle, 17) ||
+		!GameTest::Check_Health_Bar(*building, 0) || !GameTest::Check_Rank_Pips(*passenger) ||
+		!GameTest::Check_Rank_Pips(*vehicle) || !GameTest::Check_Ammo_And_Ore_Pips()) {
+		delete passenger;
+		return false;
+	}
+	DebugString("TEST infantry, vehicle and building health bar colors and insignia passed\n");
 	{
 		WarheadTypeClass test("TestInfDeath9");
 		test.InfantryDeath = 9;
@@ -556,7 +583,7 @@ bool Check_Combat_Links(UnitClass *vehicle, BuildingClass *building)
 		}
 		DebugString("TEST airborne infantry took damage from InfDeath 9\n");
 	}
-	if (!Check_Building_Orders(building, passenger)) {
+	if (!Check_Edition_Interactions(building, passenger) || !Check_Building_Orders(building, passenger)) {
 		delete passenger;
 		return false;
 	}
@@ -613,7 +640,9 @@ static bool Check_Map_Seed()
 {
 	char name[_MAX_PATH];
 	sprintf_s(name, "game-test-random-map-validation-%08lX-%08lX.sed", GetCurrentProcessId(), GetTickCount());
-	HANDLE temp = CreateFileA(name, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+	const save::Path path(name);
+	if (!path.Available(true)) return false;
+	HANDLE temp = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
 	if (temp == INVALID_HANDLE_VALUE) return false;
 	CloseHandle(temp);
 
@@ -635,13 +664,180 @@ static bool Check_Map_Seed()
 		&& loaded.Width == MAPSIZE_SMALL && loaded.Height == MAPSIZE_VERY_LARGE
 		&& loaded.NumPlayers == MAX_PLAYERS && loaded.Time == TIME_OF_DAY_NIGHT
 		&& loaded.Biome == THEATER_TEMPERATE && loaded.Cliffs == 0 && loaded.Seed == 65535;
-	if (!DeleteFileA(name) || !valid) return false;
+	if (!DeleteFileA(path.c_str()) || !valid) return false;
 	DebugString("TEST random map seed name, description and bounds passed\n");
 	return true;
 }
 
+bool __fastcall Main_Loop_End(void);
+
+namespace {
+int mission_number;
+DWORD score_ready;
+void CALLBACK Continue_After_Score(HWND window, UINT, UINT_PTR timer, DWORD)
+{
+	if (WS_Top_Window_ID() != IDD_SINGLE_PLAYER_SCORE || GameTest::ReadyDialog != IDD_SINGLE_PLAYER_SCORE
+		|| !IsWindowVisible(WS_Top_Window())) return;
+	if (!score_ready) score_ready = GetTickCount();
+	if (GetTickCount() - score_ready < 1000) return;
+	wchar_t name[64];
+	swprintf_s(name, L"score-%02d.png", mission_number);
+	GameTest::Capture(name);
+	if (GameTest::Post_Click_Control(IDC_SCORE_CONTINUE)) {
+		KillTimer(window, timer);
+		DebugString("TEST score continued %d\n", mission_number);
+	}
+}
+}
+
+// Exercise actual campaign links, automatic saves, score dialogs and map
+// re-initialization. The test signals a victory after running the map. It
+// does not pretend to solve the scripted objectives or play the final credits.
+bool GameTest::Advance_Campaign()
+{
+	if (Session.Type != GAME_NORMAL || !Scen || !PlayerPtr || mission_number >= 16) return false;
+	char previous[MAX_PATH];
+	strcpy_s(previous, Scen->ScenarioName);
+	if (ReloadAutosaves) {
+		// The ordinary main loop has written the mission's own slot at
+		// frame zero. Run to the same checkpoint again before advancing.
+		static bool replaying = false;
+		char report[64];
+		sprintf_s(report, "autosave-%02d-%s.txt", mission_number + 1, replaying ? "replayed" : "original");
+		Snapshot(report);
+		if (!replaying) {
+			char slot[MAX_PATH];
+			strcpy_s(slot, previous);
+			if (char *dot = strrchr(slot, '.')) *dot = 0;
+			strcat_s(slot, ".sav");
+			if (!Load_Game(slot) || !Scen || !PlayerPtr || Session.Type != GAME_NORMAL ||
+					_stricmp(previous, Scen->ScenarioName) || Frame != 0) {
+				DebugString("TEST could not restore autosave %s at frame 0\n", slot);
+				return false;
+			}
+			Session.Resume();
+			DebugString("TEST restored autosave %s at frame 0\n", slot);
+			replaying = true;
+			return true;
+		}
+		replaying = false;
+	}
+	++mission_number;
+	DebugString("TEST mission %d %s frame=%d next=%s stage=%u final=%d\n", mission_number,
+		previous, Frame, Scen->NextScenarioName, Scen->Stage, int(Scen->IsEndOfGame));
+	wchar_t name[64];
+	swprintf_s(name, L"mission-%02d.png", mission_number);
+	Capture(name);
+	if (Tutorial && !_strnicmp(previous, "ALL01", 5)) {
+		DebugString("TEST Boot Camp handed off to Allied campaign\n");
+		return false;
+	}
+	if (Scen->IsEndOfGame || Scen->IsOneTimeOnly) {
+		DebugString("TEST campaign reached final mission\n");
+		return false;
+	}
+	score_ready = 0;
+	const auto timer = SetTimer(MainWindow, 63007, 50, Continue_After_Score);
+	if (!timer) return false;
+	// Use the same session suspension and artwork transition as a real win.
+	PlayerWins = true;
+	const bool finished = Main_Loop_End();
+	KillTimer(MainWindow, timer);
+	return !finished && Scen && _stricmp(previous, Scen->ScenarioName);
+}
+
+static bool Check_Weapon_Ini()
+{
+	CCINIClass ini;
+	ini.Put_String("TestShell", "Verses", "50%, ,25%");
+	ini.Put_Bool("TestShell", "ElectricAssault", true);
+	ini.Put_Bool("TestShell", "Airstrike", true);
+	ini.Put_Bool("TestShell", "AffectsAllies", false);
+	ini.Put_Bool("TestShell", "Psychedelic", true);
+	ini.Put_Int("TestShell", "MaxDebris", 3);
+	ini.Put_String("TestCannon", "Damage", "-4294967239");
+	ini.Put_String("TestCannon", "AmbientDamage", "-4294901760");
+	ini.Put_String("TestCannon", "Speed", "-4294967280");
+	ini.Put_String("TestCannon", "Inherit", "-1");
+	ini.Put_String("TestCannon", "Stopped", "-2");
+	if (ini.Get_MPHType("TestCannon", "Inherit", static_cast<MPHType>(12)) != 12 ||
+		ini.Get_MPHType("TestCannon", "Stopped", static_cast<MPHType>(12)) != 0) return false;
+	ini.Put_String("TestCannon", "HexDamage", "$80000001");
+	if (ini.Get_Gameplay_Int("TestCannon", "HexDamage", 0) != INT_MIN + 1) return false;
+	ini.Put_Bool("TestCannon", "DiskLaser", true);
+	ini.Put_Bool("TestCannon", "DrainWeapon", true);
+	ini.Put_Bool("TestCannon", "FireWhileMoving", false);
+	ini.Put_Bool("TestGat", "IsGattling", true);
+	ini.Put_Int("TestGat", "WeaponStages", 12);
+	ini.Put_Int("TestGat", "EliteStage6", 106);
+	ini.Put_Bool("TestGat", "OpenTopped", true);
+	ini.Put_Bool("TestGat", "CloseRange", true);
+	ini.Put_String("TestGat", "BuildTimeMultiplier", "1.5");
+	UnitTypeClass staged("TestGat");
+	staged.Read_Expansion_Rules(ini);
+
+	WarheadTypeClass shell("TestShell");
+	WeaponTypeClass gun("TestCannon");
+	const bool yr = !Edition::IsRA2();
+	// A map overlay can supply tags for both editions. Damage fields obey
+	// the same wrapping rules as weapons, including when read in a second pass.
+	RulesClass settings;
+	const auto cmislAcceleration = settings.CMisl.Acceleration;
+	const auto cmislDamage = settings.CMisl.Damage;
+	const auto occupied = settings.OccupyDamageMultiplier;
+	ini.Put_String("General", "V3RocketDamage", "-4294901760");
+	ini.Put_String("General", "DMislEliteDamage", "-4294901760");
+	ini.Put_String("General", "CMislDamage", "-4294901760");
+	ini.Put_String("General", "DMislAcceleration", "0.25");
+	ini.Put_String("General", "LightningDamage", "-4294901760");
+	ini.Put_String("General", "VeinDamage", "-4294901760");
+	ini.Put_Int("General", "ForceShieldDuration", 1397);
+	ini.Put_String("CombatDamage", "OccupyDamageMultiplier", "1.5");
+	ini.Put_String("CombatDamage", "IvanDamage", "-4294967239");
+	const auto shield = settings.ForceShieldDuration;
+	if (!settings.General(ini) || !settings.Combat_Damage(ini) ||
+		settings.V3Rocket.Damage != 65536 || settings.DMisl.EliteDamage != 65536 ||
+		settings.CMisl.Damage != (yr ? 65536 : cmislDamage) || settings.CMisl.Acceleration != cmislAcceleration ||
+		settings.VeinDamage != 65536 || settings.LightningDamage != 65536 || settings.IvanDamage != 57 ||
+		settings.ForceShieldDuration != (yr ? 1397 : shield) ||
+		settings.OccupyDamageMultiplier != (yr ? 1.5f : occupied)) return false;
+	DebugString("TEST edition damage and missile rules passed\n");
+	shell.Modifier[ARMOR_FIRST + 1] = 0.75f;
+	if (staged.IsGattling != yr || staged.WeaponStages != (yr ? 6 : 0) || staged.EliteStage[5] != (yr ? 106 : 0) ||
+		staged.OpenTopped != yr || staged.CloseRange != yr || staged.BuildTimeMultiplier != (yr ? 1.5f : 1.0f)) return false;
+	return shell.Read_INI(ini) && gun.Read_INI(ini) &&
+		shell.Modifier[ARMOR_FIRST] == 0.5f && shell.Modifier[ARMOR_FIRST + 1] == 0.75f &&
+		shell.Modifier[ARMOR_FIRST + 2] == 0.25f && shell.Modifier[ARMOR_COUNT - 1] == 1.0f &&
+		shell.ElectricAssault && shell.Airstrike == yr && shell.AffectsAllies == !yr &&
+		shell.Psychedelic == yr && shell.MaxDebris == (yr ? 3 : 0) &&
+		gun.Attack == 57 && gun.AmbientDamage == 65536 && gun.MaxSpeed == 40 &&
+		gun.DiskLaser == yr && gun.DrainWeapon == yr && gun.FireWhileMoving == !yr;
+}
+
+static bool Check_Map_Lighting()
+{
+	CCINIClass ini;
+	ini.Put_String("Lighting", "Ambient", "0.75");
+	ini.Put_String("Lighting", "Red", "1.25");
+	ini.Put_String("Lighting", "Ground", "0.125");
+	ini.Put_String("Lighting", "IonGreen", "0.5");
+	ScenarioClass::LightingStruct normal{100, 100, 100, 100, 16};
+	const int ambient = normal.Read(ini, false, 100);
+	auto storm = normal;
+	const int stormAmbient = storm.Read(ini, true, ambient);
+	const int level = Edition::IsRA2() ? 0 : 16;
+	return ambient == 75 && stormAmbient == 75 && normal.RedTint == 125 &&
+		normal.GreenTint == 100 && normal.GroundLight == 125 && normal.LevelLight == level &&
+		storm.RedTint == 125 && storm.GreenTint == 50 && storm.LevelLight == level &&
+		storm.GroundLight == (Edition::IsRA2() ? 0 : 125);
+}
+
 bool GameTest::Validate_Logic()
 {
+	if (!Check_Weapon_Ini()) return false;
+	DebugString("TEST edition weapons and incomplete Verses checked\n");
+	if (!Check_Map_Lighting()) return false;
+	DebugString("TEST map lighting defaults checked\n");
 	if (!Check_Map_Seed()) return false;
 	if (!Check_Building_Modes()) return false;
 	if (!Validate_Models()) return false;
@@ -681,8 +877,8 @@ bool GameTest::Validate_Logic()
 	mobile->OriginallyOwnedByHouse = original;
 	CaptureManagerClass::Transfer_Control(mobile, deployed);
 	bool moved = !mobile->MindControlledBy && deployed->MindControlledBy == owner &&
-		manager.GetOriginalOwner(deployed) == original && !manager.CanControlOnlyOne() &&
-		!manager.CannotControlAnyMore() && manager.GetControlledCount() == 1;
+		manager.GetOriginalOwner(deployed) == original && manager.CanControlOnlyOne() == Edition::IsRA2() &&
+		manager.CannotControlAnyMore() == Edition::IsRA2() && manager.GetControlledCount() == 1;
 	CaptureManagerClass::Transfer_Control(deployed, mobile);
 	moved = moved && !deployed->MindControlledBy && mobile->MindControlledBy == owner &&
 		manager.GetOriginalOwner(mobile) == original && mobile->OriginallyOwnedByHouse == original;
@@ -704,19 +900,25 @@ bool GameTest::Validate_Bad_Saves()
 	for (const char *name : {"old.sav", "truncated.sav", "damaged.sav"}) {
 		if (Load_Game(name) || Frame != start || before != PlayerPtr || count != Buildings.Count()) return false;
 	}
-	auto lock = CreateFileA("locked.sav", GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	auto lock = CreateFileA(save::Path("locked.sav").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (lock == INVALID_HANDLE_VALUE) return false;
 	const bool published = Save_Game("locked.sav", L"Cannot replace an open file");
 	CloseHandle(lock);
 	if (published) return false;
+	const int lobbySpeed = Session.Options.GameSpeed;
+	const int scenarioIndex = Session.Options.ScenarioIndex;
+	if (Session.Type == GAME_SKIRMISH) Options.GameSpeed = lobbySpeed == 3 ? 1 : 3;
+	const int speed = Options.GameSpeed;
 	Snapshot("before-failure.txt");
 	if (Load_Game("invalid-count.sav")) return false;
 	Snapshot("after-failure.txt");
-	return Frame == start && count == Buildings.Count() && PlayerPtr;
+	return Frame == start && count == Buildings.Count() && PlayerPtr &&
+		Session.Options.GameSpeed == lobbySpeed && Session.Options.ScenarioIndex == scenarioIndex &&
+		Options.GameSpeed == speed;
 }
 
 namespace {
-constexpr char campaign_save[] = "ALL01UMD.sav";
+char campaign_save[32]{};
 constexpr char second_save[] = "UITEST02.sav";
 wchar_t delete_directory[MAX_PATH];
 wchar_t overwrite_title[80];
@@ -731,7 +933,11 @@ bool Check_Delete_Directory(bool campaign, bool second = false)
 	const DWORD length = GetCurrentDirectoryW(_countof(current), current);
 	if (!length || length >= _countof(current) || wcscmp(current, delete_directory)) return false;
 	WIN32_FIND_DATAA entry{};
-	HANDLE search = FindFirstFileA("*.sav", &entry);
+	HANDLE search = INVALID_HANDLE_VALUE;
+	if (!save::EnsureDirectory()) return false;
+	char mask[MAX_PATH];
+	sprintf_s(mask, "%s\\*.sav", save::Directory());
+	search = FindFirstFileA(mask, &entry);
 	if (search == INVALID_HANDLE_VALUE) return !campaign && !second && GetLastError() == ERROR_FILE_NOT_FOUND;
 	bool valid = true;
 	do {
@@ -748,9 +954,11 @@ bool Check_Delete_Directory(bool campaign, bool second = false)
 
 bool GameTest::Begin_Delete_Test(const char *desktop_name)
 {
+	strcpy_s(campaign_save, Soviet ? Edition::Select("SOV01T.sav", "SOV01UMD.sav") :
+		Edition::Select("ALL01T.sav", "ALL01UMD.sav"));
 	constexpr char prefix[] = "RA2GameTest-delete-";
 	constexpr wchar_t parent[] = L"\\build\\modern\\Delete";
-	if (strncmp(desktop_name, prefix, sizeof(prefix) - 1) || Skirmish || Soviet || Save || Load || Logic || Focus) return false;
+	if (strncmp(desktop_name, prefix, sizeof(prefix) - 1) || Skirmish || Tutorial || Save || Load || Logic || Focus) return false;
 	const DWORD length = GetCurrentDirectoryW(_countof(delete_directory), delete_directory);
 	if (!length || length >= _countof(delete_directory) ||
 			(GetFileAttributesW(delete_directory) & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
@@ -811,7 +1019,7 @@ size_t menu_page;
 // Hit testing succeeds even if Windows clipped a logical child entirely
 // outside a scaled game window. Check the same RGB buffer that Direct2D
 // presents, including the art to the left of the paused game sidebar.
-int Count_Menu_Pixels(const RECT &area)
+int Count_Menu_Pixels(const RECT &area, bool gold_only = false)
 {
 	const auto screen = VisibleSurface;
 	if (!screen || screen->Bytes_Per_Pixel() != sizeof(Pixel32) ||
@@ -823,7 +1031,8 @@ int Count_Menu_Pixels(const RECT &area)
 	int count = 0;
 	for (int y = 0; y < area.bottom - area.top; ++y) {
 		for (int x = 0; x < area.right - area.left; ++x) {
-			if (pixels[y * pitch + x] & 0x00ffffff) ++count;
+			const auto color = pixels[y * pitch + x] & 0x00ffffff;
+			if (gold_only ? color == 0xffff00 : color != 0) ++count;
 		}
 	}
 	screen->Unlock();
@@ -849,6 +1058,17 @@ bool Check_Left_Panel(HWND dialog, HWND item, int tolerance, bool center_y)
 {
 	RECT panel{}, area{};
 	if (!item || !IsWindowVisible(item) || !GetWindowRect(item, &area) || !GetClientRect(dialog, &panel)) return false;
+	// Longer save lists acquire a separate vertical scrollbar. Its width
+	// is taken from the list, so their union is the authored panel.
+	for (HWND bar = FindWindowExA(dialog, nullptr, "Scrollbar", nullptr); bar;
+	     bar = FindWindowExA(dialog, bar, "Scrollbar", nullptr)) {
+		RECT edge{};
+		if (IsWindowVisible(bar) && GetWindowRect(bar, &edge) &&
+			abs(edge.left - area.right) <= 1 && edge.top == area.top && edge.bottom == area.bottom) {
+			area.right = edge.right;
+			break;
+		}
+	}
 	MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT *>(&area), 2);
 	panel.right -= 168;
 	panel.bottom -= 32;
@@ -860,7 +1080,7 @@ bool Check_Left_Panel(HWND dialog, HWND item, int tolerance, bool center_y)
 }
 
 template<size_t Size>
-bool Check_Menu_Buttons(HWND dialog, const MenuButton (&expected)[Size], bool horizontal = false)
+bool Check_Menu_Buttons(HWND dialog, const MenuButton (&expected)[Size])
 {
 	bool valid = true;
 	RECT prev{}, client{};
@@ -886,13 +1106,24 @@ bool Check_Menu_Buttons(HWND dialog, const MenuButton (&expected)[Size], bool ho
 		if (item.command == IDC_GAME_CONTROLS && menu_stage == MenuStage::Initial) {
 			valid &= area.left > 64 && client.bottom > 64 && Check_Menu_Background(area.left - 32, client.bottom);
 		}
-		const bool overlap = horizontal ? area.left < prev.right : area.top < prev.bottom;
+		// On the small RA2 keyboard page, Reset and the sidebar's Back
+		// button occupy different columns on the same row.
+		const bool same_column = area.left < prev.right && prev.left < area.right;
+		const bool overlap = same_column && area.top < prev.bottom;
 		if (!button || !IsWindowVisible(button) || hit != button || !matches || pixels < 100 || overlap ||
 			area.right <= area.left || area.bottom <= area.top || area.left < 0 ||
 			area.right > client.right || area.bottom > client.bottom) valid = false;
 		prev = area;
 	}
 	return valid;
+}
+
+void Click_Game_Point(int x, int y)
+{
+	Display::GetViewport(MainWindow).ToClient(x, y);
+	PostMessage(MainWindow, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+	PostMessage(MainWindow, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+	Windows_Message_Handler();
 }
 
 bool Click_List_Row(HWND list, int row)
@@ -902,28 +1133,101 @@ bool Click_List_Row(HWND list, int row)
 	RECT item{};
 	if (SendMessage(list, LB_GETITEMRECT, row, LPARAM(&item)) == LB_ERR || IsRectEmpty(&item)) return false;
 	MapWindowPoints(list, MainWindow, reinterpret_cast<POINT *>(&item), 2);
-	int x = (item.left + item.right) / 2, y = (item.top + item.bottom) / 2;
-	Display::GetViewport(MainWindow).ToClient(x, y);
-	PostMessage(MainWindow, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
-	PostMessage(MainWindow, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-	Windows_Message_Handler();
+	Click_Game_Point((item.left + item.right) / 2, (item.top + item.bottom) / 2);
 	return SendMessage(list, LB_GETCURSEL, 0, 0) == row;
 }
 
-enum class ShellStage { Start, ConfirmExit, Cancelled, Options, Keyboard, Returned, Done };
+enum class ShellStage { Start, Extras, BackFromExtras, ConfirmExit, Cancelled, Options, Keyboard, Returned, Done };
 ShellStage shell_stage;
 DWORD shell_started;
 bool keyboard_valid;
+
+int mode_prompts;
+bool reject_mode;
+
+void CALLBACK Reply_To_Display_Prompt(HWND, UINT, UINT_PTR, DWORD)
+{
+	if (WS_Top_Window_ID() != IDD_OPT_CONFIRM_MODE || GameTest::ReadyDialog != IDD_OPT_CONFIRM_MODE) return;
+	const int reply = ++mode_prompts == 2 && reject_mode ? IDC_TRY_MODE_CANCEL : IDC_TRY_MODE_OK;
+	PostMessage(WS_Top_Window(), WM_COMMAND, MAKEWPARAM(reply, BN_CLICKED), 0);
+}
+
+// Exercise the actual combo notification and both nested confirmation dialogs.
+// Always finish on the launch mode so the remaining menu checks use that size.
+bool Check_Shell_Mode_Changes(HWND dialog)
+{
+	HWND combo = GetDlgItem(dialog, IDC_OPTMAIN_RESOLUTION);
+	const int original = SendMessage(combo, CB_GETCURSEL, 0, 0);
+	int low = -1, medium = -1, large = -1, hd = -1, wide = -1;
+	for (int i = 0; i < SendMessage(combo, CB_GETCOUNT, 0, 0); ++i) {
+		char label[64]{};
+		SendMessage(combo, OD_COMBOGETTEXT, i, LPARAM(label));
+		if (!strcmp(label, "640 x 480 x 32")) low = i;
+		if (!strcmp(label, "800 x 600 x 32")) medium = i;
+		if (!strcmp(label, "1024 x 768 x 32")) large = i;
+		if (!strcmp(label, "1280 x 720 x 32")) hd = i;
+		if (!strcmp(label, "1920 x 1080 x 32")) wide = i;
+	}
+	if (original < 0 || low < 0 || medium < 0 || large < 0) return false;
+	struct Trial { int index; bool cancel; };
+	const Trial modes[] = {{low}, {medium}, {large}, {hd}, {wide}, {medium, true}, {low}, {original}};
+	bool valid = true;
+	int step = 0;
+	for (const auto &trial : modes) {
+		const int target = trial.index;
+		const int before = SendMessage(combo, CB_GETCURSEL, 0, 0);
+		++step;
+		if (target < 0 || target == before) continue;
+		reject_mode = trial.cancel;
+		mode_prompts = 0;
+		if (!SetTimer(MainWindow, 63008, 80, Reply_To_Display_Prompt)) return false;
+		SendMessage(combo, CB_SETCURSEL, target, 0);
+		SendMessage(dialog, WM_COMMAND, MAKEWPARAM(IDC_OPTMAIN_RESOLUTION, CBN_SELCHANGE), LPARAM(combo));
+		KillTimer(MainWindow, 63008);
+		Windows_Message_Handler();
+		wchar_t frame[48];
+		swprintf_s(frame, L"shell-resize-%d.png", step);
+		GameTest::Capture(frame);
+		const int expected = reject_mode ? before : target;
+		char label[64]{};
+		SendMessage(combo, OD_COMBOGETTEXT, expected, LPARAM(label));
+		int width = 0, height = 0;
+		sscanf_s(label, "%d x %d", &width, &height);
+		RECT panel{};
+		GetClientRect(dialog, &panel);
+		bool correct = mode_prompts == 2 && width == panel.right && height == panel.bottom &&
+			VisibleSurface && width == VisibleSurface->Get_Width() && height == VisibleSurface->Get_Height() &&
+			SendMessage(combo, CB_GETCURSEL, 0, 0) == expected;
+		// The Win32 controls still exist when the backing surface contains
+		// just a few repainted sliders and the previous confirmation box.
+		const int labels[] = {IDC_OPTMAIN_RESOLUTION, IDC_DIFFICULTY_LABEL, IDC_SCROLL_SPEED_LABEL,
+			IDC_OPTMAIN_KEYBOARD, IDC_OPTMAIN_NETWORK, IDC_BACK};
+		for (int id : labels) {
+			RECT area{};
+			GetWindowRect(GetDlgItem(dialog, id), &area);
+			MapWindowPoints(nullptr, MainWindow, reinterpret_cast<POINT *>(&area), 2);
+			if (Count_Menu_Pixels(area, true) < 5) {
+				DebugString("TEST missing settings label id=%d\n", id);
+				correct = false;
+			}
+		}
+		DebugString("TEST shell resize step=%d %dx%d prompts=%d cancel=%d correct=%d\n",
+			step, width, height, mode_prompts, int(trial.cancel), int(correct));
+		valid &= correct;
+	}
+	return valid;
+}
 
 void CALLBACK Inspect_Shell_Menu(HWND window, UINT, UINT_PTR timer, DWORD)
 {
 	const bool exit = shell_stage == ShellStage::ConfirmExit;
 	const bool keyboard = shell_stage == ShellStage::Keyboard;
-	const int expected = exit ? IDD_MSGBOX_2BUTTON : keyboard ? IDD_OPT_KEYBOARD : IDD_OPT_MAIN;
+	const bool extras = shell_stage == ShellStage::Extras;
+	const int expected = extras ? IDD_MOVIES_AND_CREDITS : exit ? IDD_MSGBOX_2BUTTON : keyboard ? IDD_OPT_KEYBOARD : IDD_OPT_MAIN;
 	const auto dialog = WS_Top_Window();
 	const DWORD elapsed = GetTickCount() - shell_started;
 	if (elapsed < 800) return;
-	if (!dialog || WS_Top_Window_ID() != expected || !IsWindowVisible(dialog)) {
+	if (!dialog || WS_Top_Window_ID() != expected || GameTest::ReadyDialog != expected || !IsWindowVisible(dialog)) {
 		if (elapsed < 8000) return;
 		DebugString("TEST shell transition failed expected=%d dialog=%d\n", expected, WS_Top_Window_ID());
 		KillTimer(window, timer);
@@ -942,8 +1246,14 @@ void CALLBACK Inspect_Shell_Menu(HWND window, UINT, UINT_PTR timer, DWORD)
 	DebugString("TEST shell dialog=%d x=%ld y=%ld w=%ld h=%ld centered=%d\n", expected, area.left, area.top,
 		area.right - area.left, area.bottom - area.top, int(valid));
 	int next = IDC_BACK;
-	if (exit) {
-		const MenuButton buttons[] = {{IDC_MSGBOX_OK, "TXT_OK"}, {IDCANCEL, "GUI:Cancel"}};
+	if (extras) {
+		const MenuButton buttons[] = {{IDC_PLAY_MOVIES, "GUI:PlayMovies"}, {IDC_VIEW_CREDITS, "GUI:ViewCredits"},
+			{IDC_BACK, "GUI:MainMenu"}};
+		valid &= Check_Menu_Buttons(dialog, buttons);
+		GameTest::Capture(L"extras.png");
+		shell_stage = ShellStage::BackFromExtras;
+	} else if (exit) {
+		const MenuButton buttons[] = {{IDC_MSGBOX_OK, Edition::Select("GUI:Ok", "TXT_OK")}, {IDCANCEL, "GUI:Cancel"}};
 		valid &= Check_Menu_Buttons(dialog, buttons);
 		// A centered but undersized dialog clips both the background and
 		// the right-hand ends of otherwise clickable, correctly named buttons.
@@ -973,6 +1283,15 @@ void CALLBACK Inspect_Shell_Menu(HWND window, UINT, UINT_PTR timer, DWORD)
 		const bool clicked = Click_List_Row(commands, count > 1 ? 1 : 0);
 		DebugString("TEST keyboard categories=%d commands=%d offset=%d clicked=%d\n", categories, count, dx, int(clicked));
 		valid &= left.right <= right.left && abs(dx) < 24 && categories > 0 && count > 0 && clicked;
+		if (Edition::IsRA2() && area.bottom - area.top < 480) {
+			RECT box{}, text{};
+			valid &= GetWindowRect(GetDlgItem(dialog, IDC_KEY_DESCRIPTION_BOX), &box) &&
+				GetWindowRect(GetDlgItem(dialog, IDC_KEY_DESCRIPTION), &text);
+			MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT *>(&box), 2);
+			MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT *>(&text), 2);
+			DebugString("TEST keyboard description gap=%ld inset=%ld\n", box.top - left.bottom, text.top - box.top);
+			valid &= box.top >= left.bottom && text.top > box.top && text.bottom <= box.bottom;
+		}
 		valid &= Check_Menu_Buttons(dialog, buttons);
 		GameTest::Capture(L"shell-keyboard.png");
 		keyboard_valid &= valid;
@@ -987,6 +1306,9 @@ void CALLBACK Inspect_Shell_Menu(HWND window, UINT, UINT_PTR timer, DWORD)
 			next = IDC_OPTMAIN_KEYBOARD;
 		} else {
 			valid &= keyboard_valid;
+			if (GameTest::Extended && Edition::IsRA2() && !Debug_IngameModeChange) {
+				valid &= Check_Shell_Mode_Changes(dialog);
+			}
 			shell_stage = ShellStage::Done;
 		}
 	}
@@ -1000,7 +1322,7 @@ void CALLBACK Inspect_Shell_Menu(HWND window, UINT, UINT_PTR timer, DWORD)
 		SetTimer(window, timer, 20, Inspect_Shell_Menu);
 		return;
 	}
-	if (valid) DebugString(exit ? "TEST exit confirmation correct\n" : "TEST shell options correct\n");
+	if (valid) DebugString(extras ? "TEST extras correct\n" : exit ? "TEST exit confirmation correct\n" : "TEST shell options correct\n");
 }
 
 enum class DeleteStage { Enter, SaveRow, Overwrite, SavePrompt, Notice, OpenDelete, DeleteRow,
@@ -1023,7 +1345,7 @@ MissionTestFile second_file{second_save};
 // before either positive confirmation and after cancelling deletion.
 bool MissionTestFile::Check(const wchar_t *title, bool remember)
 {
-	HANDLE file = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+	HANDLE file = CreateFileA(save::Path(name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
 		FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 	if (file == INVALID_HANDLE_VALUE) return false;
 	BY_HANDLE_FILE_INFORMATION info{};
@@ -1124,7 +1446,7 @@ bool Check_Test_Row(bool save, bool select = false)
 // sidebar. Tolerate a cursor, changed selection focus or a blinking caret.
 bool Check_Delete_Background(bool restored, HWND changed_list = nullptr)
 {
-	const auto shape = AlliedPopupBackdropShape;
+	const auto shape = GameTest::Soviet ? SovietPopupBackdropShape : AlliedPopupBackdropShape;
 	const auto screen = VisibleSurface;
 	if (!shape || !screen) return false;
 	const int width = shape->Get_Width(), height = shape->Get_Height();
@@ -1201,7 +1523,7 @@ bool Check_Test_Popup(HWND dialog, const wchar_t *expected, bool notice = false)
 	MapWindowPoints(nullptr, MainWindow, reinterpret_cast<POINT *>(&area), 2);
 	GetWindowRect(label, &content);
 	MapWindowPoints(nullptr, MainWindow, reinterpret_cast<POINT *>(&content), 2);
-	const auto shape = AlliedPopupBackdropShape;
+	const auto shape = GameTest::Soviet ? SovietPopupBackdropShape : AlliedPopupBackdropShape;
 	const auto screen = VisibleSurface;
 	bool valid = screen && shape && area.right - area.left == shape->Get_Width() &&
 		area.bottom - area.top == shape->Get_Height() &&
@@ -1211,22 +1533,23 @@ bool Check_Test_Popup(HWND dialog, const wchar_t *expected, bool notice = false)
 		content.bottom <= area.bottom && Count_Menu_Pixels(content) > 100;
 	const MenuButton yes_no[] = {{IDC_MSGBOX_OK, "TXT_YES"}, {IDCANCEL, "TXT_NO"}};
 	const MenuButton ok[] = {{IDC_MSGBOX_OK, "TXT_OK"}};
-	valid &= notice ? Check_Menu_Buttons(dialog, ok) : Check_Menu_Buttons(dialog, yes_no, true);
-	RECT row{};
+	valid &= notice ? Check_Menu_Buttons(dialog, ok) : Check_Menu_Buttons(dialog, yes_no);
+	// 300 x 200 DLU templates place the text at (40,40) and stack the
+	// actions on the right. Test their real hit boxes in the native SHP.
+	const int width = area.right - area.left, height = area.bottom - area.top;
+	valid &= abs(content.left - area.left - MulDiv(40, width, 300)) <= 2 &&
+		abs(content.top - area.top - MulDiv(40, height, 200)) <= 2;
 	for (int id : {IDC_MSGBOX_OK, IDCANCEL}) {
 		if (notice && id == IDCANCEL) continue;
 		RECT button{};
 		GetWindowRect(GetDlgItem(dialog, id), &button);
-		MapWindowPoints(nullptr, MainWindow, reinterpret_cast<POINT *>(&button), 2);
-		valid &= OwnerDraw::SideButtonShape && button.right - button.left == OwnerDraw::SideButtonShape->Get_Width() &&
-			button.bottom - button.top == OwnerDraw::SideButtonShape->Get_Height() && button.top >= content.bottom;
-		if (id == IDC_MSGBOX_OK) row = button;
-		else {
-			valid &= row.top == button.top;
-			row.right = button.right;
-		}
+		MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT *>(&button), 2);
+		const int y = notice || id == IDCANCEL ? 175 : 155;
+		valid &= OwnerDraw::CloseButtonShape && button.right - button.left == OwnerDraw::CloseButtonShape->Get_Width() &&
+			button.bottom - button.top == OwnerDraw::CloseButtonShape->Get_Height() &&
+			abs((button.left + button.right) / 2 - MulDiv(207 * 2 + 83, width, 600)) <= 2 &&
+			abs((button.top + button.bottom) / 2 - MulDiv(y * 2 + 15, height, 400)) <= 2;
 	}
-	valid &= abs(row.left + row.right - area.left - area.right) <= 2;
 	DebugString("TEST campaign popup stage=%d x=%ld y=%ld w=%ld h=%ld correct=%d\n",
 		int(delete_stage), area.left, area.top, area.right - area.left, area.bottom - area.top, int(valid));
 	// Complete the sequence and leave all captures if a visual check failed.
@@ -1246,10 +1569,14 @@ bool Inspect_Delete_Menu(HWND dialog)
 	case DeleteStage::Enter:
 		GameTest::Capture(L"escape.png");
 		menu_valid = Check_Menu_Buttons(dialog, escape_buttons);
-		if (Session.Type != GAME_NORMAL || !Scen || _strnicmp(Scen->ScenarioName, "ALL01UMD.", 9)) return false;
+		if (Session.Type != GAME_NORMAL || !Scen || _strnicmp(Scen->ScenarioName, campaign_save, strlen(campaign_save) - 3)) return false;
 		swprintf_s(original_title, L"[%.125ls]", Scen->UINameLoaded);
 		if (!Check_Test_File(original_title, true)) return false;
-		DebugString("TEST isolated Allied autosave verified\n");
+		if (GameTest::Soviet) {
+			// Reproduce the localized first-mission filename in the confirmation.
+			if (wcscpy_s(overwrite_title, original_title)) return false;
+		}
+		DebugString("TEST isolated %s autosave verified\n", GameTest::Soviet ? "Soviet" : "Allied");
 		return click(DeleteStage::SaveRow, IDC_SAVE_GAME);
 	case DeleteStage::SaveRow:
 		if (!Check_Test_Row(true, true)) return false;
@@ -1276,7 +1603,7 @@ bool Inspect_Delete_Menu(HWND dialog)
 	case DeleteStage::OpenDelete:
 		if (!Check_Test_File(overwrite_title)) return false;
 		if (GameTest::Extended) {
-			if (GetFileAttributesA(second_save) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND ||
+			if (GetFileAttributesA(save::Path(second_save).c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND ||
 				!Save_Game(second_save, second_title, false) || !Check_Delete_Directory(true, true) ||
 				!campaign_file.Check(overwrite_title) || !second_file.Check(second_title, true)) return false;
 			DebugString("TEST two isolated mission saves verified\n");
@@ -1365,6 +1692,10 @@ void CALLBACK Inspect_Escape_Menu(HWND window, UINT, UINT_PTR timer, DWORD)
 			IDD_MISSION_DELETE, IDD_MSGBOX_2BUTTON, IDD_MISSION_DELETE, IDD_MSGBOX_2BUTTON, IDD_OPT_CTRL_SP,
 			IDD_MISSION_DELETE, IDD_MSGBOX_2BUTTON};
 		if (checking || menu_stage == MenuStage::Closing || type != expected[int(delete_stage)] || elapsed < 650) return;
+		// A slow save can exhaust the debounce interval before the notice
+		// even opens. Its first visible WM_TIMER can precede the owner-draw
+		// pass. Wait for that pass before reading pixels or sending a click.
+		if ((type == IDD_MSGBOX_2BUTTON || type == IDD_MSGBOX_3) && GameTest::ReadyDialog != type) return;
 		// Row clicks pump messages. Ignore nested callbacks until the
 		// current selection has been verified.
 		checking = true;
@@ -1383,6 +1714,7 @@ void CALLBACK Inspect_Escape_Menu(HWND window, UINT, UINT_PTR timer, DWORD)
 	if (menu_stage == MenuStage::Initial && type == IDD_OPT_CTRL_SP) {
 		GameTest::Capture(L"escape.png");
 		menu_valid = Check_Menu_Buttons(dialog, escape_buttons);
+		if (GameTest::Focus) menu_valid &= GameTest::Check_Open_Menu_Focus(dialog);
 		if (GameTest::RandomMap) {
 			bool matches = preview_players >= 2 && Session.Is_Random_Map();
 			for (int i = 0; i < preview_players; ++i) {
@@ -1695,15 +2027,33 @@ bool GameTest::Select_Load_Game(HWND dialog)
 	return true;
 }
 
+bool GameTest::Check_Version_Text(HWND dialog)
+{
+	const auto label = GetDlgItem(dialog, IDC_VERSION_TEXT);
+	wchar_t text[128]{}, expected[128]{};
+	SendMessage(label, OD_GETTEXTW, _countof(text), LPARAM(text));
+	swprintf_s(expected, _countof(expected), L"%ls %ls",
+		StringTable::LoadString("GUI:Version", nullptr, __FILE__, __LINE__),
+		Edition::IsRA2() ? L"1.006 RE" : L"1.001 RE");
+	RECT area{};
+	const bool valid = label && IsWindowVisible(label) && !wcscmp(text, expected) &&
+		Get_Display_Rect(label, &area) && !IsRectEmpty(&area) && Count_Menu_Pixels(area, true) > 20;
+	DebugString("TEST menu version %s %s at %ld,%ld\n", Edition::Select("1.006 RE", "1.001 RE"),
+		valid ? "visible" : "incorrect", area.left, area.top);
+	return valid;
+}
+
 bool GameTest::Begin_Shell_Check()
 {
 	if (DeleteSave) return false;
-	if (shell_stage != ShellStage::Start && shell_stage != ShellStage::Cancelled) return false;
-	const bool exit = shell_stage == ShellStage::Start;
-	shell_stage = exit ? ShellStage::ConfirmExit : ShellStage::Options;
+	if (shell_stage != ShellStage::Start && shell_stage != ShellStage::BackFromExtras &&
+			shell_stage != ShellStage::Cancelled) return false;
+	const bool extras = shell_stage == ShellStage::Start;
+	const bool exit = shell_stage == ShellStage::BackFromExtras;
+	shell_stage = extras ? ShellStage::Extras : exit ? ShellStage::ConfirmExit : ShellStage::Options;
 	shell_started = GetTickCount();
 	if (!SetTimer(MainWindow, 63002, 20, Inspect_Shell_Menu)) return false;
-	return GameTest::Click_Control(exit ? IDC_EXIT_GAME : IDC_OPTIONS);
+	return GameTest::Click_Control(extras ? IDC_MOVIES_AND_CREDITS : exit ? IDC_EXIT_GAME : IDC_OPTIONS);
 }
 
 void GameTest::Begin_Menu_Check()
@@ -1717,8 +2067,113 @@ void GameTest::Begin_Menu_Check()
 }
 
 void Read_Skirmish_Sliders(HWND dialog);
+int __fastcall AI_Combo_ID(int slot);
+int __fastcall Player_Side_Combo_ID(int slot);
+
+// Check all eight slots, including the ones hidden by the current map.
+bool Check_Player_Columns(HWND dialog, int kind)
+{
+	auto bounds = [dialog](int id, RECT &r) {
+		return Get_Display_Rect(GetDlgItem(dialog, id), &r) && !IsRectEmpty(&r);
+	};
+	RECT frame{}, first{};
+	if (!Get_Display_Rect(dialog, &frame)) return false;
+	if (kind == IDD_MPLAYER_GAME_LIST) {
+		RECT list{};
+		return bounds(IDC_YOURNAME, first) && bounds(IDC_GAMELIST, list) &&
+			first.left > frame.left && first.right < frame.right && first.top > frame.top && first.bottom < list.top;
+	}
+	const bool skirmish = kind == IDD_SKIRMISH_GAME;
+	if (!bounds(skirmish ? IDC_SKIRMISH_AI1 : IDC_PLAYER1, first)) return false;
+	for (int i = 0; i < MAX_PLAYERS; ++i) {
+		const int id = skirmish ? (i ? AI_Combo_ID(i - 1) : IDC_PLAYER_NAME) : IDC_PLAYER1 + i;
+		RECT name{}, flag{}, side{}, ready{};
+		if (!bounds(id, name) || !bounds(IDC_FLAG1 + i, flag) || !bounds(Player_Side_Combo_ID(i), side)) return false;
+		// The edit uses an inclusive right edge. The combos use a width.
+		if (skirmish && !i) ++name.right;
+		if (name.left != first.left || name.right != first.right || name.right + 2 > flag.left ||
+			flag.right > side.left - 2 || name.left <= frame.left + 2 || side.right >= frame.right ||
+			(!skirmish && (!bounds(IDC_READY1 + i, ready) || ready.left < frame.left || ready.right > name.left - 2))) {
+			DebugString("TEST misplaced player slot dialog=%d row=%d name=%ld..%ld expected=%ld..%ld ready=%ld..%ld flag=%ld..%ld side=%ld\n",
+				kind, i, name.left, name.right, first.left, first.right, ready.left, ready.right, flag.left, flag.right, side.left);
+			return false;
+		}
+	}
+	DebugString("TEST player column dialog=%d left=%ld right=%ld rows=%d\n", kind, first.left, first.right, MAX_PLAYERS);
+	return true;
+}
 
 namespace {
+bool Check_Skirmish_Lists(HWND dialog)
+{
+	HWND ai = GetDlgItem(dialog, IDC_SKIRMISH_AI1);
+	RECT original{}, frame{}, combo{}, list{};
+	if (!ai || !GetWindowRect(MainWindow, &original) || !Get_Display_Rect(dialog, &frame) ||
+			!Get_Display_Rect(ai, &combo)) return false;
+	const int selected = SendMessage(ai, CB_GETCURSEL, 0, 0);
+	const int line = SendMessage(ai, CB_GETITEMHEIGHT, 0, 0);
+	if (selected < 1 || line <= 0 || SendMessage(ai, CB_GETCOUNT, 0, 0) != 4) return false;
+
+	// At the lower position the native dropdown's screen Y exceeds the
+	// bottom of the logical dialog. All four rows must still be clickable.
+	const UINT flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+	bool valid = true;
+	for (int pass = 0; pass < 2; ++pass) {
+		if (WindowedMode) valid &= SetWindowPos(MainWindow, nullptr, 16,
+			pass ? frame.bottom - combo.top : 0, 0, 0, flags) != FALSE;
+		Click_Game_Point(combo.right - 8, (combo.top + combo.bottom) / 2);
+		const HWND popup = GetCapture();
+		const int row = pass ? selected : (selected == 1 ? 2 : 1);
+		if (!popup || GetParent(popup) != dialog || !Get_Display_Rect(popup, &list) ||
+				list.left != combo.left || list.top != combo.bottom + 1 ||
+				list.bottom - list.top != 4 * line || list.bottom > frame.bottom) {
+			DebugString("TEST AI dropdown failed pass=%d combo=%ld,%ld list=%ld,%ld,%ld line=%d\n",
+				pass, combo.left, combo.bottom, list.left, list.top, list.bottom, line);
+			SendMessage(ai, CB_SHOWDROPDOWN, FALSE, 0);
+			valid = false;
+			break;
+		}
+		if (pass) GameTest::Capture(L"ai-dropdown.png");
+		Click_Game_Point(list.left + 8, list.top + line * row + line / 2);
+		valid &= !IsWindow(popup) && SendMessage(ai, CB_GETCURSEL, 0, 0) == row;
+	}
+	if (WindowedMode) valid &= SetWindowPos(MainWindow, nullptr, original.left, original.top, 0, 0, flags) != FALSE;
+
+	// The country list owns a separate scrollbar in the same dialog.
+	// Programmatic dismissal must leave no floating window above the page.
+	const HWND side = GetDlgItem(dialog, Player_Side_Combo_ID(0));
+	if (!side || !Get_Display_Rect(side, &combo) || SendMessage(side, CB_GETCOUNT, 0, 0) <= 7) return false;
+	Click_Game_Point(combo.right - 8, (combo.top + combo.bottom) / 2);
+	const auto popup = GetCapture();
+	HWND scrollbar = nullptr;
+	if (popup && GetParent(popup) == dialog && Get_Display_Rect(popup, &list)) {
+		for (HWND item = GetWindow(dialog, GW_CHILD); item; item = GetWindow(item, GW_HWNDNEXT)) {
+			RECT bounds{};
+			if (Get_Display_Rect(item, &bounds) && bounds.left == list.right &&
+					bounds.top == list.top && bounds.bottom == list.bottom && bounds.right == combo.right) {
+				scrollbar = item;
+				break;
+			}
+		}
+	}
+	if (scrollbar && list.bottom - list.top == 7 * line) {
+		const int x = (list.right + combo.right) / 2;
+		Click_Game_Point(x, list.bottom - 10);
+		valid &= GetCapture() == popup && SendMessage(popup, CB_GETTOPINDEX, 0, 0) == 1;
+		GameTest::Capture(L"country-dropdown.png");
+		Click_Game_Point(x, list.top + 10);
+		valid &= GetCapture() == popup && SendMessage(popup, CB_GETTOPINDEX, 0, 0) == 0;
+	} else {
+		DebugString("TEST country dropdown failed list=%ld,%ld,%ld,%ld combo=%ld,%ld scrollbar=%p\n",
+			list.left, list.top, list.right, list.bottom, combo.left, combo.right, scrollbar);
+		valid = false;
+	}
+	SendMessage(side, CB_SHOWDROPDOWN, FALSE, 0);
+	valid &= !IsWindow(popup) && !IsWindow(scrollbar) && !GetCapture();
+	if (valid) DebugString("TEST skirmish dropdowns correct\n");
+	return valid;
+}
+
 bool Slider_Mouse(HWND slider, UINT message, int logical_x)
 {
 	RECT rect{};
@@ -1743,19 +2198,24 @@ bool Slider_Pixels(HWND slider, RECT grip, RECT channel)
 	RedrawWindow(slider, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
 	const auto data = static_cast<const Pixel32 *>(VisibleSurface->Lock(Point2D(area.left, area.top)));
 	if (!data) return false;
-	int silver = 0, digits = 0, overlap = 0;
+	// The original grip is bright red. YR uses polished metal.
+	auto is_grip = [](Pixel32 pixel) {
+		return Edition::IsRA2() ? (pixel & 0xffffff) >= 0xc00000 && !(pixel & 0xffff)
+		                        : (pixel & 0x808080) == 0x808080;
+	};
+	int thumb = 0, digits = 0, overlap = 0;
 	for (int y = 4; y < area.bottom - area.top - 4; ++y) {
 		const auto row = data + y * (VisibleSurface->Stride() / sizeof(Pixel32));
 		for (int x = grip.left; x < grip.right; ++x) {
-			if ((row[x] & 0x808080) == 0x808080) ++silver;
+			if (is_grip(row[x])) ++thumb;
 		}
 		for (int x = channel.right + 4; x < area.right - area.left - 4; ++x) {
-			if ((row[x] & 0x808080) == 0x808080) ++overlap;
+			if (is_grip(row[x])) ++overlap;
 			if ((row[x] & 0xffffff) == 0xffff00) ++digits;
 		}
 	}
 	VisibleSurface->Unlock();
-	return silver > 12 && digits > 4 && !overlap;
+	return thumb > 12 && digits > 4 && !overlap;
 }
 }
 
@@ -1780,7 +2240,8 @@ bool GameTest::Check_Sliders(HWND dialog)
 		item.old_saved = *item.saved;
 		item.original = SendDlgItemMessage(dialog, item.id, TBM_GETPOS, 0, 0);
 	}
-	bool valid = true;
+	bool valid = Check_Player_Columns(dialog, IDD_SKIRMISH_GAME);
+	valid &= Check_Skirmish_Lists(dialog);
 	for (const auto &item : entries) {
 		const auto slider = GetDlgItem(dialog, item.id);
 		RECT grip{}, track{};

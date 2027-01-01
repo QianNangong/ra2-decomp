@@ -53,6 +53,7 @@ class INIClass {
 		double Get_Float(char const * section, char const * entry, double defvalue=0.0) const;
 		int Get_Hex(char const * section, char const * entry, int defvalue=0) const;
 		int Get_Int(char const * section, char const * entry, int defvalue=0) const;
+		int Get_Gameplay_Int(char const *section, char const *entry, int defvalue) const;
 		int Get_Int(Wstring const & section, Wstring const & entry, int defvalue=0) const;
 		std::string Get_Value(char const * section, char const * entry, char const * fallback = "") const;
 		int Get_String(char const * section, char const * entry, char const * defvalue, char * buffer, int size) const;

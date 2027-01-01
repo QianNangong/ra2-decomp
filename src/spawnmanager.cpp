@@ -3,6 +3,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "saverefs.h"
 #include "geometry.h"
 #include "movement.h"
@@ -180,8 +181,11 @@ void SpawnManagerClass::AI()
 		return;
 	}
 	UpdateTimer = 10;
-	const bool offline = Owner->Deactivated || Owner->IsUnderEMP() || Owner->House->IonSensitivesShouldBeOffline();
-	if (offline && (Target || NewTarget)) ResetTarget();
+	// In 1.006 an ion storm suspends new launches without recalling an
+	// already airborne wing or cancelling its existing destination.
+	const bool disabled = Owner->Deactivated || Owner->IsUnderEMP();
+	const bool offline = Owner->House->IonSensitivesShouldBeOffline() || disabled;
+	if (offline && (disabled || !Edition::IsRA2()) && (Target || NewTarget)) ResetTarget();
 
 	for (int i = 0; i < SpawnedNodes.Count(); i++) {
 		AircraftClass *unit = SpawnedNodes[i]->Unit;
@@ -212,7 +216,8 @@ void SpawnManagerClass::AI()
 				const auto data = Owner->Get_Class_Weapon_Data(which);
 				if (!Owner->Is_Weapon_Valid(data)) break;
 				const int saved_burst = Owner->BurstIndex;
-				if (SpawnedNodes[i]->IsSpawnMissile && data->Weapon->Burst > 1) Owner->BurstIndex = i & 1;
+				const bool burst = SpawnedNodes[i]->IsSpawnMissile && data->Weapon->Burst > 1;
+				if (burst) Owner->BurstIndex = i & 1;
 				Coord coord = Point3D(0, 0, 0);
 				if (Owner->BurstIndex) {
 					coord = Owner->Fire_Coord(

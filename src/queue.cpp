@@ -8,6 +8,7 @@
 #include "geometry.h"
 #include "version.h"
 #include "queue.h"
+#include "saveload.h"
 #include "netframe.h"
 #include "ptype.h"
 #include "mono.h"
@@ -654,9 +655,20 @@ static int SyncBarControlIDs[MAX_PLAYERS] = {
 	IDC_DISCONNECT_PLAYER1_BOX, IDC_DISCONNECT_PLAYER2_BOX, IDC_DISCONNECT_PLAYER3_BOX, IDC_DISCONNECT_PLAYER4_BOX, IDC_DISCONNECT_PLAYER5_BOX, IDC_DISCONNECT_PLAYER6_BOX, IDC_DISCONNECT_PLAYER7_BOX, IDC_DISCONNECT_PLAYER8_BOX
 };
 
+// All peers calculate the same delivery frame, including on sends with no orders.
+static int Scheduled_Command_Frame(int delay)
+{
+	if (Session.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP) {
+		return ((Frame + delay + Session.FrameSendRate - 1) / Session.FrameSendRate) * Session.FrameSendRate;
+	}
+	return Frame + delay;
+}
+
 // FUNCTION: GAMEMD 0x006475F0
 static void __fastcall Queue_AI_Multiplayer(void)
 {
+	static int latestDelivery = 0;
+	static int saveThrough = 0;
 	if (Session.Type == GAME_SKIRMISH) return;
 
 	ConnManClass *net;
@@ -694,6 +706,7 @@ static void __fastcall Queue_AI_Multiplayer(void)
 	CRC[Frame & (ARRAY_SIZE(CRC) - 1)] = GameCRC;
 
 	if (Frame == 0 || Session.LoadGame) {
+		latestDelivery = saveThrough = 0;
 		for (i = 0; i < MAX_PLAYERS - 1; i++) {
 			TheirFrameSync[i].frame = -1;
 			TheirFrameSync[i].sent = 0;
@@ -792,6 +805,12 @@ static void __fastcall Queue_AI_Multiplayer(void)
 		}
 	}
 
+	if (Session.Type == GAME_IPX) {
+		// Bound all player orders that could have been sent through this tick.
+		// A previous send can have a later target if the input delay decreased.
+		latestDelivery = max<int>(latestDelivery, Scheduled_Command_Frame(Session.MaxAhead));
+	}
+
 	int sent = (unsigned short)Send_Packets(net, multi_packet_buf, multi_packet_max, Session.MaxAhead, SentCommandCount);
 	SentCommandCount += sent;
 	if (sent) {
@@ -857,6 +876,17 @@ static void __fastcall Queue_AI_Multiplayer(void)
 	}
 
 	Clean_DoList(net);
+
+	if (Session.Type == GAME_IPX) {
+		// Freeze the bound at the synchronized SAVEGAME event. Do not inspect
+		// local queue lengths: peers can receive the same orders at different
+		// times. Apply the same timing adjustment as Execute_DoList.
+		if (PendingLanSave) saveThrough = latestDelivery;
+		if (saveThrough > NewMaxAheadFrame1 && saveThrough < NewMaxAheadFrame2)
+			saveThrough = NewMaxAheadFrame2;
+		PendingLanSave = saveThrough != 0 && Frame >= saveThrough;
+		if (PendingLanSave) saveThrough = 0;
+	}
 
 	if (IsMono) {
 		Mono_Window_Hide();
@@ -1060,13 +1090,7 @@ static int Build_Send_Packet(void *buf, int bufsize, int frame_delay, int num_cm
 	memset(finfo, 0, (offsetof(EventClass, Data) + sizeof(finfo->Data.FrameInfo)));
 	finfo->Type = EventClass::FRAMEINFO;
 	processed = 0;
-	if (Session.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP) {
-		finfo->Frame = ((Frame + frame_delay + (Session.FrameSendRate - 1)) /
-			Session.FrameSendRate) * Session.FrameSendRate;
-	}
-	else {
-		finfo->Frame = Frame + frame_delay;
-	}
+	finfo->Frame = Scheduled_Command_Frame(frame_delay);
 	finfo->ID = PlayerPtr->HeapID;
 	finfo->Data.FrameInfo.CRC = GameCRC;
 	finfo->Data.FrameInfo.CommandCount = num_cmds;
@@ -2463,13 +2487,7 @@ int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, i
 			break;
 		}
 
-		if (Session.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP) {
-			OutList.First().Frame =
-				((::Frame + frame_delay + (Session.FrameSendRate - 1)) / Session.FrameSendRate) *
-				Session.FrameSendRate;
-		} else {
-			OutList.First().Frame = ::Frame + frame_delay;
-		}
+		OutList.First().Frame = Scheduled_Command_Frame(frame_delay);
 		OutList.First().ID = PlayerPtr->HeapID;
 		OutList.First().IsExecuted = 0;
 

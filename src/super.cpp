@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "ilocos.h"
 #include "rect.h"
 #include "geometry.h"
@@ -618,7 +619,8 @@ void SuperClass::Place(Cell const & cell, bool player)
 					ObjectClass *next = object->Next;
 					if (object->Is_Foot() && !object->In_Air()) {
 					FootClass * foot = (FootClass *)object;
-					if (foot->ParasiteEatingMe != NULL && foot->ParasiteEatingMe->Techno_Type_Class()->Naval && foot->ParasiteEatingMe->ParasiteImUsing != NULL) {
+					if (!Edition::IsRA2() && foot->ParasiteEatingMe != NULL &&
+						foot->ParasiteEatingMe->Techno_Type_Class()->Naval && foot->ParasiteEatingMe->ParasiteImUsing != NULL) {
 						foot->ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = 500;
 						foot->ParasiteEatingMe->ParasiteImUsing->ExitUnit();
 					}
@@ -715,7 +717,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 		case SUPER_IRON_CURTAIN:
 			if (Is_Ready()) {
 				Coord coord = Map[cell].Center_Coord();
-				if (Map[cell].IsUnderBridge) {
+				if (!Edition::IsRA2() && Map[cell].IsUnderBridge) {
 					coord.Z += BRIDGE_LEPTON_HEIGHT;
 				}
 				new AnimClass(Rule->IronCurtainInvokeAnim, coord + Coord(0, 0, 5), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
@@ -725,18 +727,17 @@ void SuperClass::Place(Cell const & cell, bool player)
 				RadarEventClass::Create(RADAREVENT_SUPERWEAPON_ACTIVATED, cell);
 				for (int index = 0; index < ARRAY_SIZE(CellAndNeighbors); index++) {
 					Cell const & offset = CellAndNeighbors[index];
-					ObjectClass * object;
-					if (Map[cell + offset].IsUnderBridge) {
-						object = Map[cell + offset].Cell_Bridge_Occupier();
-					} else {
-						object = Map[cell + offset].Cell_Occupier();
-					}
+					// Unlike the Chronosphere, the original Iron Curtain
+					// applies to the ground layer even underneath a bridge.
+					const auto &target = Map[cell + offset];
+					ObjectClass *object = target.Cell_Occupier(!Edition::IsRA2() && target.IsUnderBridge);
 					while (object != NULL) {
+						ObjectClass *next = object->Next;
 						FootClass * foot = As_Foot(object);
-						if (foot == NULL || !foot->IsImmobilized) {
+						if (Edition::IsRA2() || !foot || !foot->IsImmobilized) {
 							object->IronCurtain(Rule->IronCurtainDuration, House, false);
 						}
-						object = object->Next;
+						object = next;
 					}
 				}
 				if (player) {
@@ -805,7 +806,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 							Ready_Voice("EVA_ReinforcementsReady");
 							return;
 						}
-					} else if (House->ActLike == HOUSE_NEUTRAL) {
+					} else if (!Edition::IsRA2() && House->ActLike == HOUSE_NEUTRAL) {
 						if (Rule->YuriParaDropInf.Count() == Rule->YuriParaDropNum.Count()) {
 							for (int index = 0; index < Rule->YuriParaDropInf.Count(); index++) {
 								int infantry = Rule->YuriParaDropInf[index]->HeapID;
@@ -815,7 +816,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 							}
 						}
 					} else {
-						for (int index = 0; index < Rule->SovParaDropInf.Count(); index++) {
+						for (int index = 0; index < Rule->SovParaDropInf.Count() && index < Rule->SovParaDropNum.Count(); index++) {
 							int infantry = Rule->SovParaDropInf[index]->HeapID;
 							if (plane != AIRCRAFT_NONE && infantry != INFANTRY_NONE) {
 								Create_Paradrop_Planes(House, plane, 1, MISSION_PARADROP_APPROACH, cellptr, NULL, infantry, Rule->SovParaDropNum[index]);

@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "audattr.h"
 #include "geometry.h"
 #include "options.h"
@@ -68,6 +69,38 @@ namespace OwnerDraw { HWND __fastcall Begin_Dialog(int resource, DLGPROC proc, i
 
 #include "movieunlock.h"
 #include "resources/resource_ids.h"
+
+static MovieUnlockableInfo RA2AlliedMovies[] = {
+	{"A01_F00e", "Name:All01", 0},
+	{"A02_F00e", "Name:All02", 0},
+	{"A03_F00e", "Name:All03", 0},
+	{"A04_F00e", "Name:All04", 0},
+	{"A05_F00e", "Name:All05", 0},
+	{"A06_F00e", "Name:All06", 0},
+	{"A07_F00e", "Name:All07", 0},
+	{"A08_F00e", "Name:All08", 0},
+	{"A09_F00e", "Name:All09", 0},
+	{"A10_F00e", "Name:All10", 0},
+	{"A11_F00e", "Name:All11", 0},
+	{"A12_F00e", "Name:All12", 0},
+	{NULL, NULL, 0},
+};
+
+static MovieUnlockableInfo RA2SovietMovies[] = {
+	{"S01_F00e", "Name:Sov01", 1},
+	{"S02_F00e", "Name:Sov02", 1},
+	{"S03_F00e", "Name:Sov03", 1},
+	{"S04_F00e", "Name:Sov04", 1},
+	{"S05_F00e", "Name:Sov05", 1},
+	{"S06_F00e", "Name:Sov06", 1},
+	{"S07_F00e", "Name:Sov07", 1},
+	{"S08_F00e", "Name:Sov08", 1},
+	{"S09_F00e", "Name:Sov09", 1},
+	{"S10_F00e", "Name:Sov10", 1},
+	{"S11_F00e", "Name:Sov11", 1},
+	{"S12_F00e", "Name:Sov12", 1},
+	{NULL, NULL, 0},
+};
 
 MovieUnlockableInfo MovieUnlockableInfo::Common[] = {
 	{"A00_F00E", "Name:IntroMovie", -1},
@@ -147,6 +180,7 @@ int __fastcall Key_To_Hotkey(unsigned short key)
 // FUNCTION: GAMEMD 0x005FA350
 OptionsClass::OptionsClass(void) :
 	Difficulty(DIFF_NORMAL),
+	CampDifficulty(DIFF_EASY),
 	GameSpeed(3),
 	ScrollRate(3),
 	SoundVolume(.7f),
@@ -253,10 +287,12 @@ void OptionsClass::Load_Settings(void)
 	Difficulty = MAX(Difficulty, 0);
 	DebugString("Difficulty = %d\n", Difficulty);
 
-	CampDifficulty = ConfigINI.Get_Int("Options", "CampDifficulty", CampDifficulty);
-	CampDifficulty = MIN(CampDifficulty, DIFF_HARD);
-	CampDifficulty = MAX(CampDifficulty, DIFF_EASY);
-	DebugString("CampDifficulty = %d\n", CampDifficulty);
+	if (!Edition::IsRA2()) {
+		CampDifficulty = ConfigINI.Get_Int("Options", "CampDifficulty", CampDifficulty);
+		CampDifficulty = MIN(CampDifficulty, DIFF_HARD);
+		CampDifficulty = MAX(CampDifficulty, DIFF_EASY);
+		DebugString("CampDifficulty = %d\n", CampDifficulty);
+	}
 
 	ScrollMethod = ConfigINI.Get_Int("Options", "ScrollMethod", ScrollMethod);
 	DebugString("ScrollMethod = %d\n", ScrollMethod);
@@ -330,10 +366,10 @@ void OptionsClass::Load_Settings(void)
 			}
 		}
 	}
-	if (LastUnlockedSovMovie < -1 || LastUnlockedSovMovie >= 8) {
+	if (LastUnlockedSovMovie < -1 || LastUnlockedSovMovie >= (Edition::IsRA2() ? 12 : 8)) {
 		LastUnlockedSovMovie = -1;
 	}
-	if (LastUnlockedAllMovie < -1 || LastUnlockedAllMovie >= 8) {
+	if (LastUnlockedAllMovie < -1 || LastUnlockedAllMovie >= (Edition::IsRA2() ? 12 : 8)) {
 		LastUnlockedAllMovie = -1;
 	}
 
@@ -354,13 +390,13 @@ void OptionsClass::Load_Settings(void)
 // FUNCTION: GAMEMD 0x005FAD10
 void OptionsClass::Save_Settings(void)
 {
-	CCFileClass file("RA2MD.INI");
+	CCFileClass file(Edition::ConfigFile());
 
 	DebugString("Saving game settings\n");
 
 	ConfigINI.Put_Int("Options", "GameSpeed", GameSpeed);
 	ConfigINI.Put_Int("Options", "Difficulty", Difficulty);
-	ConfigINI.Put_Int("Options", "CampDifficulty", CampDifficulty);
+	if (!Edition::IsRA2()) ConfigINI.Put_Int("Options", "CampDifficulty", CampDifficulty);
 	ConfigINI.Put_Int("Options", "ScrollMethod", ScrollMethod);
 	ConfigINI.Put_Int("Options", "ScrollRate", ScrollRate);
 	ConfigINI.Put_Bool("Options", "AutoScroll", AutoScroll);
@@ -596,7 +632,7 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 							ini.Put_Int("Hotkey", cmd->Get_Unique_Name(), key);
 						}
 
-						RawFileClass file("KeyboardMD.ini");
+						RawFileClass file(Edition::KeyboardFile());
 						ini.Save(file, false);
 						*retval = IDOK;
 						return(TRUE);
@@ -629,8 +665,8 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 
 				case IDC_KEY_RESET_ALL:
 					if (HIWORD(wparam) == BN_CLICKED) {
-						DebugString("Deleting users KEYBOARDMD.INI\n");
-						CCFileClass file("KEYBOARDMD.INI");
+						DebugString("Deleting users %s\n", Edition::KeyboardFile());
+						CCFileClass file(Edition::KeyboardFile());
 						file.Delete();
 						Init_Hotkeys();
 						SendMessage(window, HKD_REINIT, 0, 0);
@@ -708,7 +744,7 @@ void OptionsClass::Unlock_Movie(char const * name)
 {
 	int index = 0;
 	bool found = false;
-	for (MovieUnlockableInfo * info = MovieUnlockableInfo::Soviet; info->Filename; info++, index++) {
+	for (MovieUnlockableInfo * info = Edition::IsRA2() ? RA2SovietMovies : MovieUnlockableInfo::Soviet; info->Filename; info++, index++) {
 		if (stricmp(name, info->Filename) == 0) {
 			found = true;
 			break;
@@ -723,7 +759,7 @@ void OptionsClass::Unlock_Movie(char const * name)
 
 	index = 0;
 	found = false;
-	for (MovieUnlockableInfo * ainfo = MovieUnlockableInfo::Allied; ainfo->Filename; ainfo++, index++) {
+	for (MovieUnlockableInfo * ainfo = Edition::IsRA2() ? RA2AlliedMovies : MovieUnlockableInfo::Allied; ainfo->Filename; ainfo++, index++) {
 		if (stricmp(name, ainfo->Filename) == 0) {
 			found = true;
 			break;
@@ -749,7 +785,7 @@ void OptionsClass::Fill_Movie_List(HWND list)
 
 	if (LastUnlockedSovMovie >= 0) {
 		int count = LastUnlockedSovMovie + 1;
-		for (MovieUnlockableInfo * info = MovieUnlockableInfo::Soviet; info->Filename && count > 0; info++, count--) {
+		for (MovieUnlockableInfo * info = Edition::IsRA2() ? RA2SovietMovies : MovieUnlockableInfo::Soviet; info->Filename && count > 0; info++, count--) {
 			if (info->Filename && info->Description) {
 				int item = SendMessage(list, OD_ADDSTRINGW, 0, (LPARAM)StringTable::LoadString(info->Description, NULL, "D:\\ra2mdpost\\Options.CPP", 0x4f1));
 				if (item != LB_ERR) {
@@ -761,7 +797,7 @@ void OptionsClass::Fill_Movie_List(HWND list)
 
 	if (LastUnlockedAllMovie >= 0) {
 		int count = LastUnlockedAllMovie + 1;
-		for (MovieUnlockableInfo * info = MovieUnlockableInfo::Allied; info->Filename && count > 0; info++, count--) {
+		for (MovieUnlockableInfo * info = Edition::IsRA2() ? RA2AlliedMovies : MovieUnlockableInfo::Allied; info->Filename && count > 0; info++, count--) {
 			if (info->Filename && info->Description) {
 				int item = SendMessage(list, OD_ADDSTRINGW, 0, (LPARAM)StringTable::LoadString(info->Description, NULL, "D:\\ra2mdpost\\Options.CPP", 0x4f1));
 				if (item != LB_ERR) {

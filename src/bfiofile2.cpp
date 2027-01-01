@@ -4,9 +4,6 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
-#ifdef RA2_GAME_TESTS
-#include "../tests/game_driver.h"
-#endif
 #include "rect.h"
 #include <windows.h>
 #include <string.h>
@@ -24,6 +21,9 @@
 #include "rawfile.h"
 #include "mixfile.h"
 #include "goptions.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/movie_focus.h"
+#endif
 
 extern "C" {
 __declspec(dllimport) BinkInfo * __stdcall BinkOpen(void const *, unsigned int);
@@ -232,6 +232,7 @@ void BinkHandle::Play(void)
 	Playing = true;
 	Finished = false;
 #ifdef RA2_GAME_TESTS
+	GameTest::MovieFocusCheck focus(*Bink);
 	// Exercise a WM_PAINT before the first playback timer, as in static menu controls.
 	Redraw();
 	if (CachedFrame != 1 || StartFrame != 0) DebugString("TEST Bink invalid initial redraw\n");
@@ -258,6 +259,7 @@ void BinkHandle::Play(void)
 			Sleep(Playing ? 1 : 33);
 		}
 #ifdef RA2_GAME_TESTS
+		focus.Poll(StartFrame);
 		if (StartFrame >= 5 && !GameTest::FullMovies) {
 			DebugString("TEST movie frames decoded\n");
 			break;
@@ -283,7 +285,7 @@ bool BinkHandle::Draw_Frame(Surface * surface, int x, int y)
 		BinkVoiceVolume = Options.VoiceVolume;
 		BinkSetVolume(Bink, (int)(BinkVoiceVolume * 32768));
 	}
-	bool resuming = !Playing && GameInFocus;
+	const bool resuming = !Playing && GameInFocus;
 	Update_Focus();
 	if (!Playing || Is_Finished()) return false;
 

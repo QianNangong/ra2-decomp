@@ -3,7 +3,10 @@
 #pragma once
 
 namespace GameTest {
+inline bool LanLobby;
 bool Configure_Lan();
+bool Lan_Host();
+bool Open_Lan_Lobby();
 bool Prepare_Lan();
 bool Lan_Complete();
 }

@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "rule_math.h"
+#include "game_edition.h"
 #include "savefields.h"
 #include "_palette.h"
 #include "geometry.h"
@@ -168,6 +170,25 @@ RulesClass::RulesClass(void) :
 	VeinholeShrinkRate(100),
 	VeinAttack(NULL),
 	VeinDamage(2),
+	UnloadingHarvester(NULL),
+	GDIHunterSeeker(NULL),
+	NodHunterSeeker(NULL),
+	GDIPowerTurbine(NULL),
+	GDIFirestormGenerator(NULL),
+	FirestormWarhead(NULL),
+	VeinholeWarhead(NULL),
+	DefaultFirestormExplosionSystem(NULL),
+	FirestormActiveAnim(NULL),
+	FirestormIdleAnim(NULL),
+	FirestormAirAnim(NULL),
+	FirestormGroundAnim(NULL),
+	HSBuilding(),
+	DamageToFirestormDamageCoefficient(0.1),
+	HunterSeekerDetonateProximity(0),
+	HunterSeekerDescendProximity(0),
+	HunterSeekerDescentSpeed(0),
+	HunterSeekerAscentSpeed(0),
+	HunterSeekerEmergeSpeed(0),
 	MaximumQueuedObjects(5),
 	AircraftFogReveal(6),
 	WoodCrateImg(NULL),
@@ -217,6 +238,7 @@ RulesClass::RulesClass(void) :
 	SinkingSound(VOC_NONE),
 	BombTickingSound(VOC_NONE),
 	BombAttachSound(VOC_NONE),
+	YuriMindControlSound(VOC_NONE),
 	ChronoInSound(VOC_NONE),
 	ChronoOutSound(VOC_NONE),
 	SpySatActivationSound(VOC_NONE),
@@ -510,6 +532,8 @@ RulesClass::RulesClass(void) :
 	AICaptureWounded(),
 	AICaptureLowPower(),
 	AICaptureLowMoney(),
+	AICaptureLowMoneyMark(0),
+	AICaptureWoundedMark(0.0f),
 	AISuperDefenseProbability(),
 	AISuperDefenseFrames(25),
 	AISuperDefenseDistance(10),
@@ -721,6 +745,7 @@ RulesClass::RulesClass(void) :
 	AmbientLightChangeStep(0.1),
 	CrateTime(10.0),
 	TimerWarning(2.0),
+	TiberiumTransmogrify(0),
 	NukeTime(14.0),
 	EMPulseTime(5.0),
 	IonCannonTime(10.0),
@@ -744,6 +769,7 @@ RulesClass::RulesClass(void) :
 	CloseEnoughDistance(5 * CELL_LEPTON / 2),
 	StrayDistance(2 * CELL_LEPTON),
 	RelaxedStray(2 * CELL_LEPTON),
+	GuardModeStray(0),
 	CrushDistance(3 * CELL_LEPTON / 2),
 	CrateRadius(5 * CELL_LEPTON / 2),
 	HomingScatter(2 * CELL_LEPTON),
@@ -1034,11 +1060,16 @@ bool RulesClass::Special_Weapons(CCINIClass & ini)
 {
 	static char const * const SPECIALWEAPONS = "SpecialWeapons";
 	if (ini.Is_Present(SPECIALWEAPONS)) {
+		if (Edition::IsRA2()) {
+			HSBuilding = TGet_TypeList<BuildingTypeClass>(ini, SPECIALWEAPONS, "HSBuilding", HSBuilding);
+		}
 		NukeWarhead = TGet_Class(ini, SPECIALWEAPONS, "NukeWarhead", NukeWarhead);
 		NukeProjectile = TGet_Class(ini, SPECIALWEAPONS, "NukeProjectile", NukeProjectile);
 		NukeDown = TGet_Class(ini, SPECIALWEAPONS, "NukeDown", NukeDown);
-		MutateWarhead = TGet_Class(ini, SPECIALWEAPONS, "MutateWarhead", MutateWarhead);
-		MutateExplosionWarhead = TGet_Class(ini, SPECIALWEAPONS, "MutateExplosionWarhead", MutateExplosionWarhead);
+		if (!Edition::IsRA2()) {
+			MutateWarhead = TGet_Class(ini, SPECIALWEAPONS, "MutateWarhead", MutateWarhead);
+			MutateExplosionWarhead = TGet_Class(ini, SPECIALWEAPONS, "MutateExplosionWarhead", MutateExplosionWarhead);
+		}
 		EMPulseWarhead = TGet_Class(ini, SPECIALWEAPONS, "EMPulseWarhead", EMPulseWarhead);
 		EMPulseProjectile = TGet_Class(ini, SPECIALWEAPONS, "EMPulseProjectile", EMPulseProjectile);
 		for (int i = 0; i < ::Warheads.Count(); i++) {
@@ -1054,11 +1085,19 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 {
 	static char const * const AUDIOVISUAL = "AudioVisual";
 	if (ini.Is_Present(AUDIOVISUAL)) {
+		if (Edition::IsRA2()) {
+			UnloadingHarvester = TGet_Class(ini, AUDIOVISUAL, "UnloadingHarvester", UnloadingHarvester);
+			FirestormActiveAnim = TGet_Class(ini, AUDIOVISUAL, "FirestormActiveAnim", FirestormActiveAnim);
+			FirestormIdleAnim = TGet_Class(ini, AUDIOVISUAL, "FirestormIdleAnim", FirestormIdleAnim);
+			FirestormAirAnim = TGet_Class(ini, AUDIOVISUAL, "FirestormAirAnim", FirestormAirAnim);
+			FirestormGroundAnim = TGet_Class(ini, AUDIOVISUAL, "FirestormGroundAnim", FirestormGroundAnim);
+			Read_Visual_Assets(ini, AUDIOVISUAL);
+		}
 		DetailMinFrameRateNormal = ini.Get_Int(AUDIOVISUAL, "DetailMinFrameRateNormal", DetailMinFrameRateNormal);
 		DetailMinFrameRateMovie = ini.Get_Int(AUDIOVISUAL, "DetailMinFrameRateMovie", DetailMinFrameRateMovie);
 		DetailBufferZoneWidth = ini.Get_Int(AUDIOVISUAL, "DetailBufferZoneWidth", DetailBufferZoneWidth);
 		PoseDir = (Dir256)ini.Get_Int(AUDIOVISUAL, "PoseDir", PoseDir);
-		DeployDir = ini.Get_Int(AUDIOVISUAL, "DeployDir", DeployDir >> 5) << 5;
+		if (!Edition::IsRA2()) DeployDir = ini.Get_Int(AUDIOVISUAL, "DeployDir", DeployDir >> 5) << 5;
 		DropPodPuff = TGet_Class(ini, AUDIOVISUAL, "DropPodPuff", DropPodPuff);
 		WaypointAnimationSpeed = ini.Get_Int(AUDIOVISUAL, "WaypointAnimationSpeed", WaypointAnimationSpeed);
 		VeinAttack = TGet_Class(ini, AUDIOVISUAL, "VeinAttack", VeinAttack);
@@ -1102,55 +1141,57 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		BaseUnderAttackSound = ini.Get_VocType(AUDIOVISUAL, "BaseUnderAttackSound", (VocType)BaseUnderAttackSound);
 		UpgradeVeteranSound = ini.Get_VocType(AUDIOVISUAL, "UpgradeVeteranSound", (VocType)UpgradeVeteranSound);
 		UpgradeEliteSound = ini.Get_VocType(AUDIOVISUAL, "UpgradeEliteSound", (VocType)UpgradeEliteSound);
-		VocType voice_ifv_repair = ini.Get_VocType(AUDIOVISUAL, "VoiceIFVRepair", (VocType)VoiceIFVRepair);
-		VoiceIFVRepair = voice_ifv_repair;
-		VocType slaves_free_sound = ini.Get_VocType(AUDIOVISUAL, "SlavesFreeSound", (VocType)SlavesFreeSound);
-		SlavesFreeSound = slaves_free_sound;
-		VocType slave_miner_deploy_sound = ini.Get_VocType(AUDIOVISUAL, "SlaveMinerDeploySound", (VocType)SlaveMinerDeploySound);
-		SlaveMinerDeploySound = slave_miner_deploy_sound;
-		VocType slave_miner_undeploy_sound = ini.Get_VocType(AUDIOVISUAL, "SlaveMinerUndeploySound", (VocType)SlaveMinerUndeploySound);
-		SlaveMinerUndeploySound = slave_miner_undeploy_sound;
-		VocType bunker_walls_up_sound = ini.Get_VocType(AUDIOVISUAL, "BunkerWallsUpSound", (VocType)BunkerWallsUpSound);
-		BunkerWallsUpSound = bunker_walls_up_sound;
-		VocType bunker_walls_down_sound = ini.Get_VocType(AUDIOVISUAL, "BunkerWallsDownSound", (VocType)BunkerWallsDownSound);
-		BunkerWallsDownSound = bunker_walls_down_sound;
-		VocType repair_bridge_sound = ini.Get_VocType(AUDIOVISUAL, "RepairBridgeSound", (VocType)RepairBridgeSound);
-		RepairBridgeSound = repair_bridge_sound;
-		VocType psychic_dominator_activate_sound = ini.Get_VocType(AUDIOVISUAL, "PsychicDominatorActivateSound", (VocType)PsychicDominatorActivateSound);
-		PsychicDominatorActivateSound = psychic_dominator_activate_sound;
-		VocType genetic_mutator_activate_sound = ini.Get_VocType(AUDIOVISUAL, "GeneticMutatorActivateSound", (VocType)GeneticMutatorActivateSound);
-		GeneticMutatorActivateSound = genetic_mutator_activate_sound;
-		VocType psychic_reveal_activate_sound = ini.Get_VocType(AUDIOVISUAL, "PsychicRevealActivateSound", (VocType)PsychicRevealActivateSound);
-		PsychicRevealActivateSound = psychic_reveal_activate_sound;
-		VocType master_mind_overload_death_sound = ini.Get_VocType(AUDIOVISUAL, "MasterMindOverloadDeathSound", (VocType)MasterMindOverloadDeathSound);
-		MasterMindOverloadDeathSound = master_mind_overload_death_sound;
-		VocType airstrike_abort_sound = ini.Get_VocType(AUDIOVISUAL, "AirstrikeAbortSound", (VocType)AirstrikeAbortSound);
-		AirstrikeAbortSound = airstrike_abort_sound;
-		VocType airstrike_attack_voice = ini.Get_VocType(AUDIOVISUAL, "AirstrikeAttackVoice", (VocType)AirstrikeAttackVoice);
-		AirstrikeAttackVoice = airstrike_attack_voice;
-		VocType mind_cleared_sound = ini.Get_VocType(AUDIOVISUAL, "MindClearedSound", (VocType)MindClearedSound);
-		MindClearedSound = mind_cleared_sound;
-		VocType enter_grinder_sound = ini.Get_VocType(AUDIOVISUAL, "EnterGrinderSound", (VocType)EnterGrinderSound);
-		EnterGrinderSound = enter_grinder_sound;
-		VocType leave_grinder_sound = ini.Get_VocType(AUDIOVISUAL, "LeaveGrinderSound", (VocType)LeaveGrinderSound);
-		LeaveGrinderSound = leave_grinder_sound;
-		VocType enter_bio_reactor_sound = ini.Get_VocType(AUDIOVISUAL, "EnterBioReactorSound", (VocType)EnterBioReactorSound);
-		EnterBioReactorSound = enter_bio_reactor_sound;
-		VocType leave_bio_reactor_sound = ini.Get_VocType(AUDIOVISUAL, "LeaveBioReactorSound", (VocType)LeaveBioReactorSound);
-		LeaveBioReactorSound = leave_bio_reactor_sound;
-		VocType activate_sound = ini.Get_VocType(AUDIOVISUAL, "ActivateSound", (VocType)ActivateSound);
-		ActivateSound = activate_sound;
-		VocType deactivate_sound = ini.Get_VocType(AUDIOVISUAL, "DeactivateSound", (VocType)DeactivateSound);
-		DeactivateSound = deactivate_sound;
-		VocType spy_plane_camera = ini.Get_VocType(AUDIOVISUAL, "SpyPlaneCamera", (VocType)SpyPlaneCamera);
-		SpyPlaneCamera = spy_plane_camera;
-		VocType lets_do_the_time_warp_out_again = ini.Get_VocType(AUDIOVISUAL, "LetsDoTheTimeWarpOutAgain", (VocType)LetsDoTheTimeWarpOutAgain);
-		LetsDoTheTimeWarpOutAgain = lets_do_the_time_warp_out_again;
-		VocType lets_do_the_time_warp_in_again = ini.Get_VocType(AUDIOVISUAL, "LetsDoTheTimeWarpInAgain", (VocType)LetsDoTheTimeWarpInAgain);
-		LetsDoTheTimeWarpInAgain = lets_do_the_time_warp_in_again;
-		VocType disk_laser_charge_up = ini.Get_VocType(AUDIOVISUAL, "DiskLaserChargeUp", (VocType)DiskLaserChargeUp);
-		DiskLaserChargeUp = disk_laser_charge_up;
-		SpyPlaneCameraFrames = ini.Get_Int(AUDIOVISUAL, "SpyPlaneCameraFrames", SpyPlaneCameraFrames);
+		if (!Edition::IsRA2()) {
+			VocType voice_ifv_repair = ini.Get_VocType(AUDIOVISUAL, "VoiceIFVRepair", (VocType)VoiceIFVRepair);
+			VoiceIFVRepair = voice_ifv_repair;
+			VocType slaves_free_sound = ini.Get_VocType(AUDIOVISUAL, "SlavesFreeSound", (VocType)SlavesFreeSound);
+			SlavesFreeSound = slaves_free_sound;
+			VocType slave_miner_deploy_sound = ini.Get_VocType(AUDIOVISUAL, "SlaveMinerDeploySound", (VocType)SlaveMinerDeploySound);
+			SlaveMinerDeploySound = slave_miner_deploy_sound;
+			VocType slave_miner_undeploy_sound = ini.Get_VocType(AUDIOVISUAL, "SlaveMinerUndeploySound", (VocType)SlaveMinerUndeploySound);
+			SlaveMinerUndeploySound = slave_miner_undeploy_sound;
+			VocType bunker_walls_up_sound = ini.Get_VocType(AUDIOVISUAL, "BunkerWallsUpSound", (VocType)BunkerWallsUpSound);
+			BunkerWallsUpSound = bunker_walls_up_sound;
+			VocType bunker_walls_down_sound = ini.Get_VocType(AUDIOVISUAL, "BunkerWallsDownSound", (VocType)BunkerWallsDownSound);
+			BunkerWallsDownSound = bunker_walls_down_sound;
+			VocType repair_bridge_sound = ini.Get_VocType(AUDIOVISUAL, "RepairBridgeSound", (VocType)RepairBridgeSound);
+			RepairBridgeSound = repair_bridge_sound;
+			VocType psychic_dominator_activate_sound = ini.Get_VocType(AUDIOVISUAL, "PsychicDominatorActivateSound", (VocType)PsychicDominatorActivateSound);
+			PsychicDominatorActivateSound = psychic_dominator_activate_sound;
+			VocType genetic_mutator_activate_sound = ini.Get_VocType(AUDIOVISUAL, "GeneticMutatorActivateSound", (VocType)GeneticMutatorActivateSound);
+			GeneticMutatorActivateSound = genetic_mutator_activate_sound;
+			VocType psychic_reveal_activate_sound = ini.Get_VocType(AUDIOVISUAL, "PsychicRevealActivateSound", (VocType)PsychicRevealActivateSound);
+			PsychicRevealActivateSound = psychic_reveal_activate_sound;
+			VocType master_mind_overload_death_sound = ini.Get_VocType(AUDIOVISUAL, "MasterMindOverloadDeathSound", (VocType)MasterMindOverloadDeathSound);
+			MasterMindOverloadDeathSound = master_mind_overload_death_sound;
+			VocType airstrike_abort_sound = ini.Get_VocType(AUDIOVISUAL, "AirstrikeAbortSound", (VocType)AirstrikeAbortSound);
+			AirstrikeAbortSound = airstrike_abort_sound;
+			VocType airstrike_attack_voice = ini.Get_VocType(AUDIOVISUAL, "AirstrikeAttackVoice", (VocType)AirstrikeAttackVoice);
+			AirstrikeAttackVoice = airstrike_attack_voice;
+			VocType mind_cleared_sound = ini.Get_VocType(AUDIOVISUAL, "MindClearedSound", (VocType)MindClearedSound);
+			MindClearedSound = mind_cleared_sound;
+			VocType enter_grinder_sound = ini.Get_VocType(AUDIOVISUAL, "EnterGrinderSound", (VocType)EnterGrinderSound);
+			EnterGrinderSound = enter_grinder_sound;
+			VocType leave_grinder_sound = ini.Get_VocType(AUDIOVISUAL, "LeaveGrinderSound", (VocType)LeaveGrinderSound);
+			LeaveGrinderSound = leave_grinder_sound;
+			VocType enter_bio_reactor_sound = ini.Get_VocType(AUDIOVISUAL, "EnterBioReactorSound", (VocType)EnterBioReactorSound);
+			EnterBioReactorSound = enter_bio_reactor_sound;
+			VocType leave_bio_reactor_sound = ini.Get_VocType(AUDIOVISUAL, "LeaveBioReactorSound", (VocType)LeaveBioReactorSound);
+			LeaveBioReactorSound = leave_bio_reactor_sound;
+			VocType activate_sound = ini.Get_VocType(AUDIOVISUAL, "ActivateSound", (VocType)ActivateSound);
+			ActivateSound = activate_sound;
+			VocType deactivate_sound = ini.Get_VocType(AUDIOVISUAL, "DeactivateSound", (VocType)DeactivateSound);
+			DeactivateSound = deactivate_sound;
+			VocType spy_plane_camera = ini.Get_VocType(AUDIOVISUAL, "SpyPlaneCamera", (VocType)SpyPlaneCamera);
+			SpyPlaneCamera = spy_plane_camera;
+			VocType lets_do_the_time_warp_out_again = ini.Get_VocType(AUDIOVISUAL, "LetsDoTheTimeWarpOutAgain", (VocType)LetsDoTheTimeWarpOutAgain);
+			LetsDoTheTimeWarpOutAgain = lets_do_the_time_warp_out_again;
+			VocType lets_do_the_time_warp_in_again = ini.Get_VocType(AUDIOVISUAL, "LetsDoTheTimeWarpInAgain", (VocType)LetsDoTheTimeWarpInAgain);
+			LetsDoTheTimeWarpInAgain = lets_do_the_time_warp_in_again;
+			VocType disk_laser_charge_up = ini.Get_VocType(AUDIOVISUAL, "DiskLaserChargeUp", (VocType)DiskLaserChargeUp);
+			DiskLaserChargeUp = disk_laser_charge_up;
+			SpyPlaneCameraFrames = ini.Get_Int(AUDIOVISUAL, "SpyPlaneCameraFrames", SpyPlaneCameraFrames);
+		}
 		VocType create_unit_sound = ini.Get_VocType(AUDIOVISUAL, "CreateUnitSound", (VocType)CreateUnitSound);
 		CreateUnitSound = create_unit_sound;
 		VocType create_infantry_sound = ini.Get_VocType(AUDIOVISUAL, "CreateInfantrySound", (VocType)CreateInfantrySound);
@@ -1232,7 +1273,7 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		GuardSound = guard_sound;
 		VocType scatter_sound = ini.Get_VocType(AUDIOVISUAL, "ScatterSound", ScatterSound);
 		ScatterSound = scatter_sound;
-		DeploySound = ini.Get_VocType(AUDIOVISUAL, "DeploySound", DeploySound);
+		if (!Edition::IsRA2()) DeploySound = ini.Get_VocType(AUDIOVISUAL, "DeploySound", DeploySound);
 		VocType storm_sound = ini.Get_VocType(AUDIOVISUAL, "StormSound", (VocType)StormSound);
 		StormSound = storm_sound;
 		LightningSounds = ini.Get_VocType_List(ini, AUDIOVISUAL, "LightningSounds", LightningSounds);
@@ -1288,16 +1329,18 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		LocalRadarColor = ini.Get_RGBClass(AUDIOVISUAL, "LocalRadarColor", LocalRadarColor);
 		LineTrailColorOverride = ini.Get_RGBClass(AUDIOVISUAL, "LineTrailColorOverride", LineTrailColorOverride);
 		ChronoBeamColor = ini.Get_RGBClass(AUDIOVISUAL, "ChronoBeamColor", ChronoBeamColor);
-		MagnaBeamColor = ini.Get_RGBClass(AUDIOVISUAL, "MagnaBeamColor", MagnaBeamColor);
+		if (!Edition::IsRA2()) MagnaBeamColor = ini.Get_RGBClass(AUDIOVISUAL, "MagnaBeamColor", MagnaBeamColor);
 		OreTwinkleChance = ini.Get_Int(AUDIOVISUAL, "OreTwinkleChance", OreTwinkleChance);
-		LaserTargetColor = ini.Get_Int(AUDIOVISUAL, "LaserTargetColor", LaserTargetColor);
-		IronCurtainColor = ini.Get_Int(AUDIOVISUAL, "IronCurtainColor", IronCurtainColor);
-		BerserkColor = ini.Get_Int(AUDIOVISUAL, "BerserkColor", BerserkColor);
-		ForceShieldColor = ini.Get_Int(AUDIOVISUAL, "ForceShieldColor", ForceShieldColor);
-		double const direct_rocking_coefficient = ini.Get_Float(AUDIOVISUAL, "DirectRockingCoefficient", DirectRockingCoefficient);
-		DirectRockingCoefficient = direct_rocking_coefficient;
-		double const fall_back_coefficient = ini.Get_Float(AUDIOVISUAL, "FallBackCoefficient", FallBackCoefficient);
-		FallBackCoefficient = fall_back_coefficient;
+		if (!Edition::IsRA2()) {
+			LaserTargetColor = ini.Get_Int(AUDIOVISUAL, "LaserTargetColor", LaserTargetColor);
+			IronCurtainColor = ini.Get_Int(AUDIOVISUAL, "IronCurtainColor", IronCurtainColor);
+			BerserkColor = ini.Get_Int(AUDIOVISUAL, "BerserkColor", BerserkColor);
+			ForceShieldColor = ini.Get_Int(AUDIOVISUAL, "ForceShieldColor", ForceShieldColor);
+			double const direct_rocking_coefficient = ini.Get_Float(AUDIOVISUAL, "DirectRockingCoefficient", DirectRockingCoefficient);
+			DirectRockingCoefficient = direct_rocking_coefficient;
+			double const fall_back_coefficient = ini.Get_Float(AUDIOVISUAL, "FallBackCoefficient", FallBackCoefficient);
+			FallBackCoefficient = fall_back_coefficient;
+		}
 		return(true);
 	}
 	return(false);
@@ -1318,7 +1361,7 @@ bool RulesClass::Crate_Rules(CCINIClass const & ini)
 		CrateRadius = ini.Get_Lepton(CRATERULES, "CrateRadius", CrateRadius);
 		CrateTime = ini.Get_Float(CRATERULES, "CrateRegen", CrateTime);
 		UnitCrateType = TGet_Class(ini, CRATERULES, "UnitCrateType", UnitCrateType);
-		SoloCrateMoney = ini.Get_Int(CRATERULES, "SoloCrateMoney", SoloCrateMoney);
+		SoloCrateMoney = ini.Get_Gameplay_Int(CRATERULES, "SoloCrateMoney", SoloCrateMoney);
 		SilverCrate = ini.Get_CrateType(CRATERULES, "SilverCrate", SilverCrate);
 		WoodCrate = ini.Get_CrateType(CRATERULES, "WoodCrate", WoodCrate);
 		WaterCrate = ini.Get_CrateType(CRATERULES, "WaterCrate", WaterCrate);
@@ -1332,10 +1375,10 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 {
 	static char const * const COMBATDAMAGE = "CombatDamage";
 	if (ini.Is_Present(COMBATDAMAGE)) {
-		AmmoCrateDamage = ini.Get_Int(COMBATDAMAGE, "AmmoCrateDamage", AmmoCrateDamage);
-		IonCannonDamage = ini.Get_Int(COMBATDAMAGE, "IonCannonDamage", IonCannonDamage);
+		AmmoCrateDamage = ini.Get_Gameplay_Int(COMBATDAMAGE, "AmmoCrateDamage", AmmoCrateDamage);
+		IonCannonDamage = ini.Get_Gameplay_Int(COMBATDAMAGE, "IonCannonDamage", IonCannonDamage);
 		RailgunDamageRadius = ini.Get_Int(COMBATDAMAGE, "RailgunDamageRadius", RailgunDamageRadius);
-		TiberiumExplosionDamage = ini.Get_Int(COMBATDAMAGE, "TiberiumExplosionDamage", TiberiumExplosionDamage);
+		TiberiumExplosionDamage = ini.Get_Gameplay_Int(COMBATDAMAGE, "TiberiumExplosionDamage", TiberiumExplosionDamage);
 		TiberiumStrength = ini.Get_Int(COMBATDAMAGE, "TiberiumStrength", TiberiumStrength);
 		Scorches = TGet_TypeList<SmudgeTypeClass>(ini, COMBATDAMAGE, "Scorches", Scorches);
 		Scorches1 = TGet_TypeList<SmudgeTypeClass>(ini, COMBATDAMAGE, "Scorches1", Scorches1);
@@ -1346,7 +1389,7 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		FlameDamage = TGet_Class(ini, COMBATDAMAGE, "FlameDamage", FlameDamage);
 		FlameDamage2 = TGet_Class(ini, COMBATDAMAGE, "FlameDamage2", FlameDamage2);
 		C4Warhead = TGet_Class(ini, COMBATDAMAGE, "C4Warhead", C4Warhead);
-		CrushWarhead = TGet_Class(ini, COMBATDAMAGE, "CrushWarhead", CrushWarhead);
+		if (!Edition::IsRA2()) CrushWarhead = TGet_Class(ini, COMBATDAMAGE, "CrushWarhead", CrushWarhead);
 		V3Warhead = TGet_Class(ini, COMBATDAMAGE, "V3Warhead", V3Warhead);
 		DMislWarhead = TGet_Class(ini, COMBATDAMAGE, "DMislWarhead", DMislWarhead);
 		{
@@ -1361,39 +1404,48 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 			DMislEliteWarhead = ini.Get_String(COMBATDAMAGE, "DMislEliteWarhead", "", name, sizeof(name))
 				? WarheadTypeClass::Find_Or_Make(name) : fallback;
 		}
-		CMislWarhead = TGet_Class(ini, COMBATDAMAGE, "CMislWarhead", CMislWarhead);
-		CMislEliteWarhead = TGet_Class(ini, COMBATDAMAGE, "CMislEliteWarhead", CMislWarhead);
+		if (!Edition::IsRA2()) {
+			CMislWarhead = TGet_Class(ini, COMBATDAMAGE, "CMislWarhead", CMislWarhead);
+			CMislEliteWarhead = TGet_Class(ini, COMBATDAMAGE, "CMislEliteWarhead", CMislWarhead);
+		}
 		IvanWarhead = TGet_Class(ini, COMBATDAMAGE, "IvanWarhead", IvanWarhead);
 		CanDetonateTimeBomb = ini.Get_Bool(COMBATDAMAGE, "CanDetonateTimeBomb", CanDetonateTimeBomb);
 		CanDetonateDeathBomb = ini.Get_Bool(COMBATDAMAGE, "CanDetonateDeathBomb", CanDetonateDeathBomb);
 		DeathWeapon = TGet_Class(ini, COMBATDAMAGE, "DeathWeapon", DeathWeapon);
-		IvanDamage = ini.Get_Int(COMBATDAMAGE, "IvanDamage", IvanDamage);
+		IvanDamage = ini.Get_Gameplay_Int(COMBATDAMAGE, "IvanDamage", IvanDamage);
 		IvanTimedDelay = ini.Get_Int(COMBATDAMAGE, "IvanTimedDelay", IvanTimedDelay);
 		BOMBCURS_SHP = (ShapeSet const *)FileSystem::LoadFile("BOMBCURS.SHP", false);
-		CHRONOSK_SHP = (ShapeSet const *)FileSystem::LoadFile("CHRONOSK.SHP", false);
+		CHRONOSK_SHP = Edition::IsRA2() ? nullptr : (ShapeSet const *)FileSystem::LoadFile("CHRONOSK.SHP", false);
 		IvanIconFlickerRate = ini.Get_Int(COMBATDAMAGE, "IvanIconFlickerRate", IvanIconFlickerRate);
 		IronCurtainDuration = ini.Get_Int(COMBATDAMAGE, "IronCurtainDuration", IronCurtainDuration);
-		PsychicRevealRadius = ini.Get_Int(COMBATDAMAGE, "PsychicRevealRadius", PsychicRevealRadius);
-		OccupyDamageMultiplier = ini.Get_Float(COMBATDAMAGE, "OccupyDamageMultiplier", OccupyDamageMultiplier);
-		OccupyROFMultiplier = ini.Get_Float(COMBATDAMAGE, "OccupyROFMultiplier", OccupyROFMultiplier);
-		OccupyWeaponRange = ini.Get_Int(COMBATDAMAGE, "OccupyWeaponRange", OccupyWeaponRange);
-		BunkerDamageMultiplier = ini.Get_Float(COMBATDAMAGE, "BunkerDamageMultiplier", BunkerDamageMultiplier);
-		BunkerROFMultiplier = ini.Get_Float(COMBATDAMAGE, "BunkerROFMultiplier", BunkerROFMultiplier);
-		BunkerWeaponRangeBonus = ini.Get_Int(COMBATDAMAGE, "BunkerWeaponRangeBonus", BunkerWeaponRangeBonus);
-		OpenToppedDamageMultiplier = ini.Get_Float(COMBATDAMAGE, "OpenToppedDamageMultiplier", OpenToppedDamageMultiplier);
-		OpenToppedRangeBonus = ini.Get_Int(COMBATDAMAGE, "OpenToppedRangeBonus", OpenToppedRangeBonus);
-		OpenToppedWarpDistance = ini.Get_Int(COMBATDAMAGE, "OpenToppedWarpDistance", OpenToppedWarpDistance);
-		OverloadCount = ini.Get_IntList(COMBATDAMAGE, "OverloadCount", OverloadCount);
-		OverloadDamage = ini.Get_IntList(COMBATDAMAGE, "OverloadDamage", OverloadDamage);
-		OverloadFrames = ini.Get_IntList(COMBATDAMAGE, "OverloadFrames", OverloadFrames);
-		MindControlAttackLineFrames = ini.Get_Int(COMBATDAMAGE, "MindControlAttackLineFrames", MindControlAttackLineFrames);
-		DrainAnimationType = TGet_Class(ini, COMBATDAMAGE, "DrainAnimationType", DrainAnimationType);
-		DrainMoneyFrameDelay = ini.Get_Int(COMBATDAMAGE, "DrainMoneyFrameDelay", DrainMoneyFrameDelay);
-		DrainMoneyAmount = ini.Get_Int(COMBATDAMAGE, "DrainMoneyAmount", DrainMoneyAmount);
-		FallingDamageMultiplier = ini.Get_Float(COMBATDAMAGE, "FallingDamageMultiplier", FallingDamageMultiplier);
-		CurrentStrengthDamage = ini.Get_Bool(COMBATDAMAGE, "CurrentStrengthDamage", CurrentStrengthDamage);
-		ControlledAnimationType = TGet_Class(ini, COMBATDAMAGE, "ControlledAnimationType", ControlledAnimationType);
-		PermaControlledAnimationType = TGet_Class(ini, COMBATDAMAGE, "PermaControlledAnimationType", PermaControlledAnimationType);
+		if (!Edition::IsRA2()) {
+			PsychicRevealRadius = ini.Get_Int(COMBATDAMAGE, "PsychicRevealRadius", PsychicRevealRadius);
+			OccupyDamageMultiplier = ini.Get_Float(COMBATDAMAGE, "OccupyDamageMultiplier", OccupyDamageMultiplier);
+			OccupyROFMultiplier = ini.Get_Float(COMBATDAMAGE, "OccupyROFMultiplier", OccupyROFMultiplier);
+			OccupyWeaponRange = ini.Get_Int(COMBATDAMAGE, "OccupyWeaponRange", OccupyWeaponRange);
+			BunkerDamageMultiplier = ini.Get_Float(COMBATDAMAGE, "BunkerDamageMultiplier", BunkerDamageMultiplier);
+			BunkerROFMultiplier = ini.Get_Float(COMBATDAMAGE, "BunkerROFMultiplier", BunkerROFMultiplier);
+			BunkerWeaponRangeBonus = ini.Get_Int(COMBATDAMAGE, "BunkerWeaponRangeBonus", BunkerWeaponRangeBonus);
+			OpenToppedDamageMultiplier = ini.Get_Float(COMBATDAMAGE, "OpenToppedDamageMultiplier", OpenToppedDamageMultiplier);
+			OpenToppedRangeBonus = ini.Get_Int(COMBATDAMAGE, "OpenToppedRangeBonus", OpenToppedRangeBonus);
+			OpenToppedWarpDistance = ini.Get_Int(COMBATDAMAGE, "OpenToppedWarpDistance", OpenToppedWarpDistance);
+			OverloadCount = ini.Get_IntList(COMBATDAMAGE, "OverloadCount", OverloadCount);
+			OverloadDamage = ini.Get_IntList(COMBATDAMAGE, "OverloadDamage", OverloadDamage);
+			OverloadFrames = ini.Get_IntList(COMBATDAMAGE, "OverloadFrames", OverloadFrames);
+			MindControlAttackLineFrames = ini.Get_Int(COMBATDAMAGE, "MindControlAttackLineFrames", MindControlAttackLineFrames);
+			DrainAnimationType = TGet_Class(ini, COMBATDAMAGE, "DrainAnimationType", DrainAnimationType);
+			DrainMoneyFrameDelay = ini.Get_Int(COMBATDAMAGE, "DrainMoneyFrameDelay", DrainMoneyFrameDelay);
+			DrainMoneyAmount = ini.Get_Int(COMBATDAMAGE, "DrainMoneyAmount", DrainMoneyAmount);
+			FallingDamageMultiplier = ini.Get_Float(COMBATDAMAGE, "FallingDamageMultiplier", FallingDamageMultiplier);
+			CurrentStrengthDamage = ini.Get_Bool(COMBATDAMAGE, "CurrentStrengthDamage", CurrentStrengthDamage);
+			ControlledAnimationType = TGet_Class(ini, COMBATDAMAGE, "ControlledAnimationType", ControlledAnimationType);
+			PermaControlledAnimationType = TGet_Class(ini, COMBATDAMAGE, "PermaControlledAnimationType", PermaControlledAnimationType);
+		}
+		if (Edition::IsRA2()) {
+			FirestormWarhead = TGet_Class(ini, COMBATDAMAGE, "FirestormWarhead", FirestormWarhead);
+			VeinholeWarhead = TGet_Class(ini, COMBATDAMAGE, "VeinholeWarhead", VeinholeWarhead);
+			DefaultFirestormExplosionSystem = TGet_Class(ini, COMBATDAMAGE, "DefaultFirestormExplosionSystem", DefaultFirestormExplosionSystem);
+		}
 		IonCannonWarhead = TGet_Class(ini, COMBATDAMAGE, "IonCannonWarhead", IonCannonWarhead);
 		DefaultLargeGreySmokeSystem = TGet_Class(ini, COMBATDAMAGE, "DefaultLargeGreySmokeSystem", DefaultLargeGreySmokeSystem);
 		DefaultSmallGreySmokeSystem = TGet_Class(ini, COMBATDAMAGE, "DefaultSmallGreySmokeSystem", DefaultSmallGreySmokeSystem);
@@ -1406,7 +1458,7 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		DefaultRepairParticleSystem = TGet_Class(ini, COMBATDAMAGE, "DefaultRepairParticleSystem", DefaultRepairParticleSystem);
 		IsBerzerkAllowed = ini.Get_Bool(COMBATDAMAGE, "BerzerkAllowed", IsBerzerkAllowed);
 		TurboBoost = ini.Get_Float(COMBATDAMAGE, "TurboBoost", TurboBoost);
-		AtomDamage = ini.Get_Int(COMBATDAMAGE, "AtomDamage", AtomDamage);
+		AtomDamage = ini.Get_Gameplay_Int(COMBATDAMAGE, "AtomDamage", AtomDamage);
 		BallisticScatter = ini.Get_Lepton(COMBATDAMAGE, "BallisticScatter", BallisticScatter);
 		BridgeStrength = ini.Get_Int(COMBATDAMAGE, "BridgeStrength", BridgeStrength);
 		C4Delay = ini.Get_Float(COMBATDAMAGE, "C4Delay", C4Delay);
@@ -1539,66 +1591,83 @@ bool RulesClass::Read_ColorAdd(CCINIClass const & ini)
 	return(false);
 }
 
+// 1.006 places these references in [AudioVisual]. Read that section
+// independently so a map can override it without a [General] section.
+void RulesClass::Read_Visual_Assets(CCINIClass const & ini, char const *section)
+{
+	DamageFireTypes = TGet_TypeList<AnimTypeClass>(ini, section, "DamageFireTypes", DamageFireTypes);
+	OreTwinkle = TGet_Class(ini, section, "OreTwinkle", OreTwinkle);
+	BarrelExplode = TGet_Class(ini, section, "BarrelExplode", BarrelExplode);
+	BarrelDebris = TGet_TypeList<VoxelAnimTypeClass>(ini, section, "BarrelDebris", BarrelDebris);
+	BarrelParticle = TGet_Class(ini, section, "BarrelParticle", BarrelParticle);
+	NukeTakeOff = TGet_Class(ini, section, "NukeTakeOff", NukeTakeOff);
+	Wake = TGet_Class(ini, section, "Wake", Wake);
+	DropPod = TGet_TypeList<AnimTypeClass>(ini, section, "DropPod", DropPod);
+	DeadBodies = TGet_TypeList<AnimTypeClass>(ini, section, "DeadBodies", DeadBodies);
+	MetallicDebris = TGet_TypeList<AnimTypeClass>(ini, section, "MetallicDebris", MetallicDebris);
+	BridgeExplosions = TGet_TypeList<AnimTypeClass>(ini, section, "BridgeExplosions", BridgeExplosions);
+	IonBlast = TGet_Class(ini, section, "IonBlast", IonBlast);
+	IonBeam = TGet_Class(ini, section, "IonBeam", IonBeam);
+	WeatherConClouds = TGet_TypeList<AnimTypeClass>(ini, section, "WeatherConClouds", WeatherConClouds);
+	WeatherConBolts = TGet_TypeList<AnimTypeClass>(ini, section, "WeatherConBolts", WeatherConBolts);
+	WeatherConBoltExplosion = TGet_Class(ini, section, "WeatherConBoltExplosion", WeatherConBoltExplosion);
+	if (!Edition::IsRA2()) {
+		DominatorWarhead = TGet_Class(ini, section, "DominatorWarhead", DominatorWarhead);
+		DominatorFirstAnim = TGet_Class(ini, section, "DominatorFirstAnim", DominatorFirstAnim);
+		DominatorSecondAnim = TGet_Class(ini, section, "DominatorSecondAnim", DominatorSecondAnim);
+		DominatorFireAtPercentage = ini.Get_Int(section, "DominatorFireAtPercentage", DominatorFireAtPercentage);
+		DominatorCaptureRange = ini.Get_Int(section, "DominatorCaptureRange", DominatorCaptureRange);
+		DominatorDamage = ini.Get_Gameplay_Int(section, "DominatorDamage", DominatorDamage);
+	}
+	ChronoPlacement = TGet_Class(ini, section, "ChronoPlacement", ChronoPlacement);
+	ChronoBeam = TGet_Class(ini, section, "ChronoBeam", ChronoBeam);
+	ChronoBlast = TGet_Class(ini, section, "ChronoBlast", ChronoBlast);
+	ChronoBlastDest = TGet_Class(ini, section, "ChronoBlastDest", ChronoBlastDest);
+	WarpIn = TGet_Class(ini, section, "WarpIn", WarpIn);
+	WarpOut = TGet_Class(ini, section, "WarpOut", WarpOut);
+	WarpAway = TGet_Class(ini, section, "WarpAway", WarpAway);
+	IronCurtainInvokeAnim = TGet_Class(ini, section, "IronCurtainInvokeAnim", IronCurtainInvokeAnim);
+	if (!Edition::IsRA2()) {
+		ForceShieldInvokeAnim = TGet_Class(ini, section, "ForceShieldInvokeAnim", ForceShieldInvokeAnim);
+	}
+	WeaponNullifyAnim = TGet_Class(ini, section, "WeaponNullifyAnim", WeaponNullifyAnim);
+	ChronoSparkle1 = TGet_Class(ini, section, "ChronoSparkle1", ChronoSparkle1);
+	InfantryExplode = TGet_Class(ini, section, "InfantryExplode", InfantryExplode);
+	FlamingInfantry = TGet_Class(ini, section, "FlamingInfantry", FlamingInfantry);
+	InfantryHeadPop = TGet_Class(ini, section, "InfantryHeadPop", InfantryHeadPop);
+	InfantryNuked = TGet_Class(ini, section, "InfantryNuked", InfantryNuked);
+	if (!Edition::IsRA2()) {
+		InfantryVirus = TGet_Class(ini, section, "InfantryVirus", InfantryVirus);
+		InfantryBrute = TGet_Class(ini, section, "InfantryBrute", InfantryBrute);
+		InfantryMutate = TGet_Class(ini, section, "InfantryMutate", InfantryMutate);
+	}
+	Behind = TGet_Class(ini, section, "Behind", Behind);
+	MoveFlash = TGet_Class(ini, section, "MoveFlash", MoveFlash);
+	Parachute = TGet_Class(ini, section, "Parachute", Parachute);
+	BombParachute = TGet_Class(ini, section, "BombParachute", BombParachute);
+	FlareAnim = TGet_Class(ini, section, "DropZoneAnim", FlareAnim);
+	EMPulseSparkles = TGet_Class(ini, section, "EMPulseSparkles", EMPulseSparkles);
+}
+
 // FUNCTION: GAMEMD 0x0066D530
 bool RulesClass::General(CCINIClass const & ini)
 {
 	static char const * const GENERAL = "General";
 	if (ini.Is_Present(GENERAL)) {
-		AIAirTargetingFix = ini.Get_Bool(GENERAL, "AIAirTargetingFix", AIAirTargetingFix);
-		DamageFireTypes = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "DamageFireTypes", DamageFireTypes);
-		OreTwinkle = TGet_Class(ini, GENERAL, "OreTwinkle", OreTwinkle);
-		BarrelExplode = TGet_Class(ini, GENERAL, "BarrelExplode", BarrelExplode);
-		BarrelDebris = TGet_TypeList<VoxelAnimTypeClass>(ini, GENERAL, "BarrelDebris", BarrelDebris);
-		BarrelParticle = TGet_Class(ini, GENERAL, "BarrelParticle", BarrelParticle);
-		NukeTakeOff = TGet_Class(ini, GENERAL, "NukeTakeOff", NukeTakeOff);
-		Wake = TGet_Class(ini, GENERAL, "Wake", Wake);
-		DropPod = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "DropPod", DropPod);
-		DeadBodies = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "DeadBodies", DeadBodies);
-		MetallicDebris = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "MetallicDebris", MetallicDebris);
-		BridgeExplosions = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "BridgeExplosions", BridgeExplosions);
-		IonBlast = TGet_Class(ini, GENERAL, "IonBlast", IonBlast);
-		IonBeam = TGet_Class(ini, GENERAL, "IonBeam", IonBeam);
-		WeatherConClouds = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "WeatherConClouds", WeatherConClouds);
-		WeatherConBolts = TGet_TypeList<AnimTypeClass>(ini, GENERAL, "WeatherConBolts", WeatherConBolts);
-		WeatherConBoltExplosion = TGet_Class(ini, GENERAL, "WeatherConBoltExplosion", WeatherConBoltExplosion);
-		DominatorWarhead = TGet_Class(ini, GENERAL, "DominatorWarhead", DominatorWarhead);
-		DominatorFirstAnim = TGet_Class(ini, GENERAL, "DominatorFirstAnim", DominatorFirstAnim);
-		DominatorSecondAnim = TGet_Class(ini, GENERAL, "DominatorSecondAnim", DominatorSecondAnim);
-		DominatorFireAtPercentage = ini.Get_Int(GENERAL, "DominatorFireAtPercentage", DominatorFireAtPercentage);
-		DominatorCaptureRange = ini.Get_Int(GENERAL, "DominatorCaptureRange", DominatorCaptureRange);
-		DominatorDamage = ini.Get_Int(GENERAL, "DominatorDamage", DominatorDamage);
-		ChronoPlacement = TGet_Class(ini, GENERAL, "ChronoPlacement", ChronoPlacement);
-		ChronoBeam = TGet_Class(ini, GENERAL, "ChronoBeam", ChronoBeam);
-		ChronoBlast = TGet_Class(ini, GENERAL, "ChronoBlast", ChronoBlast);
-		ChronoBlastDest = TGet_Class(ini, GENERAL, "ChronoBlastDest", ChronoBlastDest);
-		WarpIn = TGet_Class(ini, GENERAL, "WarpIn", WarpIn);
-		WarpOut = TGet_Class(ini, GENERAL, "WarpOut", WarpOut);
-		WarpAway = TGet_Class(ini, GENERAL, "WarpAway", WarpAway);
-		IronCurtainInvokeAnim = TGet_Class(ini, GENERAL, "IronCurtainInvokeAnim", IronCurtainInvokeAnim);
-		ForceShieldInvokeAnim = TGet_Class(ini, GENERAL, "ForceShieldInvokeAnim", ForceShieldInvokeAnim);
-		WeaponNullifyAnim = TGet_Class(ini, GENERAL, "WeaponNullifyAnim", WeaponNullifyAnim);
-		ChronoSparkle1 = TGet_Class(ini, GENERAL, "ChronoSparkle1", ChronoSparkle1);
-		InfantryExplode = TGet_Class(ini, GENERAL, "InfantryExplode", InfantryExplode);
-		FlamingInfantry = TGet_Class(ini, GENERAL, "FlamingInfantry", FlamingInfantry);
-		InfantryHeadPop = TGet_Class(ini, GENERAL, "InfantryHeadPop", InfantryHeadPop);
-		InfantryNuked = TGet_Class(ini, GENERAL, "InfantryNuked", InfantryNuked);
-		InfantryVirus = TGet_Class(ini, GENERAL, "InfantryVirus", InfantryVirus);
-		InfantryBrute = TGet_Class(ini, GENERAL, "InfantryBrute", InfantryBrute);
-		InfantryMutate = TGet_Class(ini, GENERAL, "InfantryMutate", InfantryMutate);
-		Behind = TGet_Class(ini, GENERAL, "Behind", Behind);
-		MoveFlash = TGet_Class(ini, GENERAL, "MoveFlash", MoveFlash);
-		Parachute = TGet_Class(ini, GENERAL, "Parachute", Parachute);
-		BombParachute = TGet_Class(ini, GENERAL, "BombParachute", BombParachute);
-		FlareAnim = TGet_Class(ini, GENERAL, "DropZoneAnim", FlareAnim);
-		EMPulseSparkles = TGet_Class(ini, GENERAL, "EMPulseSparkles", EMPulseSparkles);
+		if (!Edition::IsRA2()) {
+			AIAirTargetingFix = ini.Get_Bool(GENERAL, "AIAirTargetingFix", AIAirTargetingFix);
+			Read_Visual_Assets(ini, GENERAL);
+		}
 		LargeVisceroid = TGet_Class(ini, GENERAL, "LargeVisceroid", LargeVisceroid);
 		SmallVisceroid = TGet_Class(ini, GENERAL, "SmallVisceroid", SmallVisceroid);
 
 		TiberiumHeal = ini.Get_Float(GENERAL, "TiberiumHeal", TiberiumHeal);
-		SelfHealInfantryFrames = ini.Get_Int(GENERAL, "SelfHealInfantryFrames", SelfHealInfantryFrames);
-		SelfHealInfantryAmount = ini.Get_Int(GENERAL, "SelfHealInfantryAmount", SelfHealInfantryAmount);
-		SelfHealUnitFrames = ini.Get_Int(GENERAL, "SelfHealUnitFrames", SelfHealUnitFrames);
-		SelfHealUnitAmount = ini.Get_Int(GENERAL, "SelfHealUnitAmount", SelfHealUnitAmount);
+		if (!Edition::IsRA2()) {
+			SelfHealInfantryFrames = ini.Get_Int(GENERAL, "SelfHealInfantryFrames", SelfHealInfantryFrames);
+			SelfHealInfantryAmount = ini.Get_Int(GENERAL, "SelfHealInfantryAmount", SelfHealInfantryAmount);
+			SelfHealUnitFrames = ini.Get_Int(GENERAL, "SelfHealUnitFrames", SelfHealUnitFrames);
+			SelfHealUnitAmount = ini.Get_Int(GENERAL, "SelfHealUnitAmount", SelfHealUnitAmount);
+		}
 
 		PrerequisitePower = ini.Get_BuildingType_List(ini, GENERAL, "PrerequisitePower", PrerequisitePower);
 		PrerequisiteFactory = ini.Get_BuildingType_List(ini, GENERAL, "PrerequisiteFactory", PrerequisiteFactory);
@@ -1625,7 +1694,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		MissileSpeedVar = ini.Get_Float(GENERAL, "MissileSpeedVar", MissileSpeedVar);
 		DropPodWeapon = TGet_Class(ini, GENERAL, "DropPodWeapon", DropPodWeapon);
 		DropPodHeight = ini.Get_Int(GENERAL, "DropPodHeight", DropPodHeight);
-		DropPodSpeed = ini.Get_Int(GENERAL, "DropPodSpeed", DropPodSpeed);
+		DropPodSpeed = ini.Get_Gameplay_Int(GENERAL, "DropPodSpeed", DropPodSpeed);
 
 		DropPodAngle = ini.Get_Float(GENERAL, "DropPodAngle", DropPodAngle);
 		DropPodAngle = MIN(DropPodAngle, DEG_TO_RAD(67.5));
@@ -1673,21 +1742,37 @@ bool RulesClass::General(CCINIClass const & ini)
 		NodGateTwo = TGet_Class(ini, GENERAL, "NodGateTwo", NodGateTwo);
 		WallTower = TGet_Class(ini, GENERAL, "WallTower", WallTower);
 		Shipyard = TGet_TypeList<BuildingTypeClass>(ini, GENERAL, "Shipyard", Shipyard);
+		if (Edition::IsRA2()) {
+			GDIPowerTurbine = TGet_Class(ini, GENERAL, "GDIPowerTurbine", GDIPowerTurbine);
+			GDIFirestormGenerator = TGet_Class(ini, GENERAL, "GDIFirestormGenerator", GDIFirestormGenerator);
+			GDIHunterSeeker = TGet_Class(ini, GENERAL, "GDIHunterSeeker", GDIHunterSeeker);
+			NodHunterSeeker = TGet_Class(ini, GENERAL, "NodHunterSeeker", NodHunterSeeker);
+			DamageToFirestormDamageCoefficient = ini.Get_Float(GENERAL, "DamageToFirestormDamageCoefficient", DamageToFirestormDamageCoefficient);
+			HunterSeekerDetonateProximity = ini.Get_Int(GENERAL, "HunterSeekerDetonateProximity", HunterSeekerDetonateProximity);
+			HunterSeekerDescendProximity = ini.Get_Int(GENERAL, "HunterSeekerDescendProximity", HunterSeekerDescendProximity);
+			HunterSeekerDescentSpeed = ini.Get_Gameplay_Int(GENERAL, "HunterSeekerDescentSpeed", HunterSeekerDescentSpeed);
+			HunterSeekerAscentSpeed = ini.Get_Gameplay_Int(GENERAL, "HunterSeekerAscentSpeed", HunterSeekerAscentSpeed);
+			HunterSeekerEmergeSpeed = ini.Get_Gameplay_Int(GENERAL, "HunterSeekerEmergeSpeed", HunterSeekerEmergeSpeed);
+		}
 		GDIPowerPlant = TGet_Class(ini, GENERAL, "GDIPowerPlant", GDIPowerPlant);
 		NodRegularPower = TGet_Class(ini, GENERAL, "NodRegularPower", NodRegularPower);
 		NodAdvancedPower = TGet_Class(ini, GENERAL, "NodAdvancedPower", NodAdvancedPower);
-		ThirdPowerPlant = TGet_Class(ini, GENERAL, "ThirdPowerPlant", ThirdPowerPlant);
-		PrerequisiteProcAlternate = TGet_Class(ini, GENERAL, "PrerequisiteProcAlternate", PrerequisiteProcAlternate);
+		if (!Edition::IsRA2()) {
+			ThirdPowerPlant = TGet_Class(ini, GENERAL, "ThirdPowerPlant", ThirdPowerPlant);
+			PrerequisiteProcAlternate = TGet_Class(ini, GENERAL, "PrerequisiteProcAlternate", PrerequisiteProcAlternate);
+		}
 
 		BaseUnit = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "BaseUnit", BaseUnit);
 		HarvesterUnit = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "HarvesterUnit", HarvesterUnit);
 		PadAircraft = TGet_TypeList<AircraftTypeClass>(ini, GENERAL, "PadAircraft", PadAircraft);
 		Paratrooper = TGet_Class(ini, GENERAL, "Paratrooper", Paratrooper);
 
-		SecretInfantry = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "SecretInfantry", SecretInfantry);
-		SecretUnits = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "SecretUnits", SecretUnits);
-		SecretBuildings = TGet_TypeList<BuildingTypeClass>(ini, GENERAL, "SecretBuildings", SecretBuildings);
-		SecretSum = SecretInfantry.Count() + SecretUnits.Count() + SecretBuildings.Count();
+		if (!Edition::IsRA2()) {
+			SecretInfantry = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "SecretInfantry", SecretInfantry);
+			SecretUnits = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "SecretUnits", SecretUnits);
+			SecretBuildings = TGet_TypeList<BuildingTypeClass>(ini, GENERAL, "SecretBuildings", SecretBuildings);
+			SecretSum = SecretInfantry.Count() + SecretUnits.Count() + SecretBuildings.Count();
+		}
 		ChronoDelay = ini.Get_Int(GENERAL, "ChronoDelay", ChronoDelay);
 		ChronoReinfDelay = ini.Get_Int(GENERAL, "ChronoReinfDelay", ChronoReinfDelay);
 		ChronoDistanceFactor = ini.Get_Int(GENERAL, "ChronoDistanceFactor", ChronoDistanceFactor);
@@ -1696,7 +1781,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		ChronoRangeMinimum = ini.Get_Int(GENERAL, "ChronoRangeMinimum", ChronoRangeMinimum);
 		AlliedDisguise = TGet_Class(ini, GENERAL, "AlliedDisguise", AlliedDisguise);
 		SovietDisguise = TGet_Class(ini, GENERAL, "SovietDisguise", SovietDisguise);
-		ThirdDisguise = TGet_Class(ini, GENERAL, "ThirdDisguise", ThirdDisguise);
+		if (!Edition::IsRA2()) ThirdDisguise = TGet_Class(ini, GENERAL, "ThirdDisguise", ThirdDisguise);
 		SpyPowerBlackout = ini.Get_Int(GENERAL, "SpyPowerBlackout", SpyPowerBlackout);
 		SpyMoneyStealPercent = ini.Get_Float(GENERAL, "SpyMoneyStealPercent", SpyMoneyStealPercent);
 		AttackCursorOnDisguise = ini.Get_Bool(GENERAL, "AttackCursorOnDisguise", AttackCursorOnDisguise);
@@ -1706,7 +1791,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		Pilot = TGet_Class(ini, GENERAL, "Pilot", Pilot);
 		AlliedCrew = TGet_Class(ini, GENERAL, "AlliedCrew", AlliedCrew);
 		SovietCrew = TGet_Class(ini, GENERAL, "SovietCrew", SovietCrew);
-		ThirdCrew = TGet_Class(ini, GENERAL, "ThirdCrew", ThirdCrew);
+		if (!Edition::IsRA2()) ThirdCrew = TGet_Class(ini, GENERAL, "ThirdCrew", ThirdCrew);
 		IsCurleyShuffle = ini.Get_Bool(GENERAL, "CurleyShuffle", IsCurleyShuffle);
 		IsFineDifficulty = ini.Get_Bool(GENERAL, "FineDiffControl", IsFineDifficulty);
 		TeamDelays = ini.Get_IntList(GENERAL, "TeamDelays", TeamDelays);
@@ -1727,7 +1812,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		ChronoHarvTooFarDistance = ini.Get_Int(GENERAL, "ChronoHarvTooFarDistance", ChronoHarvTooFarDistance);
 		AlliedBaseDefenseCounts = ini.Get_IntList(GENERAL, "AlliedBaseDefenseCounts", AlliedBaseDefenseCounts);
 		SovietBaseDefenseCounts = ini.Get_IntList(GENERAL, "SovietBaseDefenseCounts", SovietBaseDefenseCounts);
-		ThirdBaseDefenseCounts = ini.Get_IntList(GENERAL, "ThirdBaseDefenseCounts", ThirdBaseDefenseCounts);
+		if (!Edition::IsRA2()) ThirdBaseDefenseCounts = ini.Get_IntList(GENERAL, "ThirdBaseDefenseCounts", ThirdBaseDefenseCounts);
 		AIPickWallDefensePercent = ini.Get_IntList(GENERAL, "AIPickWallDefensePercent", AIPickWallDefensePercent);
 		AIRestrictReplaceTime = ini.Get_Int(GENERAL, "AIRestrictReplaceTime", AIRestrictReplaceTime);
 		ThreatPerOccupant = ini.Get_Int(GENERAL, "ThreatPerOccupant", ThreatPerOccupant);
@@ -1740,27 +1825,37 @@ bool RulesClass::General(CCINIClass const & ini)
 		DisabledDisguiseDetectionPercent = ini.Get_IntList(GENERAL, "DisabledDisguiseDetectionPercent", DisabledDisguiseDetectionPercent);
 		AIAutoDeployFrameDelay = ini.Get_IntList(GENERAL, "AIAutoDeployFrameDelay", AIAutoDeployFrameDelay);
 		MaximumBuildingPlacementFailures = ini.Get_Int(GENERAL, "MaximumBuildingPlacementFailures", MaximumBuildingPlacementFailures);
-		TiberiumShortScan = ini.Get_Lepton(GENERAL, "TiberiumShortScan", TiberiumShortScan);
-		TiberiumLongScan = ini.Get_Lepton(GENERAL, "TiberiumLongScan", TiberiumLongScan);
-		SlaveMinerShortScan = ini.Get_Lepton(GENERAL, "SlaveMinerShortScan", SlaveMinerShortScan);
-		SlaveMinerSlaveScan = ini.Get_Lepton(GENERAL, "SlaveMinerSlaveScan", SlaveMinerSlaveScan);
-		SlaveMinerLongScan = ini.Get_Lepton(GENERAL, "SlaveMinerLongScan", SlaveMinerLongScan);
-		SlaveMinerScanCorrection = ini.Get_Lepton(GENERAL, "SlaveMinerScanCorrection", SlaveMinerScanCorrection);
-		SlaveMinerKickFrameDelay = ini.Get_Int(GENERAL, "SlaveMinerKickFrameDelay", SlaveMinerKickFrameDelay);
-		AISuperDefenseProbability = ini.Get_IntList(GENERAL, "AISuperDefenseProbability", AISuperDefenseProbability);
-		AISuperDefenseFrames = ini.Get_Int(GENERAL, "AISuperDefenseFrames", AISuperDefenseFrames);
-		AISuperDefenseDistance = ini.Get_Lepton(GENERAL, "AISuperDefenseDistance", AISuperDefenseDistance);
-		AICaptureNormal = ini.Get_IntList(GENERAL, "AICaptureNormal", AICaptureNormal);
-		AICaptureWounded = ini.Get_IntList(GENERAL, "AICaptureWounded", AICaptureWounded);
-		AICaptureLowPower = ini.Get_IntList(GENERAL, "AICaptureLowPower", AICaptureLowPower);
-		AICaptureLowMoney = ini.Get_IntList(GENERAL, "AICaptureLowMoney", AICaptureLowMoney);
-		AICaptureLowMoneyMark = ini.Get_Int(GENERAL, "AICaptureLowMoneyMark", AICaptureLowMoneyMark);
-		AICaptureWoundedMark = ini.Get_Float(GENERAL, "AICaptureWoundedMark", AICaptureWoundedMark);
+		if (!Edition::IsRA2()) {
+			TiberiumShortScan = ini.Get_Lepton(GENERAL, "TiberiumShortScan", TiberiumShortScan);
+			TiberiumLongScan = ini.Get_Lepton(GENERAL, "TiberiumLongScan", TiberiumLongScan);
+			SlaveMinerShortScan = ini.Get_Lepton(GENERAL, "SlaveMinerShortScan", SlaveMinerShortScan);
+			SlaveMinerSlaveScan = ini.Get_Lepton(GENERAL, "SlaveMinerSlaveScan", SlaveMinerSlaveScan);
+			SlaveMinerLongScan = ini.Get_Lepton(GENERAL, "SlaveMinerLongScan", SlaveMinerLongScan);
+			SlaveMinerScanCorrection = ini.Get_Lepton(GENERAL, "SlaveMinerScanCorrection", SlaveMinerScanCorrection);
+			SlaveMinerKickFrameDelay = ini.Get_Int(GENERAL, "SlaveMinerKickFrameDelay", SlaveMinerKickFrameDelay);
+			AISuperDefenseProbability = ini.Get_IntList(GENERAL, "AISuperDefenseProbability", AISuperDefenseProbability);
+			AISuperDefenseFrames = ini.Get_Int(GENERAL, "AISuperDefenseFrames", AISuperDefenseFrames);
+			AISuperDefenseDistance = ini.Get_Lepton(GENERAL, "AISuperDefenseDistance", AISuperDefenseDistance);
+			AICaptureNormal = ini.Get_IntList(GENERAL, "AICaptureNormal", AICaptureNormal);
+			AICaptureWounded = ini.Get_IntList(GENERAL, "AICaptureWounded", AICaptureWounded);
+			AICaptureLowPower = ini.Get_IntList(GENERAL, "AICaptureLowPower", AICaptureLowPower);
+			AICaptureLowMoney = ini.Get_IntList(GENERAL, "AICaptureLowMoney", AICaptureLowMoney);
+			AICaptureLowMoneyMark = ini.Get_Int(GENERAL, "AICaptureLowMoneyMark", AICaptureLowMoneyMark);
+			AICaptureWoundedMark = ini.Get_Float(GENERAL, "AICaptureWoundedMark", AICaptureWoundedMark);
+		}
 		MultiplayerAICreditMultipliers = ini.Get_IntList(GENERAL, "MultiplayerAICM", MultiplayerAICreditMultipliers);
 		AIVirtualPurifiers = ini.Get_IntList(GENERAL, "AIVirtualPurifiers", AIVirtualPurifiers);
-		AISlaveMinerNumber = ini.Get_IntList(GENERAL, "AISlaveMinerNumber", AISlaveMinerNumber);
-		HarvestersPerRefinery = ini.Get_IntList(GENERAL, "HarvestersPerRefinery", HarvestersPerRefinery);
-		AIExtraRefineries = ini.Get_IntList(GENERAL, "AIExtraRefineries", AIExtraRefineries);
+		if (!Edition::IsRA2()) AISlaveMinerNumber = ini.Get_IntList(GENERAL, "AISlaveMinerNumber", AISlaveMinerNumber);
+		if (Edition::IsRA2()) {
+			// 1.006 has one value, including when a map overrides the global rule.
+			const int previous = HarvestersPerRefinery.Count() ? HarvestersPerRefinery[0] : 2;
+			const int count = ini.Get_Int(GENERAL, "HarvestersPerRefinery", previous);
+			HarvestersPerRefinery.Clear();
+			for (int i = 0; i < DIFF_COUNT; ++i) HarvestersPerRefinery.Add(count);
+		} else {
+			HarvestersPerRefinery = ini.Get_IntList(GENERAL, "HarvestersPerRefinery", HarvestersPerRefinery);
+		}
+		if (!Edition::IsRA2()) AIExtraRefineries = ini.Get_IntList(GENERAL, "AIExtraRefineries", AIExtraRefineries);
 
 		AmerParaDropInf = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "AmerParaDropInf", AmerParaDropInf);
 		AmerParaDropNum = ini.Get_IntList(GENERAL, "AmerParaDropNum", AmerParaDropNum);
@@ -1768,13 +1863,15 @@ bool RulesClass::General(CCINIClass const & ini)
 		AllyParaDropNum = ini.Get_IntList(GENERAL, "AllyParaDropNum", AllyParaDropNum);
 		SovParaDropInf = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "SovParaDropInf", SovParaDropInf);
 		SovParaDropNum = ini.Get_IntList(GENERAL, "SovParaDropNum", SovParaDropNum);
-		YuriParaDropInf = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "YuriParaDropInf", YuriParaDropInf);
-		YuriParaDropNum = ini.Get_IntList(GENERAL, "YuriParaDropNum", YuriParaDropNum);
-		AnimToInfantry = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "AnimToInfantry", AnimToInfantry);
+		if (!Edition::IsRA2()) {
+			YuriParaDropInf = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "YuriParaDropInf", YuriParaDropInf);
+			YuriParaDropNum = ini.Get_IntList(GENERAL, "YuriParaDropNum", YuriParaDropNum);
+			AnimToInfantry = TGet_TypeList<InfantryTypeClass>(ini, GENERAL, "AnimToInfantry", AnimToInfantry);
+		}
 		AIIonCannonConYardValue = ini.Get_IntList(GENERAL, "AIIonCannonConYardValue", AIIonCannonConYardValue);
 		AIIonCannonWarFactoryValue = ini.Get_IntList(GENERAL, "AIIonCannonWarFactoryValue", AIIonCannonWarFactoryValue);
 		AIIonCannonPowerValue = ini.Get_IntList(GENERAL, "AIIonCannonPowerValue", AIIonCannonPowerValue);
-		AIIonCannonTechCenterValue = ini.Get_IntList(GENERAL, "AIIonCannonTechCenterValue", AIIonCannonTechCenterValue);
+		if (!Edition::IsRA2()) AIIonCannonTechCenterValue = ini.Get_IntList(GENERAL, "AIIonCannonTechCenterValue", AIIonCannonTechCenterValue);
 		AIIonCannonEngineerValue = ini.Get_IntList(GENERAL, "AIIonCannonEngineerValue", AIIonCannonEngineerValue);
 		AIIonCannonThiefValue = ini.Get_IntList(GENERAL, "AIIonCannonThiefValue", AIIonCannonThiefValue);
 		AIIonCannonHarvesterValue = ini.Get_IntList(GENERAL, "AIIonCannonHarvesterValue", AIIonCannonHarvesterValue);
@@ -1794,7 +1891,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		SurvivorFraction = ini.Get_Float(GENERAL, "SurvivorRate", SurvivorFraction);
 		AlliedSurvivorDivisor = ini.Get_Int(GENERAL, "AlliedSurvivorDivisor", AlliedSurvivorDivisor);
 		SovietSurvivorDivisor = ini.Get_Int(GENERAL, "SovietSurvivorDivisor", SovietSurvivorDivisor);
-		ThirdSurvivorDivisor = ini.Get_Int(GENERAL, "ThirdSurvivorDivisor", ThirdSurvivorDivisor);
+		if (!Edition::IsRA2()) ThirdSurvivorDivisor = ini.Get_Int(GENERAL, "ThirdSurvivorDivisor", ThirdSurvivorDivisor);
 		ReloadRate = ini.Get_Float(GENERAL, "ReloadRate", ReloadRate);
 		BuildupTime = ini.Get_Float(GENERAL, "BuildupTime", BuildupTime);
 		HarvesterDumpRate = ini.Get_Float(GENERAL, "HarvesterDumpRate", HarvesterDumpRate);
@@ -1818,7 +1915,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		LeptonsPerSightIncrease = ini.Get_Int(GENERAL, "LeptonsPerSightIncrease", LeptonsPerSightIncrease);
 		TiberiumTransmogrify = ini.Get_Int(GENERAL, "TiberiumTransmogrify", TiberiumTransmogrify);
 		LightningDeferment = ini.Get_Int(GENERAL, "LightningDeferment", LightningDeferment);
-		LightningDamage = ini.Get_Int(GENERAL, "LightningDamage", LightningDamage);
+		LightningDamage = ini.Get_Gameplay_Int(GENERAL, "LightningDamage", LightningDamage);
 		LightningStormDuration = ini.Get_Int(GENERAL, "LightningStormDuration", LightningStormDuration);
 		LightningHitDelay = ini.Get_Int(GENERAL, "LightningHitDelay", LightningHitDelay);
 		LightningScatterDelay = ini.Get_Int(GENERAL, "LightningScatterDelay", LightningScatterDelay);
@@ -1826,14 +1923,17 @@ bool RulesClass::General(CCINIClass const & ini)
 		LightningSeparation = ini.Get_Int(GENERAL, "LightningSeparation", LightningSeparation);
 		LightningWarhead = TGet_Class(ini, GENERAL, "LightningWarhead", LightningWarhead);
 		LightningPrintText = ini.Get_Bool(GENERAL, "LightningPrintText", LightningPrintText);
-		ForceShieldRadius = ini.Get_Int(GENERAL, "ForceShieldRadius", ForceShieldRadius);
-		ForceShieldDuration = ini.Get_Int(GENERAL, "ForceShieldDuration", ForceShieldDuration);
-		ForceShieldBlackoutDuration = ini.Get_Int(GENERAL, "ForceShieldBlackoutDuration", ForceShieldBlackoutDuration);
-		ForceShieldPlayFadeSoundTime = ini.Get_Int(GENERAL, "ForceShieldPlayFadeSoundTime", ForceShieldPlayFadeSoundTime);
-		MutateExplosion = ini.Get_Bool(GENERAL, "MutateExplosion", MutateExplosion);
+		if (!Edition::IsRA2()) {
+			ForceShieldRadius = ini.Get_Int(GENERAL, "ForceShieldRadius", ForceShieldRadius);
+			ForceShieldDuration = ini.Get_Int(GENERAL, "ForceShieldDuration", ForceShieldDuration);
+			ForceShieldBlackoutDuration = ini.Get_Int(GENERAL, "ForceShieldBlackoutDuration", ForceShieldBlackoutDuration);
+			ForceShieldPlayFadeSoundTime = ini.Get_Int(GENERAL, "ForceShieldPlayFadeSoundTime", ForceShieldPlayFadeSoundTime);
+			MutateExplosion = ini.Get_Bool(GENERAL, "MutateExplosion", MutateExplosion);
+		}
 		PrismType = TGet_Class(ini, GENERAL, "PrismType", PrismType);
 
-		PrismSupportModifier = int(ini.Get_Float(GENERAL, "PrismSupportModifier", PrismSupportModifier / 100.0) * 100.0);
+		const double prismDefault = Edition::IsRA2() ? PrismSupportModifier : PrismSupportModifier / 100.0;
+		PrismSupportModifier = RuleMath::ToInt(ini.Get_Float(GENERAL, "PrismSupportModifier", prismDefault) * 100.0);
 		PrismSupportMax = ini.Get_Int(GENERAL, "PrismSupportMax", PrismSupportMax);
 		PrismSupportDelay = ini.Get_Int(GENERAL, "PrismSupportDelay", PrismSupportDelay);
 		PrismSupportDuration = ini.Get_Int(GENERAL, "PrismSupportDuration", PrismSupportDuration);
@@ -1843,11 +1943,11 @@ bool RulesClass::General(CCINIClass const & ini)
 		V3Rocket.PitchInitial = ini.Get_Float(GENERAL, "V3RocketPitchInitial", V3Rocket.PitchInitial);
 		V3Rocket.PitchFinal = ini.Get_Float(GENERAL, "V3RocketPitchFinal", V3Rocket.PitchFinal);
 		V3Rocket.TurnRate = ini.Get_Float(GENERAL, "V3RocketTurnRate", V3Rocket.TurnRate);
-		V3Rocket.RaiseRate = ini.Get_Float(GENERAL, "V3RocketRaiseRate", V3Rocket.RaiseRate);
+		if (!Edition::IsRA2()) V3Rocket.RaiseRate = ini.Get_Float(GENERAL, "V3RocketRaiseRate", V3Rocket.RaiseRate);
 		V3Rocket.Acceleration = ini.Get_Float(GENERAL, "V3RocketAcceleration", V3Rocket.Acceleration);
 		V3Rocket.Altitude = ini.Get_Int(GENERAL, "V3RocketAltitude", V3Rocket.Altitude);
-		V3Rocket.Damage = ini.Get_Int(GENERAL, "V3RocketDamage", V3Rocket.Damage);
-		V3Rocket.EliteDamage = ini.Get_Int(GENERAL, "V3RocketEliteDamage", V3Rocket.EliteDamage);
+		V3Rocket.Damage = ini.Get_Gameplay_Int(GENERAL, "V3RocketDamage", V3Rocket.Damage);
+		V3Rocket.EliteDamage = ini.Get_Gameplay_Int(GENERAL, "V3RocketEliteDamage", V3Rocket.EliteDamage);
 		V3Rocket.BodyLength = ini.Get_Int(GENERAL, "V3RocketBodyLength", V3Rocket.BodyLength);
 		V3Rocket.LazyCurve = ini.Get_Bool(GENERAL, "V3RocketLazyCurve", V3Rocket.LazyCurve);
 		V3Rocket.Type = TGet_Class(ini, GENERAL, "V3RocketType", V3Rocket.Type);
@@ -1856,27 +1956,29 @@ bool RulesClass::General(CCINIClass const & ini)
 		DMisl.PitchInitial = ini.Get_Float(GENERAL, "DMislPitchInitial", DMisl.PitchInitial);
 		DMisl.PitchFinal = ini.Get_Float(GENERAL, "DMislPitchFinal", DMisl.PitchFinal);
 		DMisl.TurnRate = ini.Get_Float(GENERAL, "DMislTurnRate", DMisl.TurnRate);
-		DMisl.RaiseRate = ini.Get_Float(GENERAL, "DMislRaiseRate", DMisl.RaiseRate);
+		if (!Edition::IsRA2()) DMisl.RaiseRate = ini.Get_Float(GENERAL, "DMislRaiseRate", DMisl.RaiseRate);
 		DMisl.Acceleration = ini.Get_Float(GENERAL, "DMislAcceleration", DMisl.Acceleration);
 		DMisl.Altitude = ini.Get_Int(GENERAL, "DMislAltitude", DMisl.Altitude);
-		DMisl.Damage = ini.Get_Int(GENERAL, "DMislDamage", DMisl.Damage);
-		DMisl.EliteDamage = ini.Get_Int(GENERAL, "DMislEliteDamage", DMisl.EliteDamage);
+		DMisl.Damage = ini.Get_Gameplay_Int(GENERAL, "DMislDamage", DMisl.Damage);
+		DMisl.EliteDamage = ini.Get_Gameplay_Int(GENERAL, "DMislEliteDamage", DMisl.EliteDamage);
 		DMisl.BodyLength = ini.Get_Int(GENERAL, "DMislBodyLength", DMisl.BodyLength);
 		DMisl.LazyCurve = ini.Get_Bool(GENERAL, "DMislLazyCurve", DMisl.LazyCurve);
 		DMisl.Type = TGet_Class(ini, GENERAL, "DMislType", DMisl.Type);
-		CMisl.PauseFrames = ini.Get_Int(GENERAL, "CMislPauseFrames", CMisl.PauseFrames);
-		CMisl.TiltFrames = ini.Get_Int(GENERAL, "CMislTiltFrames", CMisl.TiltFrames);
-		CMisl.PitchInitial = ini.Get_Float(GENERAL, "CMislPitchInitial", CMisl.PitchInitial);
-		CMisl.PitchFinal = ini.Get_Float(GENERAL, "CMislPitchFinal", CMisl.PitchFinal);
-		CMisl.TurnRate = ini.Get_Float(GENERAL, "CMislTurnRate", CMisl.TurnRate);
-		CMisl.RaiseRate = ini.Get_Float(GENERAL, "CMislRaiseRate", CMisl.RaiseRate);
-		CMisl.Acceleration = ini.Get_Float(GENERAL, "CMislAcceleration", DMisl.Acceleration);
-		CMisl.Altitude = ini.Get_Int(GENERAL, "CMislAltitude", CMisl.Altitude);
-		CMisl.Damage = ini.Get_Int(GENERAL, "CMislDamage", CMisl.Damage);
-		CMisl.EliteDamage = ini.Get_Int(GENERAL, "CMislEliteDamage", CMisl.EliteDamage);
-		CMisl.BodyLength = ini.Get_Int(GENERAL, "CMislBodyLength", CMisl.BodyLength);
-		CMisl.LazyCurve = ini.Get_Bool(GENERAL, "CMislLazyCurve", CMisl.LazyCurve);
-		CMisl.Type = TGet_Class(ini, GENERAL, "CMislType", CMisl.Type);
+		if (!Edition::IsRA2()) {
+			CMisl.PauseFrames = ini.Get_Int(GENERAL, "CMislPauseFrames", CMisl.PauseFrames);
+			CMisl.TiltFrames = ini.Get_Int(GENERAL, "CMislTiltFrames", CMisl.TiltFrames);
+			CMisl.PitchInitial = ini.Get_Float(GENERAL, "CMislPitchInitial", CMisl.PitchInitial);
+			CMisl.PitchFinal = ini.Get_Float(GENERAL, "CMislPitchFinal", CMisl.PitchFinal);
+			CMisl.TurnRate = ini.Get_Float(GENERAL, "CMislTurnRate", CMisl.TurnRate);
+			CMisl.RaiseRate = ini.Get_Float(GENERAL, "CMislRaiseRate", CMisl.RaiseRate);
+			CMisl.Acceleration = ini.Get_Float(GENERAL, "CMislAcceleration", CMisl.Acceleration);
+			CMisl.Altitude = ini.Get_Int(GENERAL, "CMislAltitude", CMisl.Altitude);
+			CMisl.Damage = ini.Get_Gameplay_Int(GENERAL, "CMislDamage", CMisl.Damage);
+			CMisl.EliteDamage = ini.Get_Gameplay_Int(GENERAL, "CMislEliteDamage", CMisl.EliteDamage);
+			CMisl.BodyLength = ini.Get_Int(GENERAL, "CMislBodyLength", CMisl.BodyLength);
+			CMisl.LazyCurve = ini.Get_Bool(GENERAL, "CMislLazyCurve", CMisl.LazyCurve);
+			CMisl.Type = TGet_Class(ini, GENERAL, "CMislType", CMisl.Type);
+		}
 		ParadropRadius = ini.Get_Int(GENERAL, "ParadropRadius", ParadropRadius);
 		SpotlightMovementRadius = ini.Get_Int(GENERAL, "SpotlightMovementRadius", SpotlightMovementRadius);
 		SpotlightLocationRadius = ini.Get_Int(GENERAL, "SpotlightLocationRadius", SpotlightLocationRadius);
@@ -1917,13 +2019,15 @@ bool RulesClass::General(CCINIClass const & ini)
 		MaxVeinholeGrowth = ini.Get_Int(GENERAL, "MaxVeinholeGrowth", MaxVeinholeGrowth);
 		VeinholeGrowthRate = ini.Get_Int(GENERAL, "VeinholeGrowthRate", VeinholeGrowthRate);
 		VeinholeShrinkRate = ini.Get_Int(GENERAL, "VeinholeShrinkRate", VeinholeShrinkRate);
-		VeinDamage = ini.Get_Int(GENERAL, "VeinDamage", VeinDamage);
+		VeinDamage = ini.Get_Gameplay_Int(GENERAL, "VeinDamage", VeinDamage);
 		VeinholeTypeClass = TGet_Class(ini, GENERAL, "VeinholeTypeClass", VeinholeTypeClass);
 
 		DefaultMirageDisguises = TGet_TypeList<TerrainTypeClass>(ini, GENERAL, "DefaultMirageDisguises", DefaultMirageDisguises);
 		InfantryBlinkDisguiseTime = ini.Get_Int(GENERAL, "InfantryBlinkDisguiseTime", InfantryBlinkDisguiseTime);
-		EnemyInsignia = ini.Get_Bool(GENERAL, "EnemyInsignia", EnemyInsignia);
-		DisguiseBlinkingVisibility = DisguiseVisibility::Read(ini, GENERAL, DisguiseBlinkingVisibility);
+		if (!Edition::IsRA2()) {
+			EnemyInsignia = ini.Get_Bool(GENERAL, "EnemyInsignia", EnemyInsignia);
+			DisguiseBlinkingVisibility = DisguiseVisibility::Read(ini, GENERAL, DisguiseBlinkingVisibility);
+		}
 		MaximumQueuedObjects = ini.Get_Int(GENERAL, "MaximumQueuedObjects", MaximumQueuedObjects);
 
 		MaxWaypointPathLength = ini.Get_Int(GENERAL, "MaxWaypointPathLength", MaxWaypointPathLength);
@@ -1962,7 +2066,7 @@ bool RulesClass::MPlayer(CCINIClass const & ini)
 		HarvesterTruce = ini.Get_Bool(MPLAYER, "HarvesterTruce", HarvesterTruce);
 		MultiEngineer = ini.Get_Bool(MPLAYER, "MultiEngineer", MultiEngineer);
 		AlliesAllowed = ini.Get_Bool(MPLAYER, "AlliesAllowed", AlliesAllowed);
-		AllyChangeAllowed = ini.Get_Bool(MPLAYER, "AllyChangeAllowed", AllyChangeAllowed);
+		if (!Edition::IsRA2()) AllyChangeAllowed = ini.Get_Bool(MPLAYER, "AllyChangeAllowed", AllyChangeAllowed);
 		ShortGame = ini.Get_Bool(MPLAYER, "ShortGame", ShortGame);
 		SuperWeaponsAllowed = ini.Get_Bool(MPLAYER, "SuperWeaponsAllowed", SuperWeaponsAllowed);
 		BuildOffAlly = ini.Get_Bool(MPLAYER, "BuildOffAlly", BuildOffAlly);
@@ -2233,19 +2337,21 @@ bool RulesClass::AI(CCINIClass const & ini)
 			TypeList<BuildingTypeClass const *> const & parsed = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildWeapons", BuildWeapons);
 			BuildWeapons = parsed;
 		}
-		{
-			TypeList<BuildingTypeClass const *> const & parsed = TGet_TypeList<BuildingTypeClass>(ini, AI, "AlliedBaseDefenses", AlliedBaseDefenses);
-			AlliedBaseDefenses = parsed;
+		if (!Edition::IsRA2()) {
+			{
+				TypeList<BuildingTypeClass const *> const & parsed = TGet_TypeList<BuildingTypeClass>(ini, AI, "AlliedBaseDefenses", AlliedBaseDefenses);
+				AlliedBaseDefenses = parsed;
+			}
+			{
+				TypeList<BuildingTypeClass const *> const & parsed = TGet_TypeList<BuildingTypeClass>(ini, AI, "SovietBaseDefenses", SovietBaseDefenses);
+				SovietBaseDefenses = parsed;
+			}
+			{
+				TypeList<BuildingTypeClass const *> const & parsed = TGet_TypeList<BuildingTypeClass>(ini, AI, "ThirdBaseDefenses", ThirdBaseDefenses);
+				ThirdBaseDefenses = parsed;
+			}
+			AIForcePredictionFudge = ini.Get_IntList(AI, "AIForcePredictionFudge", AIForcePredictionFudge);
 		}
-		{
-			TypeList<BuildingTypeClass const *> const & parsed = TGet_TypeList<BuildingTypeClass>(ini, AI, "SovietBaseDefenses", SovietBaseDefenses);
-			SovietBaseDefenses = parsed;
-		}
-		{
-			TypeList<BuildingTypeClass const *> const & parsed = TGet_TypeList<BuildingTypeClass>(ini, AI, "ThirdBaseDefenses", ThirdBaseDefenses);
-			ThirdBaseDefenses = parsed;
-		}
-		AIForcePredictionFudge = ini.Get_IntList(AI, "AIForcePredictionFudge", AIForcePredictionFudge);
 		{
 			TypeList<BuildingTypeClass const *> const & parsed = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildDefense", BuildDefense);
 			BuildDefense = parsed;
@@ -2260,6 +2366,10 @@ bool RulesClass::AI(CCINIClass const & ini)
 		BuildNavalYard = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildNavalYard", BuildNavalYard);
 		BuildDummy = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildDummy", BuildDummy);
 		NeutralTechBuildings = TGet_TypeList<BuildingTypeClass>(ini, AI, "NeutralTechBuildings", NeutralTechBuildings);
+		if (Edition::IsRA2()) {
+			TiberiumShortScan = ini.Get_Lepton(AI, "TiberiumNearScan", TiberiumShortScan);
+			TiberiumLongScan = ini.Get_Lepton(AI, "TiberiumFarScan", TiberiumLongScan);
+		}
 		AttackInterval = ini.Get_Float(AI, "AttackInterval", AttackInterval);
 		AttackDelay = ini.Get_Float(AI, "AttackDelay", AttackDelay);
 		PatrolTime = ini.Get_Float(AI, "PatrolScan", PatrolTime);
@@ -2270,8 +2380,10 @@ bool RulesClass::AI(CCINIClass const & ini)
 		InfantryReserve = ini.Get_Int(AI, "InfantryReserve", InfantryReserve);
 		InfantryBaseMult = ini.Get_Int(AI, "InfantryBaseMult", InfantryBaseMult);
 		PowerSurplus = ini.Get_Int(AI, "PowerSurplus", PowerSurplus);
-		EnablePowerSurplus = ini.Get_Bool(AI, "EnablePowerSurplus", EnablePowerSurplus);
-		PowerSurplusScaleToDrainAmount = ini.Get_Int(AI, "PowerSurplus.ScaleToDrainAmount", PowerSurplusScaleToDrainAmount);
+		if (!Edition::IsRA2()) {
+			EnablePowerSurplus = ini.Get_Bool(AI, "EnablePowerSurplus", EnablePowerSurplus);
+			PowerSurplusScaleToDrainAmount = ini.Get_Int(AI, "PowerSurplus.ScaleToDrainAmount", PowerSurplusScaleToDrainAmount);
+		}
 		BaseSizeAdd = ini.Get_Int(AI, "BaseSizeAdd", BaseSizeAdd);
 		RefineryRatio = ini.Get_Float(AI, "RefineryRatio", RefineryRatio);
 		RefineryLimit = ini.Get_Int(AI, "RefineryLimit", RefineryLimit);
@@ -2324,7 +2436,7 @@ bool RulesClass::Powerups(CCINIClass const & ini)
 				char * token = strtok(buffer, ",");
 				if (token) {
 					strtrim(token);
-					::Powerups::Weights[crate] = atoi(token);
+					::Powerups::Weights[crate] = RuleMath::Decimal(token);
 				}
 				token = strtok(NULL, ",");
 				if (token) {
@@ -2343,7 +2455,8 @@ bool RulesClass::Powerups(CCINIClass const & ini)
 				token = strtok(NULL, ",");
 				if (token != NULL) {
 					if (strchr(token, '%') != NULL) {
-						::Powerups::Arguments[crate] = atof(token) * 0.01;
+						const double value = atof(token);
+						::Powerups::Arguments[crate] = Edition::IsRA2() ? value / 100.0 : value * 0.01;
 					} else {
 						strtrim(token);
 						::Powerups::Arguments[crate] = atof(token);
@@ -2407,7 +2520,7 @@ bool RulesClass::Jumpjet_Controls(CCINIClass const & ini)
 	static char const * const SECTION = "JumpjetControls";
 	if (ini.Is_Present(SECTION)) {
 		JumpjetTurnRate = ini.Get_Int(SECTION, "TurnRate", JumpjetTurnRate);
-		JumpjetSpeed = ini.Get_Int(SECTION, "Speed", JumpjetSpeed);
+		JumpjetSpeed = ini.Get_Gameplay_Int(SECTION, "Speed", JumpjetSpeed);
 		JumpjetClimb = ini.Get_Float(SECTION, "Climb", JumpjetClimb);
 		JumpjetCruiseHeight = ini.Get_Int(SECTION, "CruiseHeight", JumpjetCruiseHeight);
 		JumpjetAcceleration = ini.Get_Float(SECTION, "Acceleration", JumpjetAcceleration);
@@ -2544,6 +2657,7 @@ void RulesClass::Save(IStream * stream)
 	Scorches3.Save(stream);
 	Scorches4.Save(stream);
 	RepairBay.Save(stream);
+	HSBuilding.Save(stream);
 	Shipyard.Save(stream);
 	BuildConst.Save(stream);
 	BuildPower.Save(stream);
@@ -2657,6 +2771,7 @@ void RulesClass::Load(IStream * stream)
 	Scorches3.Clear();
 	Scorches4.Clear();
 	RepairBay.Clear();
+	HSBuilding.Clear();
 	Shipyard.Clear();
 	BuildConst.Clear();
 	BuildPower.Clear();
@@ -2758,6 +2873,7 @@ void RulesClass::Load(IStream * stream)
 	Scorches3.Load(stream);
 	Scorches4.Load(stream);
 	RepairBay.Load(stream);
+	HSBuilding.Load(stream);
 	Shipyard.Load(stream);
 	BuildConst.Load(stream);
 	BuildPower.Load(stream);
@@ -2914,6 +3030,18 @@ void RulesClass::Load(IStream * stream)
 	Swizzle_Pointer(&InfantryMutate);
 	Swizzle_Pointer(&Behind);
 	Swizzle_Pointer(&VeinAttack);
+	Swizzle_Pointer(&UnloadingHarvester);
+	Swizzle_Pointer(&GDIHunterSeeker);
+	Swizzle_Pointer(&NodHunterSeeker);
+	Swizzle_Pointer(&GDIPowerTurbine);
+	Swizzle_Pointer(&GDIFirestormGenerator);
+	Swizzle_Pointer(&FirestormWarhead);
+	Swizzle_Pointer(&VeinholeWarhead);
+	Swizzle_Pointer(&DefaultFirestormExplosionSystem);
+	Swizzle_Pointer(&FirestormActiveAnim);
+	Swizzle_Pointer(&FirestormIdleAnim);
+	Swizzle_Pointer(&FirestormAirAnim);
+	Swizzle_Pointer(&FirestormGroundAnim);
 	Swizzle_Pointer(&BarrelExplode);
 	Swizzle_Pointer(&BarrelParticle);
 	Swizzle_Pointer(&DropPodPuff);
@@ -2925,7 +3053,7 @@ void RulesClass::Load(IStream * stream)
 	Swizzle_Pointer(&WaterCrateImg);
 
 	BOMBCURS_SHP = (ShapeSet const *)FileSystem::LoadFile("BOMBCURS.SHP", false);
-	CHRONOSK_SHP = (ShapeSet const *)FileSystem::LoadFile("CHRONOSK.SHP", false);
+	CHRONOSK_SHP = Edition::IsRA2() ? nullptr : (ShapeSet const *)FileSystem::LoadFile("CHRONOSK.SHP", false);
 
 #define SWIZZLE_LIST(list) \
 	do { \
@@ -2952,6 +3080,7 @@ void RulesClass::Load(IStream * stream)
 	SWIZZLE_LIST(SecretUnits);
 	SWIZZLE_LIST(SecretBuildings);
 	SWIZZLE_LIST(RepairBay);
+	SWIZZLE_LIST(HSBuilding);
 	SWIZZLE_LIST(Shipyard);
 	SWIZZLE_LIST(BuildConst);
 	SWIZZLE_LIST(BuildPower);
@@ -3015,6 +3144,18 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == LargeVisceroid) LargeVisceroid = NULL;
 	if (target == SmallVisceroid) SmallVisceroid = NULL;
 	if (target == VeinAttack) VeinAttack = NULL;
+	if (target == UnloadingHarvester) UnloadingHarvester = NULL;
+	if (target == GDIHunterSeeker) GDIHunterSeeker = NULL;
+	if (target == NodHunterSeeker) NodHunterSeeker = NULL;
+	if (target == GDIPowerTurbine) GDIPowerTurbine = NULL;
+	if (target == GDIFirestormGenerator) GDIFirestormGenerator = NULL;
+	if (target == FirestormWarhead) FirestormWarhead = NULL;
+	if (target == VeinholeWarhead) VeinholeWarhead = NULL;
+	if (target == DefaultFirestormExplosionSystem) DefaultFirestormExplosionSystem = NULL;
+	if (target == FirestormActiveAnim) FirestormActiveAnim = NULL;
+	if (target == FirestormIdleAnim) FirestormIdleAnim = NULL;
+	if (target == FirestormAirAnim) FirestormAirAnim = NULL;
+	if (target == FirestormGroundAnim) FirestormGroundAnim = NULL;
 	if (target == Wake) Wake = NULL;
 	if (target == OreTwinkle) OreTwinkle = NULL;
 	if (target == FlamingInfantry) FlamingInfantry = NULL;
@@ -3033,7 +3174,7 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == MutateExplosionWarhead) MutateExplosionWarhead = NULL;
 	if (target == EMPulseWarhead) EMPulseWarhead = NULL;
 	if (target == C4Warhead) C4Warhead = NULL;
-	if (target == CrushWarhead) C4Warhead = NULL;
+	if (target == CrushWarhead) CrushWarhead = NULL;
 	if (target == V3Warhead) V3Warhead = NULL;
 	if (target == DMislWarhead) DMislWarhead = NULL;
 	if (target == V3EliteWarhead) V3EliteWarhead = NULL;
@@ -3071,6 +3212,9 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == SmallFire) SmallFire = NULL;
 	if (target == LargeFire) LargeFire = NULL;
 	if (target == FlareAnim) FlareAnim = NULL;
+	if (target == WoodCrateImg) WoodCrateImg = NULL;
+	if (target == CrateImg) CrateImg = NULL;
+	if (target == WaterCrateImg) WaterCrateImg = NULL;
 	if (target == UnitCrateType) UnitCrateType = NULL;
 	if (target == Paratrooper) Paratrooper = NULL;
 	if (target == AlliedDisguise) AlliedDisguise = NULL;
@@ -3087,11 +3231,12 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == NodGateOne) NodGateOne = NULL;
 	if (target == NodGateTwo) NodGateTwo = NULL;
 	if (target == WallTower) WallTower = NULL;
+	if (target == PrismType) PrismType = NULL;
 	if (target == GDIPowerPlant) GDIPowerPlant = NULL;
 	if (target == NodRegularPower) NodRegularPower = NULL;
 	if (target == NodAdvancedPower) NodAdvancedPower = NULL;
 	if (target == ThirdPowerPlant) ThirdPowerPlant = NULL;
-	if (target == PrerequisiteProcAlternate) ThirdPowerPlant = NULL;
+	if (target == PrerequisiteProcAlternate) PrerequisiteProcAlternate = NULL;
 	if (target == NukeProjectile) NukeProjectile = NULL;
 	if (target == NukeDown) NukeDown = NULL;
 	if (target == EMPulseProjectile) EMPulseProjectile = NULL;
@@ -3119,7 +3264,9 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == LightningWarhead) LightningWarhead = NULL;
 	if (target == DominatorWarhead) DominatorWarhead = NULL;
 	if (target == RadSiteWarhead) RadSiteWarhead = NULL;
-	BarrelDebris.Delete((VoxelAnimTypeClass const *)target);
+	// Debris lists may repeat a type to increase its selection weight.
+	while (BarrelDebris.Delete((VoxelAnimTypeClass const *)target)) {}
+	while (ExplosiveVoxelDebris.Delete((VoxelAnimTypeClass const *)target)) {}
 	OnFire.Delete((AnimTypeClass const *)target);
 	TreeFire.Delete((AnimTypeClass const *)target);
 	SplashList.Delete((AnimTypeClass const *)target);
@@ -3135,6 +3282,7 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	SecretUnits.Delete((UnitTypeClass const *)target);
 	SecretBuildings.Delete((BuildingTypeClass const *)target);
 	RepairBay.Delete((BuildingTypeClass const *)target);
+	HSBuilding.Delete((BuildingTypeClass const *)target);
 	Shipyard.Delete((BuildingTypeClass const *)target);
 	BuildConst.Delete((BuildingTypeClass const *)target);
 	BuildPower.Delete((BuildingTypeClass const *)target);
@@ -3247,7 +3395,7 @@ int Coop_Camp_Unique_ID(void)
 {
 	if (!CoopCampLoaded) {
 		CCINIClass ini;
-		CCFileClass file("CoopCampMD.ini");
+		CCFileClass file(Edition::Select("CoopCamp.ini", "CoopCampMD.ini"));
 		if (ini.Load(file, false, false)) {
 			CoopCampUniqueID = ini.Get_Unique_ID();
 		}
@@ -3288,7 +3436,7 @@ int RulesClass::Get_AI_Unique_ID(void)
 void RulesClass::Load_Art_INI(void)
 {
 	ArtINI.Clear();
-	CCFileClass art("ARTMD.INI");
+	CCFileClass art(Edition::Select("ART.INI", "ARTMD.INI"));
 	ArtINI.Load(art, false, false);
 }
 

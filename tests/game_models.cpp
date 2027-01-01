@@ -15,6 +15,11 @@
 #include "motlib.h"
 #include "dbgprint.h"
 #include "globals.h"
+#include "game_edition.h"
+#include "credits.h"
+#include "house.h"
+#include "scenario.h"
+#include "sidebar.h"
 #include "../src/isospan.h"
 #include <cstdio>
 #include <cstring>
@@ -23,9 +28,31 @@
 extern PlanningNodeClass *PlanningHoverNode;
 extern PlanningNodeClass *PlanningSelectedNode;
 extern int PlanningRejectedHoverAddress;
+extern HouseClass *ObserverHouse;
 void __fastcall Planning_Update_Hover(PlanningNodeClass *node);
 
 namespace GameTest {
+
+static bool Check_Observer_HUD()
+{
+	if (!PlayerPtr || !Scen) return false;
+	auto *const saved = ObserverHouse;
+	const int credits = PlayerPtr->Available_Money();
+	CreditClass counter;
+	ObserverHouse = nullptr;
+	counter.AI(true);
+	bool ok = !SidebarClass::Show_Observer_Sidebar() && counter.Current == (credits < 0 ? 0 : credits);
+	ObserverHouse = PlayerPtr;
+	const int before = Scen->ElapsedTimer() / TIMER_SECOND;
+	counter.AI(true);
+	const int after = Scen->ElapsedTimer() / TIMER_SECOND;
+	ok = ok && SidebarClass::Show_Observer_Sidebar() == !Edition::IsRA2();
+	ok = ok && (Edition::IsRA2() ? counter.Current == (credits < 0 ? 0 : credits) :
+		counter.Current >= before && counter.Current <= after);
+	ObserverHouse = saved;
+	DebugString("TEST observer HUD %s\n", ok ? "passed" : "failed");
+	return ok;
+}
 
 static bool Check_Planning_Hover()
 {
@@ -182,7 +209,8 @@ bool Validate_Models()
 		}
 	}
 	DebugString("TEST models %d motions %d tiles %d records %d failures %d\n", models, animations, tiles, records, failures);
-	return models && animations && tiles && records && !failures && Check_Deploy_Weapon() && Check_Planning_Hover();
+	return models && animations && tiles && records && !failures && Check_Observer_HUD() &&
+		Check_Deploy_Weapon() && Check_Planning_Hover();
 }
 
 }

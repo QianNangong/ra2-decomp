@@ -51,6 +51,7 @@
 #include "windlg.h"
 #include "winfix.h"
 #include "data.h"
+#include "resources/edition_resources.h"
 #include <conio.h>
 #include "globals.h"
 #include "geometry.h"
@@ -148,7 +149,8 @@ int Exception_Dialog(void)
 				retval = DialogBoxIndirectParam(ProgramInstance, dialogt, MainWindow, Exception_Proc, 0);
 			} else {
 				DebugString("Resource not found\n");
-				retval = DialogBoxParam(ProgramInstance, MAKEINTRESOURCE(IDD_EXCEPTION_SIMPLE), MainWindow, Exception_Proc, 0);
+				retval = DialogBoxParam(ProgramInstance, EditionResources::Dialog(ProgramInstance,
+					MAKEINTRESOURCE(IDD_EXCEPTION_SIMPLE)), MainWindow, Exception_Proc, 0);
 			}
 			ShowCursor(FALSE);
 			break;

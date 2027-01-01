@@ -1,11 +1,12 @@
 # 现代化改造与游戏修复
 
-本分支保留《尤里的复仇》1.001 的资源、规则、操作和战斗节奏。原项目的二进制研究记录见[项目历史](docs/PLAN.md)。这里的改动以游戏行为为依据，开发和验证方式见[构建指南](MODERN.md)。
+本分支分别保留《红色警戒 2》1.006 和《尤里的复仇》1.001 的资源、规则、操作和战斗节奏。原项目的二进制研究记录见[项目历史](docs/PLAN.md)。这里的改动以游戏行为为依据，开发和验证方式见[构建指南](MODERN.md)。
 
 ## 修改范围
 
 | 玩家遇到的问题 | 修复记录 |
 | --- | --- |
+| 两版的规则、阵营、采矿、建造、AI、触发器和作战区别 | [1.006 玩法对照](PORT-RA2-GAMEPLAY.md) |
 | 画面颜色、视频首帧、菜单转场、弹窗、选图和焦点 | [显示与界面](PORT-FIXES-UI.md) |
 | 登船、桥面占用、移动倍率、部署、跳跃喷气和飞机返航 | [移动与飞行](PORT-FIXES-MOVEMENT.md) |
 | 读档后对象引用和任务状态错误，异常文件和写入失败 | [存档与触发器](PORT-FIXES-SAVE.md) |
@@ -26,7 +27,7 @@
 
 - 原有独立汇编与内联汇编改为 C/C++，用[运算和解码测试](tests/portable_kernels.cpp)、[像素测试](tests/display.cpp)与[实机资源检查](tests/game_models.cpp)验证。显示像素使用 32 位，索引色资源、深度、遮罩与亮度按各自含义处理。Direct2D 的窗口与设备资源由窗口线程管理。
 - [本地文件和 MIX](src/ccfile.cpp)优先于备用介质。启动器与启动光盘检查可以单独启用。必需文件缺失时可以重试或取消。MIX 读取在进程内使用 [Blowfish](src/blowfish.cpp)，参照 [Phobos 原有实现](https://github.com/Phobos-developers/Phobos/tree/34989b89e98b7f20b80d896488457899657335cf/src/Blowfish)。[兼容性测试](tests/blowfish_compat.cpp)覆盖已知输入输出和读写分块。
-- 存档与网络均要求当前版本。用户界面与文件位置沿用原有流程。完整说明见[保存格式](PORT-FIXES-SAVE.md)与[联机协议](PORT-FIXES-LAN.md)。
+- 存档与网络都校验版本和游戏模式。保留两版各自的存读界面和命名方式，存档与进度分开放在 `Saves\RA2` 和 `Saves\YR`。完整说明见[保存格式](PORT-FIXES-SAVE.md)与[联机协议](PORT-FIXES-LAN.md)。
 
 ## 如何验证
 

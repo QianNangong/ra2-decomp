@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "diskswap.h"
 #include "assert.h"
 #include "cdfile.h"
@@ -33,7 +34,11 @@ DiskID DiskSwap::Get_Disk_ID(int cd_drive, int timeout)
 				(DWORD *)&filename_length, (DWORD *)&misc_dword,
 				(char *)NULL, (DWORD)0))
 		  {
-			if (!stricmp("YR1",volume_name)) {
+			if (Edition::IsRA2()) {
+				// 1.006 names the volumes RA1 .. RA8 and numbers them from zero.
+				if (!_strnicmp(volume_name, "RA", 2) && volume_name[2] >= '1' &&
+					volume_name[2] <= '8' && !volume_name[3]) index = volume_name[2] - '1';
+			} else if (!stricmp("YR1", volume_name)) {
 				index = DISK_FIRESTORM;
 			}
 			break;
@@ -54,7 +59,8 @@ DiskID DiskSwap::Get_Disk_ID(int cd_drive, int timeout)
 	if (index > -1) {
 		int count = 0;
 		for (;;) {
-			wsprintf(buffer, "%c:\\YR1.dsk", cd);
+			if (Edition::IsRA2()) sprintf_s(buffer, "%c:\\RA%d.dsk", cd, index + 1);
+			else sprintf_s(buffer, "%c:\\YR1.dsk", cd);
 			HANDLE handle = CreateFile(buffer, GENERIC_READ, FILE_SHARE_READ,NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 			if (handle != INVALID_HANDLE_VALUE)
 			{
@@ -81,7 +87,7 @@ bool DiskSwap::Force_Available(DiskID disk)
 
 	if (disk == DISK_LOCAL) return(true);
 
-	if (disk >= DISK_FIRST) disk = DISK_FIRESTORM;
+	if (!Edition::IsRA2() && disk >= DISK_FIRST) disk = DISK_FIRESTORM;
 
 	int current_drive = CDFileClass::Get_CD_Drive();
 	int cd_current = DiskSwap::Get_Disk_ID(current_drive, 1*TIMER_SECOND);

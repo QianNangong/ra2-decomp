@@ -2,12 +2,15 @@
 // Copyright 2026 ra2-decomp contributors
 // Linked only by the smoke-test target, never by the production executable.
 #include "always.h"
+#include "game_edition.h"
 #include "game_driver.h"
 #include "d2d_display.h"
 #include "win.h"
 #include "windlg.h"
 #include "msgloop.h"
-#include "../src/resources/resource_ids.h"
+#include "../src/resources/edition_resources.h"
+#include "../src/resources/wol_controls.h"
+#include "../src/resources/ra2_shell.h"
 #include <wincodec.h>
 #include <wrl/client.h>
 #pragma comment(lib, "windowscodecs.lib")
@@ -126,6 +129,21 @@ void __cdecl DebugStringNoPrefix(const char *format, ...)
 	DebugString(format);
 }
 
+// Test only the address filter. Do not read settings or launch the browser.
+static bool Check_WOL_Links()
+{
+	const char *valid[] = {"http://example.invalid", "HTTPS://example.invalid:8443/ladder?q=a%20b", "https://[::1]/"};
+	const char *invalid[] = {
+		nullptr, "", "https://", "http:///local", "https://?page", "file:///C:/page", "C:\\page",
+		"\\\\server\\page", "http://C:/page", "http://user@example.invalid", "http://example.invalid:65536/",
+		"https://example.invalid/a b", "https://example.invalid/\"b", "https://example.invalid/'b",
+		"https://example.invalid/\n", "https://example.invalid/\x01", "https://example.invalid/\x7f"
+	};
+	for (auto url : valid) if (!WOLControls::IsWebLink(url)) return false;
+	for (auto url : invalid) if (WOLControls::IsWebLink(url)) return false;
+	return true;
+}
+
 bool Start_Game_Tests()
 {
 	log_file = CreateFileA("smoke.log", GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
@@ -141,6 +159,25 @@ bool Start_Game_Tests()
 		Trace("Please run this test with tools/modern/smoke.py.\n");
 		return false;
 	}
+	// Exercise the actual PE lookup for an unchanged dialog, a relocated
+	// template and a dialog that was renumbered between releases.
+	auto check_dialog = [](int id, int ra2, int yr) {
+		auto module = GetModuleHandleA(nullptr);
+		auto name = EditionResources::Dialog(module, MAKEINTRESOURCEA(id));
+		return name == MAKEINTRESOURCEA(Edition::IsRA2() ? ra2 : yr) && FindResourceA(module, name, RT_DIALOG);
+	};
+	if (!check_dialog(IDD_TEMPLATE, 198, 198) || !check_dialog(IDD_MAIN_MENU, 226, 10226) ||
+		!check_dialog(IDD_WOL_CONNECTING, 300, 304) ||
+		!check_dialog(IDD_WOL_CUSTOM_MATCH, 275, 10275) || !check_dialog(IDD_WOL_MYINFO, 276, 10276) ||
+		WOLControls::ClanButton(IDD_WOL_CUSTOM_MATCH) != (Edition::IsRA2() ? 1368 : 1672) ||
+		WOLControls::ClanButton(IDD_WOL_MYINFO) != 1672) {
+		Trace("TEST dialog lookup failed\n");
+		return false;
+	}
+	if (!Check_WOL_Links()) {
+		Trace("TEST WOL link filter failed\n");
+		return false;
+	}
 	// Never switch the user's desktop. Ordinary game windows run on this one.
 	auto timer = CreateThread(nullptr, 0, Timeout_Diagnostics, nullptr, 0, nullptr);
 	if (timer) CloseHandle(timer);
@@ -148,7 +185,27 @@ bool Start_Game_Tests()
 	GameTest::Load = strstr(GetCommandLineA(), "-test-load") != nullptr;
 	GameTest::RandomMap = strstr(GetCommandLineA(), "-test-random") != nullptr;
 	GameTest::Skirmish = GameTest::RandomMap || strstr(GetCommandLineA(), "-test-skirmish") != nullptr;
+	GameTest::CampaignRun = strstr(GetCommandLineA(), "-test-progression") != nullptr;
+	GameTest::ReloadAutosaves = GameTest::CampaignRun && strstr(GetCommandLineA(), "-test-reload-autosaves");
+	GameTest::Tutorial = strstr(GetCommandLineA(), "-test-tutorial") != nullptr;
 	GameTest::Soviet = strstr(GetCommandLineA(), "-test-soviet") != nullptr;
+	constexpr char opponent_switch[] = "-test-opponent=";
+	for (int i = 1; i < __argc; ++i) {
+		if (!strncmp(__argv[i], opponent_switch, sizeof(opponent_switch) - 1))
+			GameTest::Opponent = __argv[i] + sizeof(opponent_switch) - 1;
+	}
+	GameTest::Endurance = strstr(GetCommandLineA(), "-test-endurance") != nullptr;
+	if (GameTest::Endurance && GameTest::Save) {
+		extern int CustomSeed;
+		constexpr char seed_option[] = "-test-seed=";
+		for (int i = 1; i < __argc; ++i) {
+			if (strncmp(__argv[i], seed_option, sizeof(seed_option) - 1)) continue;
+			char *end = nullptr;
+			const long long seed = strtoll(__argv[i] + sizeof(seed_option) - 1, &end, 10);
+			if (*end || !seed || seed < INT_MIN || seed > INT_MAX) return false;
+			CustomSeed = static_cast<int>(seed);
+		}
+	}
 	GameTest::Extended = strstr(GetCommandLineA(), "-test-extended") != nullptr;
 	GameTest::DeleteSave = strstr(GetCommandLineA(), "-test-delete") != nullptr;
 	GameTest::Menus = GameTest::DeleteSave || GameTest::RandomMap || strstr(GetCommandLineA(), "-test-menus") != nullptr;
@@ -187,6 +244,9 @@ void GameTest::Menu_Event(const char *event, int id, int step)
 	// Save_File blocks immediately after displaying the progress notice.
 	// Capture the first fully painted frame while that dialog still exists.
 	if (DeleteSave && id == IDD_MSGBOX_1 && !strcmp(event, "ready")) Capture(L"save-progress.png");
+	if (!strcmp(event, "title-loop")) TitleLooped = true;
+	if (!strcmp(event, "ready")) ReadyDialog = id;
+	else if (!strcmp(event, "create") || !strcmp(event, "out")) ReadyDialog = 0;
 	if (Menus) Menu_Record(event, id, step, 0, 0, 0, 0);
 }
 
@@ -225,8 +285,8 @@ void GameTest::Capture(const wchar_t *file)
 namespace {
 // Check the submitted RGB image as well as control geometry. A popup
 // can be centered while its text is clipped or the old save list shows
-// through. The Allied menu renders text in pure yellow on darker art.
-bool Check_Mission_Prompt(const Pixel32 *data, int width, int height, int stride, bool progress)
+// through. The campaign menus render gold text on darker art.
+bool Check_Mission_Prompt(const Pixel32 *data, int width, int height, int stride)
 {
 	HWND dialog = WS_Top_Window();
 	RECT panel{}, text{};
@@ -234,7 +294,7 @@ bool Check_Mission_Prompt(const Pixel32 *data, int width, int height, int stride
 		!GetWindowRect(GetDlgItem(dialog, IDC_MSGBOX_TEXT), &text)) return false;
 	MapWindowPoints(nullptr, MainWindow, reinterpret_cast<POINT *>(&panel), 2);
 	MapWindowPoints(nullptr, MainWindow, reinterpret_cast<POINT *>(&text), 2);
-	int first_x = width, first_y = height, last_x = 0, last_y = 0;
+	int first_x = width, first_y = height;
 	int outside = 0, letters = 0;
 	for (int y = 0; y < height; ++y) {
 		const auto row = data + y * (stride / sizeof(Pixel32));
@@ -244,30 +304,78 @@ bool Check_Mission_Prompt(const Pixel32 *data, int width, int height, int stride
 			if (x < text.left || x >= text.right || y < text.top || y >= text.bottom) continue;
 			++letters;
 			if (x < first_x) first_x = x;
-			if (x > last_x) last_x = x;
 			if (y < first_y) first_y = y;
-			if (y > last_y) last_y = y;
 		}
 	}
-	const int dx = (first_x + last_x + 1 - width) / 2;
-	const int dy = (first_y + last_y + 1 - height) / 2;
-	DebugString("TEST popup %ls text offset=%d,%d gold=%d outside=%d\n", capture_file, dx, dy, letters, outside);
-	return letters > 20 && outside < 20 && abs(dx) <= 12 && (!progress || abs(dy) <= 12);
+	const int dx = first_x - text.left, dy = first_y - text.top;
+	DebugString("TEST popup %ls text inset=%d,%d gold=%d outside=%d\n", capture_file, dx, dy, letters, outside);
+	return letters > 20 && outside < 20 && dx <= 12 && dy <= 12;
+}
+
+// Check the actual pixels in each inset of the fixed score artwork, without
+// deriving the expected positions from the dialog or its control rectangles.
+bool Check_Mission_Score(const Pixel32 *data, int width, int height, int stride)
+{
+	const auto frame = RA2Shell::Layout(width, height);
+	if (frame.x < 0 || frame.y < 0 || frame.height < 400) return false;
+	const int left = (width - 640) / 2;
+	auto row_y = [&](int y) {
+		// The small frame keeps a 30-pixel command bar at the bottom.
+		return frame.y + (frame.Shortfall() ? MulDiv(y, frame.height - 30, 450) : y);
+	};
+	static constexpr struct {
+		const char *name;
+		int x0, y0, x1, y1;
+		bool centered;
+	} fields[] = {
+		{"rank",       43,   8, 428,  31, false},
+		{"message",    43,  32, 428, 104, false},
+		{"kills",      43, 105, 210, 128, false},
+		{"count",     216, 105, 427, 128, false},
+		{"par label",  80, 372, 215, 399, true},
+		{"par",        80, 400, 215, 427, true},
+		{"time label",256, 372, 390, 399, true},
+		{"time",      256, 400, 390, 427, true},
+	};
+	bool valid = true;
+	for (const auto &field : fields) {
+		int pixels = 0, first = field.x1, last = field.x0;
+		const int bottom = row_y(field.y1);
+		for (int y = row_y(field.y0); y < bottom; ++y) {
+			const auto line = data + y * (stride / sizeof(Pixel32)) + left;
+			for (int x = field.x0; x < field.x1; ++x) {
+				// Recently revealed digits can be lighter than pure yellow.
+				const auto p = line[x];
+				if (((p >> 16) & 255) < 200 || ((p >> 8) & 255) < 200 || (p & 255) > 64) continue;
+				if (x < first) first = x;
+				if (x > last) last = x;
+				++pixels;
+			}
+		}
+		const int offset = (first + last + 1 - field.x0 - field.x1) / 2;
+		if (pixels < 10 || (field.centered && abs(offset) > 9)) {
+			DebugString("TEST score %ls field %s gold=%d offset=%d\n", capture_file, field.name, pixels, offset);
+			valid = false;
+		}
+	}
+	return valid;
 }
 }
 
 void GameTest::Present(const Pixel32 *data, int width, int height, int stride)
 {
-	if (Menus && width == 800 && height == 600) {
+	const auto frame = RA2Shell::Layout(width, height);
+	const int panel = frame.width - 168;
+	if (Menus && frame.x >= 0 && frame.y >= 0) {
 		unsigned left = 0, right = 0, lit = 0, gold = 0;
-		for (int y = 15; y < 562; y += 5) {
-			const auto row = data + y * (stride / sizeof(Pixel32));
-			for (int x = 15; x < 617; x += 5) {
+		for (int y = 15; y < frame.height - 38; y += 5) {
+			const auto row = data + (y + frame.y) * (stride / sizeof(Pixel32)) + frame.x;
+			for (int x = 15; x < panel - 15; x += 5) {
 				const unsigned pixel = row[x] & 0xffffff;
 				left = left * 16777619u ^ pixel;
 				if (pixel & 0xe0e0e0) ++lit;
 			}
-			for (int x = 650; x < 785; ++x) {
+			for (int x = panel + 18; x < frame.width - 15; ++x) {
 				const unsigned pixel = row[x] & 0xffffff;
 				right = right * 16777619u ^ pixel;
 				if (pixel == 0xffff00) ++gold;
@@ -280,14 +388,14 @@ void GameTest::Present(const Pixel32 *data, int width, int height, int stride)
 		auto is = [](const wchar_t *name) { return wcscmp(capture_file, name) == 0; };
 		if (DeleteSave && (is(L"save-overwrite.png") || is(L"save-progress.png") || is(L"save-notice.png") ||
 			is(L"delete-confirm.png") || is(L"delete-confirm-again.png") || is(L"delete-last-confirm.png"))) {
-			if (Check_Mission_Prompt(data, width, height, stride, is(L"save-progress.png")))
+			if (Check_Mission_Prompt(data, width, height, stride))
 				Trace("TEST popup text visible without background controls\n");
 		}
 		auto count = [&](int left, int top, int right, int bottom, Pixel32 color = 0xffff00) {
 			unsigned pixels = 0;
-			if (width != 800 || height != 600) return pixels;
+			if (left < 0 || top < 0 || right > frame.width || bottom > frame.height) return pixels;
 			for (int y = top; y < bottom; ++y) {
-				const auto line = data + y * (stride / sizeof(Pixel32));
+				const auto line = data + (y + frame.y) * (stride / sizeof(Pixel32)) + frame.x;
 				for (int x = left; x < right; ++x) {
 					if ((line[x] & 0xffffff) == color) ++pixels;
 				}
@@ -296,16 +404,24 @@ void GameTest::Present(const Pixel32 *data, int width, int height, int stride)
 		};
 		// Inspect the submitted frame before any hover can invalidate controls.
 		// Checking the HWND state alone misses a blank or misplaced dialog.
-		if (is(L"menu.png") || is(L"single.png")) {
-			if (count(640, 200, 800, 600) > 100) Trace("TEST menu rendered with gold text\n");
+		if (!wcsncmp(capture_file, L"score-", 6)) {
+			Trace(Check_Mission_Score(data, width, height, stride)
+				? "TEST score all eight fields drawn\n" : "TEST score fields misplaced\n");
+		} else if (is(L"menu.png") || is(L"single.png")) {
+			if (count(panel + 13, 160, frame.width, frame.height) > 100) Trace("TEST menu rendered with gold text\n");
 		} else if (is(L"map-first.png") || is(L"map-returned.png")) {
-			if (count(114, 126, 310, 250) > 50 && count(336, 126, 515, 470) > 200 &&
-				count(645, 200, 790, 575) > 100) Trace("TEST map lists and buttons drawn\n");
+			const int cx = panel / 2, cy = frame.height / 2;
+			if (count(cx - 212, cy - 174, cx - 6, cy - 50) > 50 &&
+				count(cx + 20, cy - 174, cx + 199, cy + 170) > 200 &&
+				count(panel + 13, 200, frame.width - 10, frame.height - 25) > 100) Trace("TEST map lists and buttons drawn\n");
 		} else if (is(L"lobby-first.png") || is(L"skirmish.png") || is(L"skirmish-returned.png") ||
 			is(L"map-cancel.png") || is(L"map-accepted.png")) {
-			if (count(220, 55, 277, 109, 0xffffff) > 40) Trace("TEST lobby flags drawn\n");
-			if (count(50, 30, 590, 110) > 100 && count(70, 282, 535, 393) > 100 &&
-				count(645, 242, 790, 575) > 100) Trace("TEST lobby settings and buttons drawn\n");
+			const int cx = panel / 2, cy = frame.height / 2;
+			const int flag = cx - (Edition::IsRA2() ? 23 : 96);
+			const int flag_y = frame.Shortfall() ? 6 : cy - (Edition::IsRA2() ? 225 : 245);
+			if (count(flag, flag_y, flag + 57, flag_y + 54, 0xffffff) > 40) Trace("TEST lobby flags drawn\n");
+			if (count(30, 15, panel - 20, cy - 110) > 100 && count(40, cy - 18, panel - 40, cy + 125) > 100 &&
+				count(panel + 13, 210, frame.width - 10, frame.height - 25) > 100) Trace("TEST lobby settings and buttons drawn\n");
 		}
 	}
 	static bool seen = false;

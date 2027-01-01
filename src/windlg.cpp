@@ -7,6 +7,7 @@
 #include "windlg.h"
 #include "arraylist.h"
 #include "data.h"
+#include "resources/edition_resources.h"
 #include "globals.h"
 #include "init.h"
 #include "msgloop.h"
@@ -282,7 +283,8 @@ BOOL Get_Dialog_Resolution(unsigned short template_id, BOOL (__stdcall *dialog_p
 	HWND window;
 	tagRECT rcl;
 
-	window = CreateDialogParam(ProgramInstance, (LPCSTR)template_id, 0, dialog_proc, 0);
+	window = CreateDialogParam(ProgramInstance, EditionResources::Dialog(ProgramInstance,
+		MAKEINTRESOURCE(template_id)), 0, dialog_proc, 0);
 	GetClientRect(window, &rcl);
 	DestroyWindow(window);
 	pt.x = rcl.right;

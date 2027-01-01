@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "globals.h"
 #include "rocket.h"
@@ -140,6 +141,7 @@ double RocketLocomotionClass::Pitch_To_Target(void)
 	int dz = diff.Z;
 	double flat = fastmath::sqrt((double)(dx * dx + dy * dy));
 	if (flat > 0.0) {
+		if (Edition::IsRA2()) return fastmath::atan(double(dz / float(flat)));
 		double pitch = fastmath::atan((double)dz / flat);
 		return(pitch);
 	}
@@ -361,22 +363,27 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 void RocketLocomotionClass::Detonate(void)
 {
 	AircraftTracker.Remove(LinkedTo);
+	// 1.006 checks the surviving launcher's rank at impact. A V3 or
+	// Dreadnought can gain a promotion while a rocket is in flight.
+	const bool elite = Edition::IsRA2()
+		? LinkedTo->SpawnOwner && LinkedTo->SpawnOwner->Veterancy.Is_Elite()
+		: IsElite;
 	AircraftTypeClass const * type = ((AircraftClass *)LinkedTo)->Class;
 	RocketStruct const * data;
 	WarheadTypeClass const * warhead;
 	if (type == Rule->V3Rocket.Type) {
 		data = &Rule->V3Rocket;
-		warhead = IsElite ? Rule->V3EliteWarhead : Rule->V3Warhead;
+		warhead = elite ? Rule->V3EliteWarhead : Rule->V3Warhead;
 	} else if (type == Rule->CMisl.Type) {
 		data = &Rule->CMisl;
-		warhead = IsElite ? Rule->CMislEliteWarhead : Rule->CMislWarhead;
+		warhead = elite ? Rule->CMislEliteWarhead : Rule->CMislWarhead;
 	} else {
 		data = &Rule->DMisl;
-		warhead = IsElite ? Rule->DMislEliteWarhead : Rule->DMislWarhead;
+		warhead = elite ? Rule->DMislEliteWarhead : Rule->DMislWarhead;
 	}
 	Coord coord = Position_At(data->BodyLength);
 	Cell cell = coord;
-	int damage = IsElite ? data->EliteDamage : data->Damage;
+	int damage = elite ? data->EliteDamage : data->Damage;
 	new AnimClass(Combat_Anim(damage, warhead, Map[cell].Land_Type(), coord), coord, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(coord), false);
 	Combat_Lighting(coord, damage, warhead);
 	Explosion_Damage(coord, damage, LinkedTo, warhead, true, NULL);

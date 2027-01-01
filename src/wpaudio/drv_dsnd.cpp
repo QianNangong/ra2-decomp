@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "auddsnd.h"
+#include "dsound_focus.h"
 #include "dbgprint.h"
 #include "win.h"
 #include <mmsystem.h>
@@ -1023,17 +1024,9 @@ void AudioLoseFocus(void)
 // FUNCTION: GAMEMD 0x0040A950
 void AudioRegainFocus(void)
 {
-	if (AUD_primary_buffer) {
-		DWORD status;
-
-		AUD_primary_buffer->GetStatus(&status);
-		if (status & DSBSTATUS_BUFFERLOST) {
-			AUD_primary_buffer->Restore();
-		}
-		if (!(status & DSBSTATUS_PLAYING)) {
-			AUD_primary_buffer->Play(0, 0, DSBPLAY_LOOPING);
-		}
-	}
+	if (!AUD_primary_buffer) return;
+	const HRESULT result = AudioFocus::ResumePrimary(*AUD_primary_buffer);
+	if (FAILED(result)) DebugString("DirectSound primary resume failed (0x%08lx)\n", result);
 }
 
 // FUNCTION: GAMEMD 0x0040A9A0

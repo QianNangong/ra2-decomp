@@ -111,7 +111,7 @@ bool ParticleTypeClass::Read_INI(CCINIClass & ini)
 		MaxDC = ini.Get_Int(IniName, "MaxDC", MaxDC);
 		MaxEC = ini.Get_Int(IniName, "MaxEC", MaxEC);
 
-		Damage = ini.Get_Int(IniName, "Damage", Damage);
+		Damage = ini.Get_Gameplay_Int(IniName, "Damage", Damage);
 		Warhead = TGet_Class(ini, IniName, "Warhead", Warhead);
 
 		StartFrame = ini.Get_Int(IniName, "StartFrame", StartFrame);

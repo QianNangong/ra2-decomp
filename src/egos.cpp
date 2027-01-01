@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "egos.h"
 #include "_keyboar.h"
 #include "_palette.h"
@@ -180,7 +181,7 @@ void Show_Who_Was_Responsible (void)
 
 	LogicalSurface = AlternateSurface;
 
-	CCFileClass creditsfile ("CREDITSMD.TXT");
+	CCFileClass creditsfile (Edition::Select("CREDITS.TXT", "CREDITSMD.TXT"));
 	if ( !creditsfile.Is_Available()) return;
 	char *credits = new char [creditsfile.Size()+1];
 	creditsfile.Read (credits, creditsfile.Size());

@@ -83,7 +83,7 @@ _EXPORTS = {
         OleUninitialize
     """,
     'oleaut32': 'RegisterActiveObject RevokeActiveObject SysAllocString VarUI4FromStr',
-    'shell32': 'FindExecutableA',
+    'shell32': 'FindExecutableA ShellExecuteA',
     'user32': """
         AdjustWindowRect AdjustWindowRectEx BeginPaint BringWindowToTop CallWindowProcA CharNextA
         CharToOemBuffA CheckDlgButton ChildWindowFromPointEx ClientToScreen CloseWindow
@@ -96,7 +96,7 @@ _EXPORTS = {
         GetTopWindow GetUpdateRect GetWindow GetWindowContextHelpId GetWindowLongA GetWindowRect
         GetWindowThreadProcessId IntersectRect InvalidateRect IsChild IsDialogMessageA
         IsDlgButtonChecked IsIconic IsProcessDPIAware IsRectEmpty IsWindow IsWindowEnabled
-        IsWindowVisible KillTimer LoadCursorA LoadIconA LockWindowUpdate LogicalToPhysicalPoint
+        IsWindowVisible KillTimer LoadCursorA LoadIconA LoadImageA LockWindowUpdate LogicalToPhysicalPoint
         MapVirtualKeyA MapWindowPoints MessageBoxA MessageBoxIndirectA MessageBoxW MonitorFromWindow
         MoveWindow MsgWaitForMultipleObjectsEx OffsetRect PeekMessageA PhysicalToLogicalPoint
         PostMessageA PostQuitMessage PtInRect RedrawWindow RegisterClassA RegisterClassW RegisterHotKey

@@ -9,6 +9,11 @@
 #include <vector>
 
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
+#include "theater.hh"
+#include "display_viewport.h"
+#include "../src/resources/ra2_shell.h"
 #include "getcpu.h"
 #include "lcw.h"
 #include "lcwblock.h"
@@ -24,6 +29,7 @@
 #include "../src/pixelops.h"
 #include "../src/voxelspan.h"
 #include "../src/vqalib/vqadim.h"
+#include "../src/wpaudio/dsound_focus.h"
 
 using Byte = unsigned char;
 extern "C" {
@@ -43,6 +49,31 @@ extern "C" {
 	std::fprintf(stderr, "Failed at %s(%d): %s\n", __FILE__, __LINE__, #expr); \
 	std::exit(1); \
 } } while (false)
+
+static void Rule_Arithmetic_Tests()
+{
+	using namespace RuleMath;
+	CHECK(ToInt(-32.75) == -32 && ToInt(32.75) == 32);
+	CHECK(ToInt(-2147483649.75) == INT_MAX && ToInt(2147483648.0) == INT_MIN);
+	CHECK(ToInt(-4294901760.25) == 65536 && ToInt(4294967297.875) == 1);
+	CHECK(ToInt(0x1p63) == 0 && ToInt(-0x1p63) == 0 && ToInt(-0x1p65) == 0);
+	CHECK(ToInt((std::numeric_limits<double>::quiet_NaN)()) == 0);
+	CHECK(Decimal(" -4294901760") == 65536 && Decimal("-20") == -20);
+	CHECK(Decimal("+4294967297") == 1 && Decimal("2147483648") == INT_MIN);
+	CHECK(Add(INT_MAX, 1) == INT_MIN && Multiply(INT_MAX, -2) == 2);
+	CHECK(ProjectileDamage(256, -1) == -1);
+	CHECK(ProjectileDamage(257, -1) == -2);
+	CHECK(ProjectileDamage(256, -16777216 + 1000000) == 1000000);
+	CHECK(ProjectileDamage(256, 8388608) == -8388608);
+	CHECK(PrismMultiplier(-200, 1) == 42949416 && PrismMultiplier(50, 2) == 512);
+	CHECK(Movement::Step(16, -268435440.0) == 256);
+	CHECK(Movement::Step(16, -0.5) == 0);
+	CHECK(Add(ToInt(16.0 * -268435440.0), INT_MAX) == INT_MIN + 255);
+	CHECK(Movement::Flight_Step(64, 0.5, -67108860.0) == 128);
+	CHECK(Movement::Flight_Step(64, 0.6, -67108860.0) == 153);
+	CHECK(Movement::Flight_Step(64, 1.0, -67108860.0) == 256);
+	CHECK(Movement::Flight_Step(16, 0.6, 1.25) == 12);
+}
 
 static void Movement_Tests()
 {
@@ -159,9 +190,9 @@ static void System_Tests()
 	int type;
 	Get_CPU_Type(type, mmx, vendor, sizeof(vendor));
 	CHECK(std::strlen(vendor) == 12);
-	char small[5] = {};
-	Get_CPU_Type(type, mmx, small, sizeof(small));
-	CHECK(small[4] == 0 && !std::memcmp(small, vendor, 4));
+	char shortVendor[5] = {};
+	Get_CPU_Type(type, mmx, shortVendor, sizeof(shortVendor));
+	CHECK(shortVendor[4] == 0 && !std::memcmp(shortVendor, vendor, 4));
 
 	CHECK(WWMath::Float_To_Long(2.5f) == 2 && WWMath::Float_To_Long(-3.5f) == -4);
 	CHECK(sin_tab[1] == 0x1.921fb2p-11f && asin_tab[0] == -0x1.921fb4p+0f);
@@ -205,8 +236,54 @@ static void LCW_Tests()
 	}
 }
 
+static void Audio_Focus_Tests()
+{
+	struct Primary {
+		DWORD status = 0;
+		HRESULT query = DS_OK, restore = DS_OK, play = DS_OK;
+		bool remainsLost = false;
+		int restores = 0, starts = 0;
+		HRESULT GetStatus(DWORD *value)
+		{
+			if (SUCCEEDED(query)) *value = status;
+			return query;
+		}
+		HRESULT Play(DWORD reserved, DWORD priority, DWORD flags)
+		{
+			CHECK(!reserved && !priority && flags == DSBPLAY_LOOPING);
+			++starts;
+			return play;
+		}
+		HRESULT Restore()
+		{
+			++restores;
+			status = remainsLost ? DSBSTATUS_BUFFERLOST : 0;
+			query = DS_OK;
+			play = DS_OK;
+			return restore;
+		}
+	};
+	Primary active{DSBSTATUS_PLAYING};
+	CHECK(AudioFocus::ResumePrimary(active) == DS_OK && !active.restores && !active.starts);
+	Primary stopped;
+	CHECK(AudioFocus::ResumePrimary(stopped) == DS_OK && !stopped.restores && stopped.starts == 1);
+	Primary lost{DSBSTATUS_BUFFERLOST | DSBSTATUS_PLAYING};
+	CHECK(AudioFocus::ResumePrimary(lost) == DS_OK && lost.restores == 1 && lost.starts == 1);
+	Primary unavailable{0, E_FAIL};
+	CHECK(AudioFocus::ResumePrimary(unavailable) == E_FAIL && !unavailable.restores && !unavailable.starts);
+	Primary rejected{0, DSERR_BUFFERLOST, DSERR_OTHERAPPHASPRIO};
+	CHECK(AudioFocus::ResumePrimary(rejected) == DSERR_OTHERAPPHASPRIO && rejected.restores == 1 && !rejected.starts);
+	Primary interrupted{0, DS_OK, DS_OK, DSERR_BUFFERLOST};
+	CHECK(AudioFocus::ResumePrimary(interrupted) == DS_OK && interrupted.restores == 1 && interrupted.starts == 2);
+	Primary stuck{DSBSTATUS_BUFFERLOST, DS_OK, DS_OK, DS_OK, true};
+	CHECK(AudioFocus::ResumePrimary(stuck) == DSERR_BUFFERLOST && stuck.restores == 1 && !stuck.starts);
+	Primary failed{0, DS_OK, DS_OK, E_FAIL};
+	CHECK(AudioFocus::ResumePrimary(failed) == E_FAIL && !failed.restores && failed.starts == 1);
+}
+
 static void Audio_Tests()
 {
+	Audio_Focus_Tests();
 	Byte frame[] = {0,0xe4, 0x40,0x2d, 0x82,0,252,8, 0xb0,0xc1};
 	Byte expected[] = {126,125,125,126,131,125,0,252,8,248,248,248};
 	Byte samples[sizeof(expected) + 1] = {};
@@ -439,9 +516,51 @@ static void Voxel_Test()
 	CHECK(VoxelDrawBuffer[0] == 0 && VoxelDrawBuffer[1] == 0 && VoxelDrawZBuffer[0] == 255);
 }
 
+static void Edition_Tests()
+{
+	using Edition::Game;
+	const char *plain[] = {"ra2.exe", "-win", "-RA2suffix", "--YR", "RA2"};
+	const char *base[] = {"gamemd.exe", "-wIN", "-ra2", "-YR"};
+	const char *expansion[] = {"game.exe", "-yR", "-RA2"};
+	CHECK(Edition::Detect(L"C:\\path\\RA2.ExE", 5, plain) == Game::RedAlert2);
+	CHECK(Edition::Detect(L"Games/game.exe", 5, plain) == Game::RedAlert2);
+	CHECK(Edition::Detect(L"game.exe/gamemd.exe", 5, plain) == Game::YurisRevenge);
+	CHECK(Edition::Detect(L"test-ra2.exe", 5, plain) == Game::YurisRevenge);
+	CHECK(Edition::Detect(nullptr, 5, plain) == Game::YurisRevenge);
+	CHECK(Edition::Detect(L"gamemd-modern.exe", 4, base) == Game::RedAlert2);
+	CHECK(Edition::Detect(L"GAME.EXE", 3, expansion) == Game::YurisRevenge);
+	int width = 0, height = 0;
+	Edition::Initialize(L"gamemd.exe", 4, base);
+	CHECK(Theater_Available(THEATER_TEMPERATE) && Theater_Available(THEATER_URBAN));
+	CHECK(!Theater_Available(THEATER_NONE) && !Theater_Available(THEATER_DESERT));
+	CHECK(!Theater_Available(THEATER_NEW_URBAN) && !Theater_Available(THEATER_LUNAR));
+	CHECK(!strcmp(Edition::ConfigFile(), "RA2.INI") && !strcmp(Edition::KeyboardFile(), "KEYBOARD.INI"));
+	CHECK(Display::ValidCanvas(640, 400) && !Display::ValidMode(640, 400));
+	Display::ReadMode(width, height, "", "");
+	CHECK(width == 640 && height == 480);
+	CHECK(Display::ParseMode("1920x1080", width, height));
+	Display::ReadMode(width, height, "800", "600");
+	CHECK(width == 1920 && height == 1080);
+	auto frame = RA2Shell::Layout(width, height);
+	CHECK(!frame.Small() && frame.x == 560 && frame.y == 240);
+	frame = RA2Shell::Layout(640, 400);
+	CHECK(frame.Small() && frame.Shortfall() == 80 && frame.y == 0);
+	Edition::Initialize(L"game.exe", 3, expansion);
+	CHECK(Theater_Available(THEATER_DESERT) && Theater_Available(THEATER_LUNAR));
+	CHECK(!Theater_Available(THEATER_NONE) && !Theater_Available(THEATER_COUNT));
+	CHECK(!strcmp(Edition::ConfigFile(), "RA2MD.INI") && !strcmp(Edition::KeyboardFile(), "KEYBOARDMD.INI"));
+	CHECK(!Display::ValidCanvas(640, 400));
+	width = height = 0;
+	Display::ReadMode(width, height, "", "");
+	CHECK(width == 800 && height == 600);
+	std::puts("Edition, command-line precedence and menu layout tests passed");
+}
+
 int main()
 {
+	Edition_Tests();
 	System_Tests();
+	Rule_Arithmetic_Tests();
 	Movement_Tests();
 	Placement_Tests();
 	LCW_Tests();
@@ -455,5 +574,5 @@ int main()
 	Voxel_Test<true, true, false>();
 	Voxel_Test<false, true, true>();
 	Voxel_Test<true, true, true>();
-	std::puts("CPU, movement, tables, clipping, LCW, audio, VQA, 32-bit pixels, tiles and voxel tests passed");
+	std::puts("CPU, rule arithmetic, movement, tables, clipping, LCW, audio, VQA, 32-bit pixels, tiles and voxel tests passed");
 }

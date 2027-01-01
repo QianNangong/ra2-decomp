@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "rect.h"
 #include "geometry.h"
 #include <math.h>
@@ -62,7 +63,19 @@ void SpecialClass::Init(void)
 	IsShadowGrow = false;
 	IsSpeedBuild = false;
 	IsFromInstall = false;
-	Bit3 = true;
+	IsEscapeMovies = !Edition::IsRA2();
+	if (Edition::IsRA2()) {
+		HKEY key;
+		if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Westwood\\Red Alert 2", 0,
+						  KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+			DWORD value = 0, size = sizeof(value), type = 0;
+			if (RegQueryValueExA(key, "EscapeMovies", nullptr, &type, reinterpret_cast<BYTE *>(&value), &size)
+					== ERROR_SUCCESS && type == REG_DWORD && size == sizeof(value)) {
+				IsEscapeMovies = (value & 1) != 0;
+			}
+			RegCloseKey(key);
+		}
+	}
 	IsCaptureTheFlag = false;
 	IsInert = false;
 	IsTGrowth = false;
@@ -89,7 +102,7 @@ bool SpecialClass::operator==(const SpecialClass &that) const
 		IsShadowGrow == that.IsShadowGrow &&
 		IsSpeedBuild == that.IsSpeedBuild &&
 		IsFromInstall == that.IsFromInstall &&
-		Bit3 == that.Bit3 &&
+		IsEscapeMovies == that.IsEscapeMovies &&
 		IsCaptureTheFlag == that.IsCaptureTheFlag &&
 		IsInert == that.IsInert &&
 		IsTGrowth == that.IsTGrowth &&

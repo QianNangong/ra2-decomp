@@ -6,6 +6,7 @@
 #pragma once
 
 #include "radio.hh"
+#include "rule_math.h"
 #include <climits>
 
 namespace Movement {
@@ -33,11 +34,23 @@ constexpr bool Reached(int distance, int speed, int tolerance)
 
 constexpr int Step(double base, double multiplier)
 {
-	if (!(base > 0.0 && multiplier > 0.0)) return 0;
+	if (!(base > 0.0)) return 0;
 	const double value = base * multiplier;
+	if (value > 0.0 && value < 1.0) return 1;
+	const int speed = RuleMath::ToInt(value);
+	// Bound the resulting movement step, after applying any wraparound.
 	// The longest approach threshold is calculated as 50 times speed.
-	if (value >= INT_MAX / 50) return INT_MAX / 50;
-	return value < 1.0 ? 1 : static_cast<int>(value);
+	return speed <= 0 ? 0 : speed >= INT_MAX / 50 ? INT_MAX / 50 : speed;
+}
+
+// Aircraft accelerate through fractional throttle settings. When a rule
+// wraps the full speed, scale that result during acceleration. Multiplying
+// the unbounded number by each fraction would create unrelated high bits.
+constexpr int Flight_Step(double base, double throttle, double multiplier)
+{
+	const double full = base * multiplier;
+	if (full < -0x1p31 || full >= 0x1p31) return Step(RuleMath::ToInt(full), throttle);
+	return Step(base * throttle, multiplier);
 }
 
 constexpr double Jet_Speed(double current, double target, int limit, double acceleration)

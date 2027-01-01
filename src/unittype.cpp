@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "rect.h"
 #include "unittype.h"
 #include "geometry.h"
@@ -219,6 +220,7 @@ bool UnitTypeClass::Read_INI(CCINIClass & ini)
 		IsSimpleDeployer = ini.Get_Bool(Name(), "IsSimpleDeployer", IsSimpleDeployer);
 		if (ini.Is_Present(Name(), "DeployFireWeapon")) DeployFireWeaponConfigured = true;
 		Harvester = ini.Get_Bool(Name(), "Harvester", Harvester);
+		if (Edition::IsRA2()) ResourceGatherer = Harvester;
 		Weeder = ini.Get_Bool(Name(), "Weeder", Weeder);
 
 		if (Speed == SPEED_NONE) {

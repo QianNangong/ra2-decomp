@@ -11,8 +11,12 @@
 #include "house.h"
 #include "session.h"
 #include "coopcamp.h"
+#include "ini_text.h"
+#include "saveaux.h"
+#include "lobby_edition.h"
 #include "houstype.h"
 #include "mplayerscore.h"
+#include <climits>
 #include <cstring>
 #include <cctype>
 
@@ -104,9 +108,9 @@ char * __fastcall Quoted_Printable_Encode(char const * text)
 	char const * p = text;
 	int i = 0;
 	for (; *p && i < (int)sizeof(QPEncodedOutputBuffer) - 3; i++, p++) {
-		if (!isalnum(*p)) {
+		if (!isalnum(static_cast<unsigned char>(*p))) {
 			QPEncodedOutputBuffer[i++] = '=';
-			int hi = *p >> 4;
+			int hi = static_cast<unsigned char>(*p) >> 4;
 			QPEncodedOutputBuffer[i++] = Hex_Digit(hi);
 			QPEncodedOutputBuffer[i] = Hex_Digit(*p & 0xf);
 		} else {
@@ -121,7 +125,7 @@ char * __fastcall Quoted_Printable_Encode(char const * text)
 char * __fastcall Quoted_Printable_Decode(char const * text)
 {
 	char * out = QPDecodedOutputBuffer;
-	for (; *text; text++, out++) {
+	for (; *text && out < QPDecodedOutputBuffer + sizeof(QPDecodedOutputBuffer) - 1; text++, out++) {
 		if (*text == '=') {
 			if (!text[1]) {
 				break;
@@ -199,10 +203,12 @@ void CoopCampaignClass::Free_Maps(void)
 	if (Items) {
 		for (int i = 0; i < ItemCount; i++) {
 			if (Items[i]) {
-				operator delete(Items[i]);
+				delete[] static_cast<char *>(Items[i]);
 			}
 		}
-		operator delete(Items);
+		delete[] Items;
+		Items = nullptr;
+		ItemCount = 0;
 	}
 }
 
@@ -210,12 +216,12 @@ void CoopCampaignClass::Free_Maps(void)
 void CoopCampaignClass::Set_Players(wchar_t const * name, wchar_t const * map)
 {
 	if (name) {
-		strcpy(Name, Wide_To_Narrow(name));
+		strncpy_s(Name, Wide_To_Narrow(name), _TRUNCATE);
 	} else {
 		Name[0] = 0;
 	}
 	if (map) {
-		strcpy(Map, Wide_To_Narrow(map));
+		strncpy_s(Map, Wide_To_Narrow(map), _TRUNCATE);
 	} else {
 		Map[0] = 0;
 	}
@@ -224,13 +230,14 @@ void CoopCampaignClass::Set_Players(wchar_t const * name, wchar_t const * map)
 // FUNCTION: GAMEMD 0x0049B7E0
 void __fastcall Fill_Coop_Score(MPlayerScoreType * stats, bool second)
 {
+	*stats = {};
 	int count = Houses.Count();
 	for (int i = 0; i < count; i++) {
 		HouseClass * house = Houses[i];
 		if (house && house->Class->IsMultiplayPassive != true && house->IsHuman) {
 			if (!second) {
 				stats->Wins = 0;
-				wcscpy(stats->Name, house->UIName);
+				wcsncpy_s(stats->Name, house->UIName, _TRUNCATE);
 				stats->Lost[0] = 0;
 				stats->Kills[0] = 0;
 				stats->Built[0] = 0;
@@ -285,7 +292,7 @@ inline void Format_Time(char * buffer, int time)
 // FUNCTION: GAMEMD 0x0049B930
 bool CoopCampaignClass::Next_Map(void)
 {
-	if (!IsActive) return false;
+	if (!IsActive || CurrentMap < 0 || CurrentMap >= ItemCount) return false;
 	MPlayerScoreType first;
 	MPlayerScoreType second;
 	char gameTime[256];
@@ -384,26 +391,81 @@ bool CoopCampaignClass::Get_Scores(DynamicVectorClass<MPlayerScoreType *> * list
 	return true;
 }
 
+int CoopCampEntry::Map_Variant(int stage, const char *name) const
+{
+	if (!Maps || stage < 0 || stage >= MapCount || !name || !*name) return -1;
+	const char *variants = Maps + stage * COOP_STAGE_NAMES_SIZE;
+	for (int i = 0; i < COOP_MAPS_PER_STAGE; ++i) {
+		const char *base = variants + i * _MAX_PATH;
+		const size_t length = strlen(base);
+		if (length && !strnicmp(name, base, length) &&
+			(!name[length] || !stricmp(name + length, ".MAP"))) return i;
+	}
+	return -1;
+}
+
+namespace {
+bool ReadCoopSave(CCINIClass &ini, bool allowMissing = false)
+{
+	const save::Path path("coopsave.ini");
+	if (!path.Available()) {
+		const DWORD error = GetLastError();
+		return allowMissing && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND);
+	}
+	RawFileClass file(path.c_str());
+	return file.Open(FileClass::READ) && (file.Size() == 0 ? allowMissing : !!ini.Load(file, false, false));
+}
+
+bool WriteCoopSave(CCINIClass &ini)
+{
+	return save::PublishAuxiliary("coopsave.ini", [&](FileClass &out) {
+		return ini.Save(out, false) > 0 || !ini.Section_Count();
+	});
+}
+
+// An older progress file may have no edition field. In either case, validate
+// every stage against the loaded campaign before replacing the current game.
+struct CoopProgress {
+	int campaign;
+	int stage;
+	const char *maps[CHAR_MAX];
+
+	bool Read(CCINIClass &ini, const char *section)
+	{
+		if (!ReadCoopSave(ini)) return false;
+		const int edition = save::EditionID();
+		if (ini.Get_Int(section, "GameEdition", edition) != edition) return false;
+		campaign = ini.Get_Int(section, "CampaignType", -1);
+		stage = ini.Get_Int(section, "CurrentMap", 0);
+		CoopCampEntry *entry = nullptr;
+		if (!CoopCampaignList.Get_Campaign(campaign, &entry) || stage < 0 || stage >= entry->MapCount) return false;
+		for (int i = 0; i < entry->MapCount; ++i) {
+			char key[32], name[_MAX_PATH];
+			sprintf_s(key, "Map%d", i + 1);
+			if (!ini.Get_String(section, key, "", name, sizeof(name))) return false;
+			const int variant = entry->Map_Variant(i, name);
+			if (variant < 0) return false;
+			maps[i] = entry->Maps + i * COOP_STAGE_NAMES_SIZE + variant * _MAX_PATH;
+		}
+		return true;
+	}
+};
+}
+
 // FUNCTION: GAMEMD 0x0049BE40
 bool CoopCampaignClass::Clear_Saved_Campaign(void)
 {
 	if (!Name[0] || !Map[0]) {
 		return true;
 	}
-	char section[100];
-	CCFileClass file("coopsave.ini");
+	char section[3 * (sizeof(Name) + sizeof(Map))];
 	CCINIClass ini;
-	ini.Load(file, false, false);
-	file.Close();
+	if (!ReadCoopSave(ini, true)) return false;
 	strcpy(section, Quoted_Printable_Encode(Name));
 	strcat(section, Quoted_Printable_Encode(Map));
 
-	CCFileClass out;
-	out.Open("coopsave.ini", FileClass::WRITE);
 	ini.Clear(section, NULL);
-	ini.Save(out, false);
-	out.Close();
-	return true;
+	return WriteCoopSave(ini);
 }
 
 // FUNCTION: GAMEMD 0x0049C0D0
@@ -412,20 +474,17 @@ bool CoopCampaignClass::Load_Saved_Campaign(void)
 	if (!Name[0] || !Map[0]) {
 		return false;
 	}
-	char section[100];
-	char key[32];
-	int campaign;
+	char section[3 * (sizeof(Name) + sizeof(Map))];
 	strcpy(section, Quoted_Printable_Encode(Name));
 	strcat(section, Quoted_Printable_Encode(Map));
 
-	CCFileClass file("coopsave.ini");
 	CCINIClass ini;
-	if (!ini.Load(file, false, false)) {
-		return false;
-	}
-	CurrentMap = ini.Get_Int(section, "CurrentMap", 0);
-	ini.Get_Int(section, "Score", 0);
-	CampaignType = ini.Get_Int(section, "CampaignType", -1);
+	CoopProgress progress;
+	if (!progress.Read(ini, section)) return false;
+
+	Free_Maps();
+	CurrentMap = progress.stage;
+	CampaignType = progress.campaign;
 	House1 = ini.Get_HousesType(section, "House1", (HousesType)LOBBY_RANDOM);
 	Color1 = ini.Get_Int(section, "Color1", LOBBY_RANDOM);
 	House2 = ini.Get_HousesType(section, "House2", (HousesType)LOBBY_RANDOM);
@@ -439,26 +498,14 @@ bool CoopCampaignClass::Load_Saved_Campaign(void)
 	Score[0] = ini.Get_Int(section, "Score1", 0);
 	Score[1] = ini.Get_Int(section, "Score2", 0);
 	Time = ini.Get_Int(section, "Time", 0);
-	campaign = CampaignType;
-	if (!CoopCampaignList.Loaded) {
-		CoopCampaignList.Load_Campaign_List();
-	}
-	if (campaign < 0 || campaign >= CoopCampaignList.EntryCount) {
-		ItemCount = 0;
-		return false;
-	}
-	{
-	CoopCampEntry * entry = &CoopCampaignList.Entries[campaign];
-	ItemCount = entry->MapCount;
-	Items = (void **)operator new(entry->MapCount << 2);
+	ItemCount = CoopCampaignList.Entries[CampaignType].MapCount;
+	Items = new void *[ItemCount];
 	for (int n = 0; n < ItemCount; n++) {
-		sprintf(key, "Map%d", n + 1);
-		Items[n] = operator new(_MAX_PATH);
-		ini.Get_String(section, key, "undefined", (char *)Items[n], _MAX_PATH);
+		Items[n] = new char[_MAX_PATH];
+		strcpy_s(static_cast<char *>(Items[n]), _MAX_PATH, progress.maps[n]);
 	}
 	IsActive = true;
 	return true;
-	}
 }
 
 // FUNCTION: GAMEMD 0x0049C5A0
@@ -467,21 +514,22 @@ bool CoopCampaignClass::Save_Campaign(void)
 	if (!IsActive || !Name[0] || !Map[0]) return false;
 	CoopCampEntry * entry;
 	if (!CoopCampaignList.Get_Campaign(CampaignType, &entry)) return false;
+	if (!Items || ItemCount <= 0 || ItemCount != entry->MapCount || CurrentMap < 0 || CurrentMap > ItemCount) return false;
 	if (ItemCount == CurrentMap) return true;
+	for (int i = 0; i < ItemCount; ++i) {
+		if (entry->Map_Variant(i, static_cast<const char *>(Items[i])) < 0) return false;
+	}
 	{
-		char section[100];
+		char section[3 * (sizeof(Name) + sizeof(Map))];
 		char key[32];
-		CCFileClass file("coopsave.ini");
 		CCINIClass ini;
-		ini.Load(file, false, false);
-		file.Close();
+		if (!ReadCoopSave(ini, true)) return false;
 		strcpy(section, Quoted_Printable_Encode(Name));
 		strcat(section, Quoted_Printable_Encode(Map));
 
-		CCFileClass out;
-		out.Open("coopsave.ini", FileClass::WRITE);
 		ini.Clear(section, NULL);
 
+		ini.Put_Int(section, "GameEdition", save::EditionID());
 		ini.Put_Int(section, "CurrentMap", CurrentMap);
 		ini.Put_Int(section, "CampaignType", CampaignType);
 		for (int map = 0; map < entry->MapCount; map++) {
@@ -508,8 +556,7 @@ bool CoopCampaignClass::Save_Campaign(void)
 		ini.Put_Int(section, "Lost2", Lost[1]);
 		ini.Put_Int(section, "Score1", Score[0]);
 		ini.Put_Int(section, "Score2", Score[1]);
-		ini.Save(out, false);
-		out.Close();
+		if (!WriteCoopSave(ini)) return false;
 	}
 	IsActive = true;
 	return true;
@@ -521,8 +568,8 @@ bool CoopCampaignClass::Load_Campaign(int index)
 	if (!CoopCampaignList.Loaded) CoopCampaignList.Load_Campaign_List();
 	if (index < 0 || index >= CoopCampaignList.EntryCount) return false;
 	CoopCampEntry * entry = &CoopCampaignList.Entries[index];
+	if (entry->MapCount <= 0) return false;
 	IsActive = true;
-	CurrentMap = -1;
 	Kills[0] = 0;
 	Kills[1] = 0;
 	Built[0] = 0;
@@ -533,19 +580,19 @@ bool CoopCampaignClass::Load_Campaign(int index)
 	Lost[1] = 0;
 	Time = 0;
 
-	if (CampaignType != index) {
+	if (CampaignType != index || !Items || ItemCount != entry->MapCount) {
 		Free_Maps();
 		Items = NULL;
 		ItemCount = 0;
 		Items = new void *[entry->MapCount];
 		for (int i = 0; i < entry->MapCount; i++) {
 			int choice = Random_Pick(0, COOP_MAPS_PER_STAGE - 1);
-			Items[i] = new char[_MAX_PATH];
+			Items[i] = new char[_MAX_PATH]{};
 			strncpy((char *)Items[i], entry->Maps + (i * COOP_MAPS_PER_STAGE + choice) * _MAX_PATH, _MAX_PATH - 1);
 		}
 		ItemCount = entry->MapCount;
-		CurrentMap = 0;
 	}
+	CurrentMap = 0;
 	CampaignType = index;
 	return true;
 }
@@ -575,6 +622,10 @@ bool CoopCampaignClass::Set_Campaign_Info(int index, DynamicVectorClass<int> pic
 	if (!CoopCampaignList.Loaded) CoopCampaignList.Load_Campaign_List();
 	if (index >= 0 && index < CoopCampaignList.EntryCount) {
 		CoopCampEntry * entry = &CoopCampaignList.Entries[index];
+		if (entry->MapCount <= 0 || entry->MapCount != picks.Count()) return false;
+		for (int i = 0; i < picks.Count(); ++i) {
+			if (picks[i] < 0 || picks[i] >= COOP_MAPS_PER_STAGE) return false;
+		}
 		CurrentMap = -1;
 		Kills[0] = 0;
 		Kills[1] = 0;
@@ -585,7 +636,6 @@ bool CoopCampaignClass::Set_Campaign_Info(int index, DynamicVectorClass<int> pic
 		Score[0] = 0;
 		Score[1] = 0;
 		Time = 0;
-		if (entry->MapCount != picks.Count()) return false;
 		CampaignType = index;
 		IsActive = true;
 		Free_Maps();
@@ -593,76 +643,28 @@ bool CoopCampaignClass::Set_Campaign_Info(int index, DynamicVectorClass<int> pic
 		ItemCount = 0;
 		Items = new void *[picks.Count()];
 		for (int i = 0; i < picks.Count(); i++) {
-			Items[i] = new char[_MAX_PATH];
+			Items[i] = new char[_MAX_PATH]{};
 			strncpy((char *)Items[i], entry->Maps + (i * COOP_MAPS_PER_STAGE + picks[i]) * _MAX_PATH, _MAX_PATH - 1);
 		}
 		ItemCount = picks.Count();
 		CurrentMap = 0;
-		if (name) {
-			char const * text = name;
-			char * out = QPDecodedOutputBuffer;
-			for (; *text; text++, out++) {
-				if (*text == '=') {
-					if (!text[1]) break;
-					int v = HexValue(text[1]);
-					text++;
-					*out = (char)v;
-					if (text[1]) {
-						*out = (char)(*out << 4);
-						*out |= HexValue(text[1]);
-						text++;
-					}
-				} else *out = *text;
-			}
-			*out = 0;
-			strcpy(Name, QPDecodedOutputBuffer);
-		}
-		else Name[0] = 0;
-		if (map) {
-			char const * text = map;
-			char * out = QPDecodedOutputBuffer;
-			for (; *text; text++, out++) {
-				if (*text == '=') {
-					if (!text[1]) break;
-					int v = HexValue(text[1]);
-					text++;
-					*out = (char)v;
-					if (text[1]) {
-						*out = (char)(*out << 4);
-						*out |= HexValue(text[1]);
-						text++;
-					}
-				} else *out = *text;
-			}
-			*out = 0;
-			strcpy(Map, QPDecodedOutputBuffer);
-		}
-		else Map[0] = 0;
+		strncpy_s(Name, name ? Quoted_Printable_Decode(name) : "", _TRUNCATE);
+		strncpy_s(Map, map ? Quoted_Printable_Decode(map) : "", _TRUNCATE);
 		DebugString("@@@@ SetCampaignInfo saw campaign_type %d\n", CampaignType);
+		return true;
 	}
-	return IsActive;
+	return false;
 }
 
 // FUNCTION: GAMEMD 0x0049D070
 bool CoopCampaignClass::Get_Map(void ** out, int index)
 {
-	bool result = false;
-	*out = NULL;
-	if (index == -1) {
-		index = CurrentMap;
-	}
-	if (index < 0 || index >= ItemCount) {
-		index = -1;
-	}
-	if (IsActive) {
-		if (index != -1) {
-			*out = Items[index];
-		}
-		if (*out) {
-			result = true;
-		}
-	}
-	return result;
+	*out = nullptr;
+	if (index == -1) index = CurrentMap;
+	if (!IsActive || !Items || index < 0 || index >= ItemCount || !Items[index] ||
+		!*static_cast<const char *>(Items[index])) return false;
+	*out = Items[index];
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x0049D0C0
@@ -688,47 +690,19 @@ bool CoopCampaignClass::Get_Player2(int * house, int * color)
 }
 
 // FUNCTION: GAMEMD 0x0049D120
-bool CoopCampaignClass::Has_Saved_Campaign(void)
+bool CoopCampaignClass::Has_Saved_Campaign(char *currentMap)
 {
 	if (!Name[0] || !Map[0]) {
 		return false;
 	}
-	char section[100];
-	CCFileClass file("coopsave.ini");
+	char section[3 * (sizeof(Name) + sizeof(Map))];
 	CCINIClass ini;
-	if (!ini.Load(file, false, false)) {
-		file.Close();
-		return false;
-	}
-	file.Close();
 	strcpy(section, Quoted_Printable_Encode(Name));
 	strcat(section, Quoted_Printable_Encode(Map));
-	return ini.Section_Present(section);
-}
-
-// FUNCTION: GAMEMD 0x0049D390
-bool CoopCampaignClass::Saved_Map_Is_Undefined(char * out)
-{
-	if (Name[0] && Map[0]) {
-		char section[100];
-		char key[32];
-		CCFileClass file("coopsave.ini");
-		CCINIClass ini;
-		if (!ini.Load(file, false, false)) {
-			file.Close();
-			return false;
-		}
-		file.Close();
-		strcpy(section, Quoted_Printable_Encode(Name));
-		strcat(section, Quoted_Printable_Encode(Map));
-		int current = ini.Get_Int(section, "CurrentMap", 0);
-		sprintf(key, "Map%d", current + 1);
-		ini.Get_String(section, key, "undefined", out, _MAX_PATH);
-		if (strcmp(out, "undefined") == 0) {
-			return true;
-		}
-	}
-	return false;
+	CoopProgress progress;
+	if (!progress.Read(ini, section)) return false;
+	if (currentMap) strcpy_s(currentMap, _MAX_PATH, progress.maps[progress.stage]);
+	return true;
 }
 
 // FUNCTION: GAMEMD 0x0049D680
@@ -741,26 +715,21 @@ bool CoopCampaignClass::Send_Campaign_Options(void)
 	if (!CoopCampaignList.Get_Campaign(CampaignType, &entry)) {
 		return false;
 	}
-	char line[0x190];
-	char pick[16];
-	sprintf(line, "C0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", CampaignType, CurrentMap, Time, Kills[0], Built[0], Lost[0], Score[0], Kills[1], Built[1], Lost[1], Score[1]);
+	if (!Items || ItemCount != entry->MapCount || CurrentMap < 0 || CurrentMap >= ItemCount) return false;
+	std::string line;
+	IniText::Append(line, "C0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", CampaignType, CurrentMap, Time, Kills[0], Built[0], Lost[0], Score[0], Kills[1], Built[1], Lost[1], Score[1]);
 	for (int k = 0; k < ItemCount; k++) {
-		int found = 0;
-		for (int j = 0; j < COOP_MAPS_PER_STAGE; j++) {
-			if (!strcmpi(&entry->Maps[k * COOP_STAGE_NAMES_SIZE + j * _MAX_PATH], (char const *)Items[k])) {
-				found = j;
-				break;
-			}
-		}
-		sprintf(pick, ",%d", found);
-		strcat(line, pick);
+		const int found = entry->Map_Variant(k, static_cast<const char *>(Items[k]));
+		if (found < 0) return false;
+		IniText::Append(line, ",%d", found);
 	}
-	strcat(line, ",-1,");
-	strcat(line, Quoted_Printable_Encode(Name));
-	strcat(line, ",");
-	strcat(line, Quoted_Printable_Encode(Map));
-	DebugString("@@@@ Sending campaign game option string: %s\n", line);
-	SendPublicGameopts(line);
+	line += ",-1,";
+	line += Quoted_Printable_Encode(Name);
+	line += ',';
+	line += Quoted_Printable_Encode(Map);
+	if (line.size() >= sizeof(Session.GPacket.Options.Buf)) return false;
+	DebugString("@@@@ Sending campaign game option string: %s\n", line.c_str());
+	SendPublicGameopts(line.c_str());
 	DebugString("@@@@ Sent\n");
 	return true;
 }
@@ -768,7 +737,7 @@ bool CoopCampaignClass::Send_Campaign_Options(void)
 // FUNCTION: GAMEMD 0x0049D9F0
 int __fastcall Coop_House_From_Name(char const * name)
 {
-	if (strcmpi(name, "<random>") == 0) {
+	if (name && strcmpi(name, "<random>") == 0) {
 		return LOBBY_RANDOM;
 	}
 	if (name) {
@@ -783,114 +752,76 @@ int __fastcall Coop_House_From_Name(char const * name)
 }
 
 // FUNCTION: GAMEMD 0x0049DA60
-CoopCampListClass::CoopCampListClass(void)
+CoopCampListClass::CoopCampListClass(void) : Entries(nullptr), EntryCount(0), Loaded(false)
 {
-	Loaded = false;
 }
 
 // Room for a mission title and its terminator.
 #define COOP_TITLE_SIZE	129
 
+static CoopCampNameList *Campaign_Countries(CCINIClass &ini, const char *section, const char *field, int stage)
+{
+	// 1.006 has one roster for a whole campaign. Present it to the
+	// shared lobby as the same roster for each stage.
+	char key[48];
+	if (Edition::IsRA2()) strcpy_s(key, field);
+	else sprintf_s(key, "%s%d", field, stage);
+	Wstring value;
+	ini.Get_String(section, key, "", value);
+	auto *list = new CoopCampNameList;
+	IniText::Tokens countries(value.get());
+	while (char *country = countries.Next()) {
+		char *copy = new char[strlen(country) + 1];
+		strcpy(copy, country);
+		list->Add(copy);
+	}
+	return list;
+}
+
 // FUNCTION: GAMEMD 0x0049DB00
 void CoopCampListClass::Load_Campaign_List(void)
 {
-	char key[48];
-	char section[0x80];
-	CCFileClass file("CoopCampMD.ini");
-	if (!Ini.Load(file, false, false)) {
-		EntryCount = 0;
-		Entries = NULL;
-		Loaded = false;
-		return;
-	}
+	if (Loaded) return;
+	CCFileClass file(Edition::Select("CoopCamp.ini", "CoopCampMD.ini"));
+	if (!file.Is_Available() || !Ini.Load(file, false, false)) return;
 	EntryCount = Ini.Entry_Count("Campaigns");
-	if (EntryCount <= 0) {
-		EntryCount = 0;
-		Entries = NULL;
-	} else {
-		Entries = new CoopCampEntry[EntryCount];
-		if (Entries) {
-			for (int i = 0; i < EntryCount; i++) {
-				char const * name = Ini.Get_Entry("Campaigns", i);
-				if (!name) {
-					continue;
-				}
-				Ini.Get_String("Campaigns", name, NULL, section, sizeof(section));
-				int maps = Ini.Get_Int(section, "NumberOfCampaignMaps", 0);
-				if (Ini.Get_String(section, "CampaignName", NULL, CampaignIniBuffer, sizeof(CampaignIniBuffer))) {
-#line 1048 "D:\\ra2mdpost\\coopcamp.cpp"
-					wchar_t const * title = StringTable::LoadString(CampaignIniBuffer, NULL, __FILE__, __LINE__);
-					Entries[i].Title = new wchar_t[COOP_TITLE_SIZE];
-					if (Entries[i].Title) {
-						wcscpy(Entries[i].Title, title);
-					}
-				}
-				Ini.Get_String(section, "CampaignLoadScreen", NULL, CampaignIniBuffer, sizeof(CampaignIniBuffer));
-				Entries[i].LoadScreenName = CampaignIniBuffer;
-				Ini.Get_String(section, "CampaignLoadScreenPallet", NULL, CampaignIniBuffer, sizeof(CampaignIniBuffer));
-				Entries[i].LoadScreenPalette = CampaignIniBuffer;
-				Ini.Get_String(section, "CampaignAI", "Easy", CampaignIniBuffer, sizeof(CampaignIniBuffer));
-				Entries[i].AIName = new char[strlen(CampaignIniBuffer) + 1];
-				strcpy(Entries[i].AIName, CampaignIniBuffer);
-				Entries[i].Index = i;
-				Entries[i].MapCount = (char)maps;
-				Entries[i].Maps = new char[maps * COOP_STAGE_NAMES_SIZE];
-				for (int j = 1; j < maps + 1; j++) {
-					sprintf(key, "Map%d", j);
-					if (Ini.Get_String(section, key, NULL, CampaignIniBuffer, sizeof(CampaignIniBuffer))) {
-						char * tok = strtok(CampaignIniBuffer, ",");
-						if (tok) {
-							strcpy(&Entries[i].Maps[(j - 1) * COOP_STAGE_NAMES_SIZE], tok);
-						}
-						tok = strtok(NULL, ",");
-						if (tok) {
-							strcpy(&Entries[i].Maps[(j - 1) * COOP_STAGE_NAMES_SIZE + _MAX_PATH], tok);
-						}
-						tok = strtok(NULL, ",");
-						if (tok) {
-							strcpy(&Entries[i].Maps[(j - 1) * COOP_STAGE_NAMES_SIZE + 2 * _MAX_PATH], tok);
-						}
-					}
-					CoopCampNameList * list = new CoopCampNameList;
-					if (!list) {
-						continue;
-					}
-					Entries[i].Players.Add(list);
-					sprintf(key, "%s%d", "CampaignPlayer", j);
-					if (Ini.Get_String(section, key, NULL, CampaignIniBuffer, sizeof(CampaignIniBuffer))) {
-						char * tok = strtok(CampaignIniBuffer, ",");
-						if (tok) {
-							char * s = new char[strlen(tok) + 1];
-							strcpy(s, tok);
-							Entries[i].Players[j - 1]->Add(s);
-						}
-						while ((tok = strtok(NULL, ",")) != NULL) {
-							char * s = new char[strlen(tok) + 1];
-							strcpy(s, tok);
-							Entries[i].Players[j - 1]->Add(s);
-						}
-					}
-					list = new CoopCampNameList;
-					if (!list) {
-						continue;
-					}
-					Entries[i].Enemies.Add(list);
-					sprintf(key, "%s%d", "CampaignEnemy", j);
-					if (Ini.Get_String(section, key, NULL, CampaignIniBuffer, sizeof(CampaignIniBuffer))) {
-						char * tok = strtok(CampaignIniBuffer, ",");
-						if (tok) {
-							char * s = new char[strlen(tok) + 1];
-							strcpy(s, tok);
-							Entries[i].Enemies[j - 1]->Add(s);
-						}
-						while ((tok = strtok(NULL, ",")) != NULL) {
-							char * s = new char[strlen(tok) + 1];
-							strcpy(s, tok);
-							Entries[i].Enemies[j - 1]->Add(s);
-						}
-					}
+	Entries = EntryCount ? new CoopCampEntry[EntryCount]{} : nullptr;
+	for (int i = 0; i < EntryCount; ++i) {
+		CoopCampEntry &entry = Entries[i];
+		entry.Index = i;
+		entry.Title = new wchar_t[COOP_TITLE_SIZE]{};
+		char section[128];
+		if (!Ini.Get_String("Campaigns", Ini.Get_Entry("Campaigns", i), "", section, sizeof(section))) continue;
+		const int maps = Ini.Get_Int(section, "NumberOfCampaignMaps", 0);
+		if (maps <= 0 || maps > CHAR_MAX) continue;
+		if (Ini.Get_String(section, "CampaignName", "", CampaignIniBuffer, sizeof(CampaignIniBuffer))) {
+			const wchar_t *title = StringTable::LoadString(CampaignIniBuffer, NULL, __FILE__, __LINE__);
+			wcsncpy_s(entry.Title, COOP_TITLE_SIZE, title, _TRUNCATE);
+		}
+		if (!Edition::IsRA2()) {
+			Ini.Get_String(section, "CampaignLoadScreen", "", entry.LoadScreenName);
+			Ini.Get_String(section, "CampaignLoadScreenPallet", "", entry.LoadScreenPalette);
+		}
+		Ini.Get_String(section, "CampaignAI", "Easy", CampaignIniBuffer, sizeof(CampaignIniBuffer));
+		entry.AIName = new char[strlen(CampaignIniBuffer) + 1];
+		strcpy(entry.AIName, CampaignIniBuffer);
+		entry.MapCount = static_cast<char>(maps);
+		entry.Maps = new char[maps * COOP_STAGE_NAMES_SIZE]{};
+		for (int stage = 0; stage < maps; ++stage) {
+			char key[48];
+			sprintf_s(key, "Map%d", stage + 1);
+			Wstring value;
+			Ini.Get_String(section, key, "", value);
+			IniText::Tokens variants(value.get());
+			char *names = entry.Maps + stage * COOP_STAGE_NAMES_SIZE;
+			for (int j = 0; j < COOP_MAPS_PER_STAGE; ++j) {
+				const char *name = variants.Next();
+				if (name || j > 0) {
+					strncpy_s(names + j * _MAX_PATH, _MAX_PATH, name ? name : names, _TRUNCATE);
 				}
 			}
+			entry.Players.Add(Campaign_Countries(Ini, section, "CampaignPlayer", stage + 1));
+			entry.Enemies.Add(Campaign_Countries(Ini, section, "CampaignEnemy", stage + 1));
 		}
 	}
 	Loaded = true;
@@ -917,15 +848,14 @@ bool CoopCampListClass::Find_Campaign_By_Map(char const * name, CoopCampEntry **
 		Load_Campaign_List();
 	}
 	for (int i = 0; i < EntryCount; i++) {
-		for (int j = 0; j < COOP_MAPS_PER_STAGE; j++) {
-			for (int k = 0; k < Entries[i].MapCount; k++) {
-				if (strnicmp(name, &Entries[i].Maps[k * COOP_STAGE_NAMES_SIZE + j * _MAX_PATH], strlen(&Entries[i].Maps[k * COOP_STAGE_NAMES_SIZE + j * _MAX_PATH])) == 0) {
-					*out = &Entries[i];
-					return true;
-				}
+		for (int k = 0; k < Entries[i].MapCount; k++) {
+			if (Entries[i].Map_Variant(k, name) >= 0) {
+				*out = &Entries[i];
+				return true;
 			}
 		}
 	}
+	*out = nullptr;
 	return false;
 }
 
@@ -944,14 +874,12 @@ CoopCampListClass::~CoopCampListClass(void)
 {
 	if (Entries) {
 		for (int i = 0; i < EntryCount; i++) {
-			if (Entries[i].Maps) {
-				delete Entries[i].Title;
-				delete Entries[i].AIName;
-				delete Entries[i].Maps;
-			}
+			delete[] Entries[i].Title;
+			delete[] Entries[i].AIName;
+			delete[] Entries[i].Maps;
 			for (int a = 0; a < Entries[i].Enemies.Count(); a++) {
 				for (int b = 0; b < Entries[i].Enemies[a]->Count(); b++) {
-					delete (*Entries[i].Enemies[a])[b];
+					delete[] (*Entries[i].Enemies[a])[b];
 				}
 				Entries[i].Enemies[a]->Clear();
 				delete Entries[i].Enemies[a];
@@ -959,7 +887,7 @@ CoopCampListClass::~CoopCampListClass(void)
 			Entries[i].Enemies.Clear();
 			for (int c = 0; c < Entries[i].Players.Count(); c++) {
 				for (int d = 0; d < Entries[i].Players[c]->Count(); d++) {
-					delete (*Entries[i].Players[c])[d];
+					delete[] (*Entries[i].Players[c])[d];
 				}
 				Entries[i].Players[c]->Clear();
 				delete Entries[i].Players[c];

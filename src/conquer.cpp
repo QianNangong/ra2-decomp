@@ -326,7 +326,10 @@ void Main_Game(int argc, char * argv[])
 		Session.Resume();
 #ifdef RA2_GAME_TESTS
 		DebugString("TEST scenario started\n");
+		extern bool Check_Edition_Gameplay();
+		DebugString("TEST edition gameplay %s\n", Check_Edition_Gameplay() ? "passed" : "failed");
 		const int test_start = Frame;
+		int next_economy_sample = 900;
 		bool checked_menu = false;
 		bool checked_focus = false;
 		bool saved = false;
@@ -349,7 +352,9 @@ void Main_Game(int argc, char * argv[])
 				checked_focus = true;
 				GameTest::Begin_Focus_Check();
 			}
-			if ((GameTest::Menus || GameTest::Focus) && Frame - test_start >= 23) {
+			if ((GameTest::Menus || GameTest::Focus) && !GameTest::Save && Frame - test_start >= 23) {
+				// A fast skirmish can finish the test before the next focus timer tick.
+				if (GameTest::Focus) GameTest::Finish_Focus_Check();
 				DebugString("TEST continued scenario after menus\n");
 				break;
 			}
@@ -358,14 +363,32 @@ void Main_Game(int argc, char * argv[])
 				if (GameTest::Validate_Bad_Saves()) DebugString("TEST rejected damaged saves and preserved existing save\n");
 				break;
 			}
+			if (GameTest::CampaignRun && Frame >= (GameTest::Extended ? 360 : 60)) {
+				if (!GameTest::Advance_Campaign()) break;
+				continue;
+			}
+			if (GameTest::Endurance && !GameTest::Load && Frame - test_start >= next_economy_sample) {
+				extern bool Check_Edition_Economy(int elapsed);
+				if (!Check_Edition_Economy(next_economy_sample)) {
+					DebugString("TEST economy failed at frame %d\n", Frame);
+					break;
+				}
+				DebugString("TEST economy verified at %d\n", next_economy_sample);
+				next_economy_sample += 900;
+			}
 			if (GameTest::Save && !saved && Frame - test_start >= GameTest::Save_Frame()) {
 				saved = true;
+				if (GameTest::Extended && !GameTest::Endurance && Session.Type == GAME_SKIRMISH) {
+					// Simulate an in-game speed change without changing the lobby.
+					Options.GameSpeed = Session.Options.GameSpeed == 1 ? 3 : 1;
+					DebugString("TEST skirmish speed changed after launch\n");
+				}
 				GameTest::Snapshot("saved.txt");
 				DebugString("TEST saving game\n");
 				if (Save_Game(GameTest::Filename, L"Modern test")) DebugString("TEST save complete\n");
 				GameTest::Start_Random_Trace();
 			}
-			if (Frame - test_start >= GameTest::Continue_Frames() + (GameTest::Load ? 0 : GameTest::Save_Frame())) {
+			if (!GameTest::CampaignRun && Frame - test_start >= GameTest::Continue_Frames() + (GameTest::Load ? 0 : GameTest::Save_Frame())) {
 				GameTest::Capture(GameTest::Load ? L"resumed.png" : L"campaign.png");
 				GameTest::Snapshot(GameTest::Load ? "resumed.txt" : "uninterrupted.txt");
 				if (GameTest::Load && test_start >= GameTest::Save_Frame()) DebugString("TEST load resumed\n");
@@ -788,7 +811,8 @@ char const * Name_From_Source(SourceType source)
 // FUNCTION: GAMEMD 0x0048DBE0
 TheaterType Theater_From_Name(char const * name)
 {
-	for (TheaterType index = THEATER_FIRST; index < THEATER_COUNT; index++) {
+	if (!name) return THEATER_NONE;
+	for (TheaterType index = THEATER_FIRST; Theater_Available(index); index++) {
 		if (stricmp(name, Theaters[index].Name) == 0) {
 			return(index);
 		}

@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "d2d_display.h"
 #include "misc.h"
 
@@ -292,7 +293,7 @@ int __fastcall WDT_Theater_Choice_Menu(int side)
 	char buffer[128];
 	Wstring const & faction = WDT_Faction_Name(side);
 	sprintf(buffer, "TheaterChoice%sMenu", faction.c_str());
-	GraphicMenu * gmenu = Do_Graphic_Menu("WDTChoiceMD.ini", buffer);
+	GraphicMenu * gmenu = Do_Graphic_Menu(Edition::Select("WDTChoice.ini", "WDTChoiceMD.ini"), buffer);
 	if (gmenu == NULL) {
 		return 0;
 	}

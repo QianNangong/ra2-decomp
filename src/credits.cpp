@@ -19,6 +19,7 @@
 #include "rules.h"
 #include "scenario.h"
 #include "scheme.h"
+#include "sidebar.h"
 #include "tab.h"
 #include "voc.h"
 #include "vox.h"
@@ -72,7 +73,6 @@ CreditClass::CreditClass(void) :
 {
 }
 
-extern HouseClass * ObserverHouse;
 namespace Drawing { extern RGBClass TooltipColor; }
 
 // Formats a duration as hours, minutes and seconds, capped at 99 hours.
@@ -96,7 +96,7 @@ void CreditClass::Graphic_Logic(bool forced)
 	if (forced || IsToRedraw) {
 		int xx = SidebarSurface->Get_Width() / 2;
 
-		if (PlayerPtr == ObserverHouse) {
+		if (SidebarClass::Show_Observer_Sidebar()) {
 			Map.Draw_Credits_Tab();
 
 			int side = Scen->PlayerSideIndex;
@@ -146,7 +146,7 @@ void CreditClass::AI(bool forced)
 
 	_last = Frame;
 
-	if (PlayerPtr == ObserverHouse) {
+	if (SidebarClass::Show_Observer_Sidebar()) {
 		int c = Scen->ElapsedTimer() / TIMER_SECOND;
 		Credits = c;
 		if (c == Current && !forced) return;

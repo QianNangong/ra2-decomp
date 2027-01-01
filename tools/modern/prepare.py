@@ -1,66 +1,65 @@
 # SPDX-License-Identifier: MIT
-"""Stage only missing OpenTS headers. The local Yuri's Revenge headers take priority."""
+"""Prepare the modern build's headers, import library and Windows resources."""
 import argparse
-import csv
-import ctypes
 from pathlib import Path
 import struct
 import subprocess
 import sys
 
+import build_version
+import fallback_artwork
+import import_artwork
+
 ROOT = Path(__file__).resolve().parents[2]
+# A fresh checkout needs no private reference tree. Reuse a local pinned
+# TibSun checkout when present, otherwise fetch headers under build/.
 TIBSUN = ROOT / 'reference' / 'tibsun'
+if not (TIBSUN / 'code' / 'always.h').is_file():
+    TIBSUN = ROOT / 'build' / 'modern' / 'deps' / 'tibsun'
 REVISION = 'dbfbfbfaac40364ce7e1cd8fad7bcade5c6fb0d4'
+ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 192, 256)
 
 
-def artwork(exe: Path) -> bytes:
-    """Read icon and cursor resources from the player's copy without loading executable code."""
-    data = bytearray(struct.pack('<IIHHHH16x', 0, 32, 0xffff, 0, 0xffff, 0))
-    if not exe.is_file():
-        return data
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    ptr, word = ctypes.c_void_p, ctypes.c_uint32
-    for name, result, args in [
-        ('LoadLibraryExW', ptr, [ctypes.c_wchar_p, ptr, word]),
-        ('FreeLibrary', word, [ptr]), ('FindResourceW', ptr, [ptr, ptr, ptr]),
-        ('LoadResource', ptr, [ptr, ptr]), ('LockResource', ptr, [ptr]),
-        ('SizeofResource', word, [ptr, ptr])
-    ]:
-        fn = getattr(kernel, name)
-        fn.argtypes, fn.restype = args, result
-    module = kernel.LoadLibraryExW(str(exe.resolve()), None, 0x22)
-    if not module:
-        raise ctypes.WinError(ctypes.get_last_error())
-    seen = set()
+def file_icon() -> import_artwork.Art:
+    """Convert the rendered ICO directory into one group and its PNG resources."""
+    ico = (ROOT / 'src' / 'resources' / 'factions.ico').read_bytes()
+    if ico[:6] != struct.pack('<HHH', 0, 1, len(ICON_SIZES)):
+        raise ValueError('Invalid factions.ico header or image count')
+    group = bytearray(ico[:6])
+    result = {}
+    offset = 6 + 16 * len(ICON_SIZES)
+    for index, size in enumerate(ICON_SIZES):
+        # The ICO directory stores 256 as zero. In the resource group the
+        # 32-bit file offset is replaced by a 16-bit RT_ICON ordinal.
+        entry = ico[6 + 16 * index:22 + 16 * index]
+        if len(entry) != 16 or entry[:8] != struct.pack('<BBBBHH', size % 256, size % 256, 0, 0, 1, 32):
+            raise ValueError(f'Invalid {size}px entry in factions.ico')
+        length, start = struct.unpack_from('<II', entry, 8)
+        data = ico[start:start + length]
+        header = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + struct.pack('>IIBB', size, size, 8, 6)
+        if start != offset or len(data) != length or not data.startswith(header):
+            raise ValueError(f'Expected a {size}px RGBA PNG in factions.ico')
+        image_id = 0x7000 + index
+        group.extend(entry[:12] + struct.pack('<H', image_id))
+        result[import_artwork.ICON, image_id] = data
+        offset += length
+    if offset != len(ico):
+        raise ValueError('Extra bytes in factions.ico')
+    result[import_artwork.GROUP_ICON, import_artwork.FILE_ICON] = bytes(group)
+    return result
 
-    def add(kind, ordinal, language):
-        if (kind, ordinal, language) in seen:
-            return
-        seen.add((kind, ordinal, language))
-        resource = kernel.FindResourceW(module, ordinal, kind)
-        if not resource:
-            raise ValueError(f'{exe.name} is missing resource {kind}/{ordinal}')
-        size = kernel.SizeofResource(module, resource)
-        address = kernel.LockResource(kernel.LoadResource(module, resource))
-        if not address or not size:
-            raise ctypes.WinError(ctypes.get_last_error())
-        block = ctypes.string_at(address, size)
-        data.extend(struct.pack('<II4HIHHII', size, 32, 0xffff, kind, 0xffff, ordinal,
-                                0, 0x1030, language, 0, 0))
-        data.extend(block)
-        data.extend(bytes(-size % 4))
-        if kind in (12, 14):
-            for i in range(struct.unpack_from('<H', block, 4)[0]):
-                image_id = struct.unpack_from('<H', block, 6 + 14 * i + 12)[0]
-                add(1 if kind == 12 else 3, image_id, language)
 
-    try:
-        with (ROOT / 'src/resources/artwork_groups.csv').open() as groups:
-            for row in csv.DictReader(groups):
-                add({'cursor': 12, 'icon': 14}[row['kind']], int(row['ordinal']), int(row['language']))
-    finally:
-        kernel.FreeLibrary(module)
-    return data
+def artwork(game_dir: Path) -> bytes:
+    """Use original artwork for each installed edition and a built-in set for any missing one."""
+    def read(name, expansion):
+        source = game_dir / name
+        if not source.is_file():
+            return fallback_artwork.artwork(expansion)
+        with import_artwork.ResourceReader(source) as reader:
+            return reader.artwork()
+
+    art = import_artwork.merge(read('game.exe', False), read('gamemd.exe', True), file_icon())
+    return import_artwork.resource_file(art)
 
 
 def write_changed(path, content):
@@ -82,6 +81,8 @@ def prepare(out: Path, fetch: bool):
         if tip != REVISION:
             raise SystemExit(f'Expected TibSun revision {REVISION}, found {tip}')
     staged = out / 'include'
+    ids = Path('wolapi/wolapi_i.c')
+    write_changed(staged / ids, (TIBSUN / 'code' / ids).read_bytes())
     for source in (TIBSUN / 'code').rglob('*'):
         if source.suffix.lower() not in {'.h', '.hh', '.hpp', '.inl'} or not source.is_file():
             continue
@@ -112,6 +113,14 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, default=ROOT / 'build' / 'modern')
     parser.add_argument('--fetch', action='store_true', help='obtain the pinned OpenTS dependency')
     parser.add_argument('--game-dir', type=Path, default=ROOT / 'Command & Conquer Red Alert II')
+    parser.add_argument('--version-header', type=Path, help='generated header for the Windows resource compiler')
     args = parser.parse_args()
+    if args.version_header:
+        try:
+            parts = build_version.version_parts(build_version.commit_count())
+        except ValueError as error:
+            parser.error(str(error))
+        print('Player version ' + '.'.join(map(str, parts)))
+        write_changed(args.version_header, build_version.version_header(parts))
     prepare(args.out, args.fetch)
-    write_changed(args.out / 'artwork.res', artwork(args.game_dir / 'gamemd.exe'))
+    write_changed(args.out / 'artwork.res', artwork(args.game_dir))

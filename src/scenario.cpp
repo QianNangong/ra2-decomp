@@ -4,7 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "savefields.h"
+#include "savepath.h"
 
 extern int WestwoodOnline_GameID;
 #include "audattr.h"
@@ -294,14 +296,17 @@ void ScenarioClass::Reset(void)
 	NormalLighting.RedTint = 100;
 	NormalLighting.GreenTint = 100;
 	NormalLighting.BlueTint = 100;
-	NormalLighting.GroundLight = 50;
-	NormalLighting.LevelLight = 8;
-	IonAmbientLight = 87;
-	IonLighting.RedTint = 30;
-	IonLighting.GreenTint = 40;
-	IonLighting.BlueTint = 75;
-	IonLighting.GroundLight = 0;
-	IonLighting.LevelLight = 0;
+	if (Edition::IsRA2()) {
+		NormalLighting.GroundLight = 100;
+		NormalLighting.LevelLight = 16;
+		IonAmbientLight = 100;
+		IonLighting = {0, 0, 0, 100, 16};
+	} else {
+		NormalLighting.GroundLight = 50;
+		NormalLighting.LevelLight = 8;
+		IonAmbientLight = 87;
+		IonLighting = {30, 40, 75, 0, 0};
+	}
 	NukeAmbient = 200;
 	NukeLighting.RedTint = 175;
 	NukeLighting.GreenTint = 150;
@@ -337,7 +342,7 @@ void ScenarioClass::Reset(void)
 	LS800BkgdName[0] = '\0';
 	LS800BkgdPal[0] = '\0';
 	TeamsPresent = false;
-	NumCoopHumanStartSpots = 4;
+	NumCoopHumanStartSpots = Edition::IsRA2() ? 2 : 4;
 
 	AllowableUnits.Clear();
 	AllowableUnitMaximums.Clear();
@@ -359,13 +364,19 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		}
 	}
 
+	// On restart the caller can pass Scen->ScenarioName itself. Retain the
+	// supplied name while Read_Scenario clears the previous scenario.
+	if (!name || !*name || strlen(name) >= sizeof(Scen->ScenarioName)) return false;
+	char scenario_name[sizeof(Scen->ScenarioName)];
+	strcpy_s(scenario_name, name);
+	_strupr_s(scenario_name);
+	name = scenario_name;
 	Scen->Campaign = campaign;
 
-	DebugString("\n----- Starting scnenario: %s -----\n", name);
+	DebugString("\n----- Starting scenario: %s -----\n", name);
 	DebugString("Player Count: %d\n", Session.Players.Count());
 
-	strcpy(Scen->ScenarioName, name);
-	strupr(Scen->ScenarioName);
+	strcpy_s(Scen->ScenarioName, name);
 
 	CD::Set_Required_Disk(DISK_ANY);
 
@@ -383,20 +394,20 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	}
 
 	Session.Suspended++;
-
-	if (!CD::Force_Available()) {
+	const bool available = CD::Force_Available();
+	Session.Suspended--;
+	if (!available) {
 		if (Session.Type == GAME_INTERNET) {
 			Set_Chat_Auto_Reply(false, L"");
 		}
 		return(false);
 	}
-	Session.Suspended--;
 
 	Hide_Mouse();
 
 	{
 		CCINIClass ini;
-		CCFileClass file(name);
+		CCFileClass file(save::MapFile(name).c_str());
 		if (ini.Load(file, true, false)) {
 			VQType movie = ini.Get_VQType("Basic", "Intro", VQ_NONE);
 			if (movie == VQ_NONE) {
@@ -419,12 +430,6 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 			Set_Chat_Auto_Reply(false, L"");
 		}
 		return(false);
-	}
-
-	char buffer[25];
-
-	if (Scen->BriefMovie != VQ_NONE) {
-		wsprintf(buffer, "%s.VQA", Movies[Scen->BriefMovie]);
 	}
 
 	if (Scen->StartingDropships > 0) {
@@ -595,7 +600,10 @@ void Toggle_Display_Mode(bool ingame)
 	} else {
 		if (VisibleRect.Width != Options.ShellWidth || VisibleRect.Height != Options.ShellHeight) {
 			DebugString("Toggle display mode back to shell res\n");
-			Change_Display_Mode(Options.ShellWidth, Options.ShellHeight);
+			if (!Change_Display_Mode(Options.ShellWidth, Options.ShellHeight) &&
+				Edition::IsRA2() && Options.ShellHeight == 400 && Change_Display_Mode(640, 480)) {
+				Options.ShellHeight = 480;
+			}
 		}
 	}
 }
@@ -692,9 +700,9 @@ bool Read_Scenario(char const * fname)
 	Scen->IsReadingScenario = true;
 	ScenarioInit++;
 
-	char * ext = name + strlen(name) - 4;
+	const char *ext = strrchr(name, '.');
 
-	if (stricmp(ext, ".SED") == 0) {
+	if (ext && stricmp(ext, ".SED") == 0) {
 		Scen->IsRandom = true;
 		DebugString("Scen->IsRandom = true\n");
 	} else {
@@ -1248,16 +1256,19 @@ void Do_Win(void)
 		}
 
 		if (!skip) {
+			const char *next;
 			if (Scen->IsNoMapSel) {
-				if (Scen->GlobalFlags[1].Value) {
-					Map_Select_Advance(Scen, Scen->AltNextScenarioName);
-				} else {
-					Map_Select_Advance(Scen, Scen->NextScenarioName);
-				}
+				next = Map_Select_Advance(Scen, Scen->GlobalFlags[1].Value ?
+					Scen->AltNextScenarioName : Scen->NextScenarioName);
 			} else {
 				MouseCursor->Show_Mouse();
-				Map_Selection(Scen);
+				next = Map_Selection(Scen);
 				MouseCursor->Hide_Mouse();
+			}
+			if (!next) {
+				GameActive = false;
+				MouseCursor->Show_Mouse();
+				return;
 			}
 		}
 
@@ -1323,7 +1334,11 @@ void Do_Win(void)
 	GameActive = true;
 #endif
 
-	while (!Start_Scenario(Scen->ScenarioName, true, Scen->Campaign)) {
+	// Required files already offer Retry/Cancel. Respect cancellation instead
+	// of re-entering the disk prompt indefinitely.
+	if (!Start_Scenario(Scen->ScenarioName, true, Scen->Campaign)) {
+		GameActive = false;
+		return;
 	}
 
 	if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && Session.MPGameMode->IsCampaignMode()) {
@@ -1484,7 +1499,10 @@ void Do_Lose(void)
 			Keyboard->Clear();
 		}
 
-		Start_Scenario(Scen->ScenarioName, false, Scen->Campaign);
+		if (!Start_Scenario(Scen->ScenarioName, false, Scen->Campaign)) {
+			GameActive = false;
+			return;
+		}
 
 		if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && Session.MPGameMode != NULL && Session.MPGameMode->IsCampaignMode()) {
 			Session.Create_Connections();
@@ -1539,7 +1557,10 @@ void Do_Restart(void)
 	Map.Set_Default_Mouse(MOUSE_NORMAL, false);
 	Keyboard->Clear();
 
-	Start_Scenario(Scen->ScenarioName, false, Scen->Campaign);
+	if (!Start_Scenario(Scen->ScenarioName, false, Scen->Campaign)) {
+		GameActive = false;
+		return;
+	}
 	Environment.Restore();
 
 	while (timer > 0) {
@@ -1720,6 +1741,10 @@ int Player_Side(void);
 // FUNCTION: GAMEMD 0x00686B20
 bool Read_Scenario_INI(CCINIClass & ini, bool is_mapgen)
 {
+	// Check before clearing the running scenario or indexing the tile tables.
+	const TheaterType theater = ini.Get_TheaterType("Map", "Theater", THEATER_TEMPERATE);
+	if (!Theater_Available(theater)) return false;
+
 	char buffer[32];
 	char savename[36];
 	bool preview = (Session.Type == GAME_NORMAL);
@@ -1765,7 +1790,7 @@ again:
 			cfile.Close();
 		}
 
-		cfile.Set_Name("MISSIONMD.INI");
+		cfile.Set_Name(Edition::Select("MISSION.INI", "MISSIONMD.INI"));
 		if (cfile.Is_Available()) {
 			mini.Load(cfile, false);
 
@@ -1893,7 +1918,7 @@ again:
 	TacticalMap = new Tactical;
 	TacticalMap->Set_View_Dimensions(TacticalRect);
 
-	Scen->Theater = ini.Get_TheaterType("Map", "Theater", THEATER_TEMPERATE);
+	Scen->Theater = theater;
 	Init_Theater(Scen->Theater);
 	Session.Update_Progress(30);
 
@@ -2214,8 +2239,8 @@ void Assign_Houses(void)
 		housep->Scheme = Session.Color_Index_To_Scheme(player->Player.Color);
 		housep->Initialize_Radar_Color();
 		housep->Update_Laser_Color();
-		housep->StartingPoint = player->Get_Start();
-		housep->StartingAllies = player->Slot.Team;
+		housep->StartingPoint = Edition::IsRA2() ? LOBBY_RANDOM : player->Get_Start();
+		housep->StartingAllies = Edition::IsRA2() ? -1 : player->Slot.Team;
 
 		if (index == 0) {
 			PlayerPtr = housep;
@@ -2247,8 +2272,8 @@ void Assign_Houses(void)
 			housep->Scheme = Session.Color_Index_To_Scheme(color);
 			housep->Initialize_Radar_Color();
 			housep->Update_Laser_Color();
-			housep->StartingPoint = Session.Options.AISlots.Starts[slot];
-			housep->StartingAllies = Session.Options.AISlots.Allies[slot];
+			housep->StartingPoint = Edition::IsRA2() ? LOBBY_RANDOM : Session.Options.AISlots.Starts[slot];
+			housep->StartingAllies = Edition::IsRA2() ? -1 : Session.Options.AISlots.Allies[slot];
 			if (housep->StartingAllies != -1) {
 				Scen->TeamsPresent = true;
 			}
@@ -2926,12 +2951,33 @@ bool ScenarioClass::ReadStartPoints(CCINIClass const & ini)
 	Height = ini.Get_Int(SECTION, "Height", Height);
 	NumberStartingPoints = ini.Get_Int(SECTION, "NumberStartingPoints", NumberStartingPoints);
 	if (NumberStartingPoints > int(ARRAY_SIZE(StartingPoints))) NumberStartingPoints = ARRAY_SIZE(StartingPoints);
-	NumCoopHumanStartSpots = ini.Get_Int(SECTION, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
+	NumCoopHumanStartSpots = Edition::IsRA2() ? 2 : ini.Get_Int(SECTION, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
 	for (int i = 0; i < NumberStartingPoints; i++) {
 		sprintf(buffer, "Waypoint%d", i + 1);
 		StartingPoints[i] = ini.Get_Point(SECTION, buffer, StartingPoints[i]);
 	}
 	return(true);
+}
+
+int ScenarioClass::LightingStruct::Read(const CCINIClass &ini, bool storm, int ambient)
+{
+	const bool ra2 = Edition::IsRA2();
+	auto percent = [&](const char *key, int value) {
+		const double fallback = ra2 ? value * 0.01 : value / 100.0;
+		return static_cast<int>(ini.Get_Float("Lighting", key, fallback) * 100.0 + (ra2 ? 0.0 : 0.01));
+	};
+	auto intensity = [&](const char *key, int value) {
+		// 1.006 truncates the default to whole light units before the INI lookup.
+		const double fallback = ra2 ? value / NORMAL_LIGHT : value / static_cast<float>(NORMAL_LIGHT);
+		return static_cast<int>(ini.Get_Float("Lighting", key, fallback) * NORMAL_LIGHT + (ra2 ? 0.0 : 0.01));
+	};
+	const int result = percent(storm ? "IonAmbient" : "Ambient", ambient);
+	RedTint = percent(storm ? "IonRed" : "Red", RedTint);
+	GreenTint = percent(storm ? "IonGreen" : "Green", GreenTint);
+	BlueTint = percent(storm ? "IonBlue" : "Blue", BlueTint);
+	GroundLight = intensity(storm ? "IonGround" : "Ground", GroundLight);
+	LevelLight = intensity(storm ? "IonLevel" : "Level", LevelLight);
+	return result;
 }
 
 // FUNCTION: GAMEMD 0x00689E90
@@ -2951,7 +2997,7 @@ bool ScenarioClass::Read_INI(CCINIClass & ini)
 	Height = ini.Get_Int(HEADER, "Height", Height);
 	NumberStartingPoints = ini.Get_Int(HEADER, "NumberStartingPoints", NumberStartingPoints);
 	if (NumberStartingPoints > int(ARRAY_SIZE(StartingPoints))) NumberStartingPoints = ARRAY_SIZE(StartingPoints);
-	NumCoopHumanStartSpots = ini.Get_Int(HEADER, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
+	NumCoopHumanStartSpots = Edition::IsRA2() ? 2 : ini.Get_Int(HEADER, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
 	char name[12];
 	for (i = 0; i < NumberStartingPoints; i++) {
 		sprintf(name, "Waypoint%d", i + 1);
@@ -3018,28 +3064,23 @@ bool ScenarioClass::Read_INI(CCINIClass & ini)
 	ini.Get_String(RANKING, "OverParMessage", "GUI:NoOverParMessage", OverParMessage, sizeof(OverParMessage));
 
 	char const * const LIGHTING = "Lighting";
-	AmbientLight = (int)(100.0 * ini.Get_Float(LIGHTING, "Ambient", AmbientLight / 100.0) + 0.01);
-	CurrentAmbientLight = AmbientLight;
-	DesiredAmbientLight = AmbientLight;
-	NormalLighting.RedTint = (int)(100.0 * ini.Get_Float(LIGHTING, "Red", NormalLighting.RedTint / 100.0) + 0.01);
-	NormalLighting.GreenTint = (int)(100.0 * ini.Get_Float(LIGHTING, "Green", NormalLighting.GreenTint / 100.0) + 0.01);
-	NormalLighting.BlueTint = (int)(100.0 * ini.Get_Float(LIGHTING, "Blue", NormalLighting.BlueTint / 100.0) + 0.01);
-	NormalLighting.GroundLight = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "Ground", NormalLighting.GroundLight / (float)NORMAL_LIGHT) + 0.01);
-	NormalLighting.LevelLight = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "Level", NormalLighting.LevelLight / (float)NORMAL_LIGHT) + 0.01);
-	IonAmbientLight = (int)(100.0 * ini.Get_Float(LIGHTING, "IonAmbient", IonAmbientLight / 100.0) + 0.01);
-	IonLighting.RedTint = (int)(100.0 * ini.Get_Float(LIGHTING, "IonRed", IonLighting.RedTint / 100.0) + 0.01);
-	IonLighting.GreenTint = (int)(100.0 * ini.Get_Float(LIGHTING, "IonGreen", IonLighting.GreenTint / 100.0) + 0.01);
-	IonLighting.BlueTint = (int)(100.0 * ini.Get_Float(LIGHTING, "IonBlue", IonLighting.BlueTint / 100.0) + 0.01);
-	IonLighting.GroundLight = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "IonGround", IonLighting.GroundLight / (float)NORMAL_LIGHT) + 0.01);
-	IonLighting.LevelLight = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "IonLevel", IonLighting.LevelLight / (float)NORMAL_LIGHT) + 0.01);
+	DesiredAmbientLight = CurrentAmbientLight = AmbientLight = NormalLighting.Read(ini, false, AmbientLight);
+	if (Edition::IsRA2()) {
+		// Base maps use the normal palette for omitted ion storm settings.
+		IonLighting = NormalLighting;
+		IonAmbientLight = AmbientLight;
+	}
+	IonAmbientLight = IonLighting.Read(ini, true, IonAmbientLight);
 	NukeAmbientChangeRate = (int)ini.Get_Float(LIGHTING, "NukeAmbientChangeRate", NukeAmbientChangeRate);
-	DominatorAmbient = (int)(100.0 * ini.Get_Float(LIGHTING, "DominatorAmbient", DominatorAmbient / 100.0) + 0.01);
-	DominatorLighting.RedTint = (int)(100.0 * ini.Get_Float(LIGHTING, "DominatorRed", DominatorLighting.RedTint / 100.0) + 0.01);
-	DominatorLighting.GreenTint = (int)(100.0 * ini.Get_Float(LIGHTING, "DominatorGreen", DominatorLighting.GreenTint / 100.0) + 0.01);
-	DominatorLighting.BlueTint = (int)(100.0 * ini.Get_Float(LIGHTING, "DominatorBlue", DominatorLighting.BlueTint / 100.0) + 0.01);
-	DominatorLighting.GroundLight = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "DominatorGround", DominatorLighting.GroundLight / (float)NORMAL_LIGHT) + 0.01);
-	DominatorLighting.LevelLight = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "DominatorLevel", DominatorLighting.LevelLight / (float)NORMAL_LIGHT) + 0.01);
-	DominatorAmbientChangeRate = (int)(1000.0 * ini.Get_Float(LIGHTING, "DominatorAmbientChangeRate", DominatorAmbientChangeRate / 1000.0f) + 0.01);
+	if (!Edition::IsRA2()) {
+		DominatorAmbient = (int)(100.0 * ini.Get_Float(LIGHTING, "DominatorAmbient", DominatorAmbient / 100.0) + 0.01);
+		DominatorLighting.RedTint = (int)(100.0 * ini.Get_Float(LIGHTING, "DominatorRed", DominatorLighting.RedTint / 100.0) + 0.01);
+		DominatorLighting.GreenTint = (int)(100.0 * ini.Get_Float(LIGHTING, "DominatorGreen", DominatorLighting.GreenTint / 100.0) + 0.01);
+		DominatorLighting.BlueTint = (int)(100.0 * ini.Get_Float(LIGHTING, "DominatorBlue", DominatorLighting.BlueTint / 100.0) + 0.01);
+		DominatorLighting.GroundLight = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "DominatorGround", DominatorLighting.GroundLight / (float)NORMAL_LIGHT) + 0.01);
+		DominatorLighting.LevelLight = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "DominatorLevel", DominatorLighting.LevelLight / (float)NORMAL_LIGHT) + 0.01);
+		DominatorAmbientChangeRate = (int)(1000.0 * ini.Get_Float(LIGHTING, "DominatorAmbientChangeRate", DominatorAmbientChangeRate / 1000.0f) + 0.01);
+	}
 
 	Session.Update_Progress(55);
 	Call_Back();
@@ -3128,7 +3169,7 @@ bool ScenarioClass::Write_INI(CCINIClass & ini, bool mplayer) const
 		}
 	}
 	ini.Put_Int(HEADER, "NumberStartingPoints", count);
-	ini.Put_Int(HEADER, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
+	if (!Edition::IsRA2()) ini.Put_Int(HEADER, "NumCoopHumanStartSpots", NumCoopHumanStartSpots);
 
 	char name[12];
 	for (int i = 0; i < MAX_PLAYERS; i++) {
@@ -3214,13 +3255,15 @@ bool ScenarioClass::Write_INI(CCINIClass & ini, bool mplayer) const
 	ini.Put_Float(LIGHTING, "IonBlue", ((double)IonLighting.BlueTint) / 100.0);
 	ini.Put_Float(LIGHTING, "IonGround", ((double)IonLighting.GroundLight) / NORMAL_LIGHT);
 	ini.Put_Float(LIGHTING, "IonLevel", ((double)IonLighting.LevelLight) / 1000.0);
-	ini.Put_Float(LIGHTING, "DominatorAmbient", ((double)DominatorAmbient) / 100.0);
-	ini.Put_Float(LIGHTING, "DominatorRed", ((double)DominatorLighting.RedTint) / 100.0);
-	ini.Put_Float(LIGHTING, "DominatorGreen", ((double)DominatorLighting.GreenTint) / 100.0);
-	ini.Put_Float(LIGHTING, "DominatorBlue", ((double)DominatorLighting.BlueTint) / 100.0);
-	ini.Put_Float(LIGHTING, "DominatorGround", ((double)DominatorLighting.GroundLight) / 1000.0);
-	ini.Put_Float(LIGHTING, "DominatorLevel", ((double)DominatorLighting.LevelLight) / 1000.0);
-	ini.Put_Float(LIGHTING, "DominatorAmbientChangeRate", ((double)DominatorAmbientChangeRate) / 1000.0);
+	if (!Edition::IsRA2()) {
+		ini.Put_Float(LIGHTING, "DominatorAmbient", ((double)DominatorAmbient) / 100.0);
+		ini.Put_Float(LIGHTING, "DominatorRed", ((double)DominatorLighting.RedTint) / 100.0);
+		ini.Put_Float(LIGHTING, "DominatorGreen", ((double)DominatorLighting.GreenTint) / 100.0);
+		ini.Put_Float(LIGHTING, "DominatorBlue", ((double)DominatorLighting.BlueTint) / 100.0);
+		ini.Put_Float(LIGHTING, "DominatorGround", ((double)DominatorLighting.GroundLight) / 1000.0);
+		ini.Put_Float(LIGHTING, "DominatorLevel", ((double)DominatorLighting.LevelLight) / 1000.0);
+		ini.Put_Float(LIGHTING, "DominatorAmbientChangeRate", ((double)DominatorAmbientChangeRate) / 1000.0);
+	}
 	return(true);
 }
 

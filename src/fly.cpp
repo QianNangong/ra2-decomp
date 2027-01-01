@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "movement.h"
 #include "globals.h"
 #include "geometry.h"
@@ -453,6 +454,7 @@ void FlyLocomotionClass::Movement_AI(void)
 	if (Is_Moving()) {
 		const TechnoTypeClass *ttype = LinkedTo->TClass;
 		bool is_dropship = ttype->IsDropship;
+		const bool hunter = Edition::IsRA2() && ttype->IsHunterSeeker;
 
 		LinkedTo->Mark(MARK_UP);
 
@@ -514,7 +516,9 @@ void FlyLocomotionClass::Movement_AI(void)
 				LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
 			} else {
 				int climb = FlightLevel - current_height;
-				climb = MIN(is_loaded ? 10 : 20, climb);
+				const int speed = hunter ? (IsTakingOff ? Rule->HunterSeekerEmergeSpeed : Rule->HunterSeekerAscentSpeed)
+					: (is_loaded ? 10 : 20);
+				climb = MIN(speed, climb);
 				LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
 			}
 
@@ -541,6 +545,8 @@ void FlyLocomotionClass::Movement_AI(void)
 						descent = current_height;
 					}
 				}
+			} else if (hunter) {
+				descent = MIN(Rule->HunterSeekerDescentSpeed, current_height);
 			} else {
 				if (descent / 20 < descent) {
 					descent /= 20;
@@ -1175,7 +1181,7 @@ void FlyLocomotionClass::Tumble(void)
 // FUNCTION: GAMEMD 0x004CFE20
 int STDMETHODCALLTYPE FlyLocomotionClass::Apparent_Speed(void)
 {
-	return Movement::Step(LinkedTo->TClass->MaxSpeed * CurrentSpeed, LinkedTo->Movement_Speed_Multiplier());
+	return Movement::Flight_Step(LinkedTo->TClass->MaxSpeed, CurrentSpeed, LinkedTo->Movement_Speed_Multiplier());
 }
 
 // FUNCTION: GAMEMD 0x004CFE50

@@ -3,6 +3,7 @@
 
 #include "always.h"
 #include "savearchive.h"
+#include "savepath.h"
 #include "savefields.h"
 #include "saverefs.h"
 #include "savever.h"
@@ -170,7 +171,7 @@ bool Errors(const char *filename)
 	Swizzler.Discard();
 
 	// A sharing conflict at replacement time must preserve the previous file.
-	HANDLE hold = CreateFileA(filename, GENERIC_READ, FILE_SHARE_READ, nullptr,
+	HANDLE hold = CreateFileA(save::Path(filename).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
 		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	CHECK(hold != INVALID_HANDLE_VALUE);
 	OK(save::Write(&locked, 42));
@@ -222,6 +223,12 @@ bool Reject(const char *filename, const char *mode)
 	save::Archive archive;
 	if (!std::strcmp(mode, "reject")) {
 		CHECK(!archive.Open(filename, info));
+	} else if (!std::strcmp(mode, "reject-header")) {
+		CHECK(!save::Archive::Inspect(filename, info) && !archive.Open(filename, info));
+	} else if (!std::strcmp(mode, "reject-path")) {
+		CHECK(!save::Archive::Inspect(filename, info) && !archive.Open(filename, info));
+		OK(save::Write(&archive, 1234));
+		CHECK(!archive.Publish(filename, info));
 	} else if (!std::strcmp(mode, "reject-count")) {
 		int count = 10;
 		CHECK(archive.Open(filename, info));
@@ -235,7 +242,8 @@ bool Reject(const char *filename, const char *mode)
 
 int main(int argc, char **argv)
 {
-	if (argc != 3) return 2;
+	if (argc != 4) return 2;
+	Edition::Initialize(nullptr, argc, argv);
 	if (!std::strcmp(argv[1], "write")) return WriteGame(argv[2]) ? 0 : 1;
 	if (!std::strcmp(argv[1], "read")) return ReadGame(argv[2]) && Errors(argv[2]) ? 0 : 1;
 	return Reject(argv[2], argv[1]) ? 0 : 1;

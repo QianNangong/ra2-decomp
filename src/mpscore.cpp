@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "rect.h"
 #include "geometry.h"
 #include "house.h"
@@ -22,6 +23,7 @@
 #include "stringtable.h"
 #include "ownrdraw.h"
 #include "resources/resource_ids.h"
+#include "resources/score_controls.h"
 
 // SYNTHETIC: GAMEMD 0x005C94F0 SYMBOL
 // _$E2
@@ -61,7 +63,6 @@ void __fastcall Load_Multiplayer_Score_Screen_Art(int side);
 void Free_Multiplayer_Score_Screen_Art(void);
 void __fastcall Draw_Multiplayer_Score_Screen(Surface * surface, Rect const * rect);
 void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *rect);
-int __fastcall Dialog_Box(int resource, DLGPROC proc, bool focus);
 int CALLBACK MPScore_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 MPlayerScoreType * SortedScores[MAX_PLAYERS];
@@ -91,7 +92,7 @@ void MPScoreScreen::Present(void)
 	Rect rect(0, 0, VideoModeWidth, VideoModeHeight);
 	Draw_Multiplayer_Score_Screen(HiddenSurface, &rect);
 	Update_Visible_Surface(true, HiddenSurface, false);
-	Dialog_Box(IDD_MPSCORE, MPScore_Dialog_Proc, false);
+	Dialog_Box(IDD_MPSCORE, MPScore_Dialog_Proc, nullptr);
 	Draw_Multiplayer_Score_Screen(HiddenSurface, &rect);
 	Update_Visible_Surface(true, HiddenSurface, false);
 	Free_Multiplayer_Score_Screen_Art();
@@ -134,6 +135,7 @@ void MP_Tally_Scores(void)
 		if (!hptr || hptr->Class->IsMultiplayPassive == true || hptr == ObserverHouse) {
 			continue;
 		}
+		if (Session.NumScores >= MAX_MULTI_NAMES) break;
 		int score_index = Session.NumScores++;
 		Session.Score[score_index].Wins = 0;
 		wcscpy(Session.Score[score_index].Name, hptr->UIName);
@@ -218,16 +220,7 @@ void __fastcall Inset_Rect(Rect * rect, int dx, int dy);
 void __fastcall ODFillRectTrans(Rect * rect, Surface * surface, unsigned int color, int alpha);
 Surface * __fastcall Get_MP_Score_Bar(int index);
 
-static int MPScoreControls[MAX_MULTI_NAMES][5] = {
-	{ IDC_PLAYER1, IDC_MPSCORE_KILLS1, IDC_MPSCORE_LOST1, IDC_MPSCORE_BUILT1, IDC_MPSCORE_SCORE1 },
-	{ IDC_PLAYER2, IDC_MPSCORE_KILLS2, IDC_MPSCORE_LOST2, IDC_MPSCORE_BUILT2, IDC_MPSCORE_SCORE2 },
-	{ IDC_PLAYER3, IDC_MPSCORE_KILLS3, IDC_MPSCORE_LOST3, IDC_MPSCORE_BUILT3, IDC_MPSCORE_SCORE3 },
-	{ IDC_PLAYER4, IDC_MPSCORE_KILLS4, IDC_MPSCORE_LOST4, IDC_MPSCORE_BUILT4, IDC_MPSCORE_SCORE4 },
-	{ IDC_PLAYER5, IDC_MPSCORE_KILLS5, IDC_MPSCORE_LOST5, IDC_MPSCORE_BUILT5, IDC_MPSCORE_SCORE5 },
-	{ IDC_PLAYER6, IDC_MPSCORE_KILLS6, IDC_MPSCORE_LOST6, IDC_MPSCORE_BUILT6, IDC_MPSCORE_SCORE6 },
-	{ IDC_PLAYER7, IDC_MPSCORE_KILLS7, IDC_MPSCORE_LOST7, IDC_MPSCORE_BUILT7, IDC_MPSCORE_SCORE7 },
-	{ IDC_PLAYER8, IDC_MPSCORE_KILLS8, IDC_MPSCORE_LOST8, IDC_MPSCORE_BUILT8, IDC_MPSCORE_SCORE8 },
-};
+static constexpr auto &MPScoreControls = ScoreControls::Multiplayer;
 static int MPScoreHeaderIDs[2] = { IDC_MPSCORE_GAME_BAR, IDC_MPSCORE_LABEL_BAR };
 static int MPScorePlayerBarIDs[MAX_PLAYERS] = { IDC_MPSCORE_BAR1, IDC_MPSCORE_BAR2, IDC_MPSCORE_BAR3, IDC_MPSCORE_BAR4, IDC_MPSCORE_BAR5, IDC_MPSCORE_BAR6, IDC_MPSCORE_BAR7, IDC_MPSCORE_BAR8 };
 
@@ -268,29 +261,23 @@ int CALLBACK MPScore_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 			item = GetDlgItem(window, IDC_MPSCORE_TIME);
 			SendMessage(item, OD_SETTEXTW, 0, (LPARAM)text);
 			MP_Tally_Scores();
-			for (i = 0; i < Session.NumScores; i++) {
-				SortedScores[i] = &Session.Score[i];
-			}
-			if (Session.NumScores > 1) {
-				qsort(SortedScores, Session.NumScores, sizeof(SortedScores[0]), Sort_Scores);
-			}
-			for (i = 0; i < ARRAY_SIZE(MPScoreHeaderIDs); i++) {
-				int header = MPScoreHeaderIDs[i];
-				item = GetDlgItem(window, header);
-				Surface * surface = Get_MP_Score_Bar(i);
-				if (item && surface) {
-					Set_Control_Image(item, surface);
+			MP_Score_Sort();
+			// Only the expansion has PCX strips behind the heading and player rows.
+			if (!Edition::IsRA2()) {
+				for (i = 0; i < ARRAY_SIZE(MPScoreHeaderIDs); i++) {
+					item = GetDlgItem(window, MPScoreHeaderIDs[i]);
+					Surface * surface = Get_MP_Score_Bar(i);
+					if (item && surface) Set_Control_Image(item, surface);
 				}
 			}
 			for (i = 0; i < Session.NumScores; i++) {
 				ColorScheme * scheme = ColorSchemes[SortedScores[i]->Scheme];
 				RGBClass rgb = scheme->HSV;
 				COLORREF color = RGB(rgb.Get_Red(), rgb.Get_Green(), rgb.Get_Blue());
-				int flag = MPScorePlayerBarIDs[i];
-				item = GetDlgItem(window, flag);
-				Surface * surface = Get_MP_Score_Bar(i + 2);
-				if (item && surface) {
-					Set_Control_Image(item, surface);
+				if (!Edition::IsRA2()) {
+					item = GetDlgItem(window, MPScorePlayerBarIDs[i]);
+					Surface * surface = Get_MP_Score_Bar(i + 2);
+					if (item && surface) Set_Control_Image(item, surface);
 				}
 				int id = MPScoreControls[i][0];
 				wchar_t * name = SortedScores[i]->Name;
@@ -324,6 +311,7 @@ int CALLBACK MPScore_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 			break;
 
 		case WM_PAINT:
+			if (Session.NumScores <= 0) break;
 			item = GetDlgItem(window, IDC_MPSCORE_GAME);
 			Get_Display_Rect(item, &first);
 			int last_id = MPScoreControls[Session.NumScores - 1][4];

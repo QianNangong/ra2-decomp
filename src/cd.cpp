@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "cd.h"
 #include "_keyboar.h"
 #include "_mixfile.h"
@@ -53,7 +54,7 @@ void CD::Set_Required_Disk(DiskID disk)
 		return;
 	}
 
-	if (disk >= DISK_FIRST) {
+	if (!Edition::IsRA2() && disk >= DISK_FIRST) {
 		disk = DISK_FIRESTORM;
 	}
 
@@ -95,7 +96,11 @@ bool CD::Request_Disk(DiskID disk)
 
 	bool res = true;
 
-	if (!Prompt_Dialog(StringTable::LoadString("TXT_INSERT_CD_DIALOG", NULL, "D:\\ra2mdpost\\CD.CPP", 0xa4))) {
+	const char *prompt = "TXT_INSERT_CD_DIALOG";
+	if (Edition::IsRA2()) {
+		prompt = disk == DISK_GDI ? "TXT_CD_DIALOG_A" : disk == DISK_NOD ? "TXT_CD_DIALOG_S" : "TXT_CD_DIALOG_1";
+	}
+	if (!Prompt_Dialog(StringTable::LoadString(prompt, NULL, "D:\\ra2mdpost\\CD.CPP", 0xa4))) {
 		res = false;
 	}
 
@@ -177,10 +182,11 @@ bool CD::Swap(DiskID disk)
 
 	disk = DiskID(disk + 1);
 
-	sprintf(mixname, "MAPSMD%02d.MIX", disk);
-	DebugString("     Initializing %s\n", mixname);
-	MapsMDMix = new MixFileClass(mixname, &FastKey);
-
+	if (!Edition::IsRA2()) {
+		sprintf(mixname, "MAPSMD%02d.MIX", disk);
+		DebugString("     Initializing %s\n", mixname);
+		MapsMDMix = new MixFileClass(mixname, &FastKey);
+	}
 	sprintf(mixname, "MAPS%02d.MIX", disk);
 	DebugString("     Initializing %s\n", mixname);
 	MapsMix = new MixFileClass(mixname, &FastKey);
@@ -190,7 +196,7 @@ bool CD::Swap(DiskID disk)
 	}
 
 	DebugString("     Initializing New Multi.Mix\n");
-	MultiMDMix = new MixFileClass("MULTIMD.MIX", &FastKey);
+	if (!Edition::IsRA2()) MultiMDMix = new MixFileClass("MULTIMD.MIX", &FastKey);
 
 	DebugString("     Initializing Multi.Mix\n");
 	MultiMix = new MixFileClass("MULTI.MIX", &FastKey);
@@ -199,7 +205,7 @@ bool CD::Swap(DiskID disk)
 		return(false);
 	}
 
-	bool newthemes = CCFileClass("THEMEMD.MIX").Is_Available();
+	bool newthemes = !Edition::IsRA2() && CCFileClass("THEMEMD.MIX").Is_Available();
 	if (newthemes) {
 		DebugString("     Initializing Themes.MIX\n");
 		ScoresMix = new MixFileClass("THEMEMD.MIX", &FastKey);
@@ -211,7 +217,7 @@ bool CD::Swap(DiskID disk)
 	Theme.Scan();
 
 	sprintf(mixname, "MOVMD%02d.MIX", disk);
-	if (CCFileClass(mixname).Is_Available()) {
+	if (!Edition::IsRA2() && CCFileClass(mixname).Is_Available()) {
 		DebugString("     Initializing %s\n", mixname);
 		MoviesMix = new MixFileClass(mixname, &FastKey);
 		if (!MoviesMix) {

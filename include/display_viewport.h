@@ -2,10 +2,19 @@
 // Copyright 2026 ra2-decomp contributors
 #pragma once
 
+#include "game_edition.h"
+
 namespace Display {
 	constexpr bool ValidMode(int width, int height)
 	{
 		return width >= 640 && width <= 4096 && height >= 480 && height <= 4096;
+	}
+
+	// RA2 can switch to a 640x400 menu. Do not expose that canvas as a
+	// selectable battlefield resolution or as a YR display mode.
+	inline bool ValidCanvas(int width, int height)
+	{
+		return ValidMode(width, height) || (Edition::IsRA2() && width == 640 && height == 400);
 	}
 
 	inline bool ParseDimension(const char *&text, int &dimension)
@@ -39,8 +48,8 @@ namespace Display {
 		if (width <= 0 && (!ParseDimension(widthText, width) || *widthText)) width = 0;
 		if (height <= 0 && (!ParseDimension(heightText, height) || *heightText)) height = 0;
 		if (!ValidMode(width, height)) {
-			width = 800;
-			height = 600;
+			width = Edition::IsRA2() ? 640 : 800;
+			height = Edition::IsRA2() ? 480 : 600;
 		}
 	}
 

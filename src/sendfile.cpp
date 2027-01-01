@@ -5,6 +5,7 @@
 
 #include "always.h"
 #include "file_chunk.h"
+#include "lobby_edition.h"
 #include <math.h>
 #include "cd.h"
 #include "ccfile.h"
@@ -17,6 +18,7 @@
 #include "geometry.h"
 #include "progress.h"
 #include "rawfile.h"
+#include "saveaux.h"
 #include "session.h"
 #include "stimer.h"
 #include "wolapi\wolapi.h"
@@ -142,7 +144,8 @@ bool Get_File_From_Host(char * return_name, size_t capacity, int gametype, bool 
 			packet_len = sizeof(receive_packet);
 			if (NullModem.Get_Message(&receive_packet, &packet_len) > 0 && packet_len == sizeof(receive_packet)) {
 				if (receive_packet.Command == SERIAL_FILE_INFO) {
-					if (!FileChunk::ReadName(receive_packet.FileInfo, return_name, capacity, kind, MAX_SEND_FILE_PACKET_SIZE)) return false;
+					if (!FileChunk::ReadName(receive_packet.FileInfo, return_name, capacity, kind, MAX_SEND_FILE_PACKET_SIZE) ||
+						Lobby::IsOtherEditionMap(return_name)) return false;
 					file_length = receive_packet.FileInfo.Length;
 					DebugString("Host responded with file info\n");
 					DebugString("File name is %s\n", return_name);
@@ -167,7 +170,8 @@ bool Get_File_From_Host(char * return_name, size_t capacity, int gametype, bool 
 					}
 				}
 				if (net_receive_packet.Command == NET_FILE_INFO && from_host) {
-					if (!FileChunk::ReadName(net_receive_packet.FileInfo, return_name, capacity, kind, MAX_SEND_FILE_PACKET_SIZE)) return false;
+					if (!FileChunk::ReadName(net_receive_packet.FileInfo, return_name, capacity, kind, MAX_SEND_FILE_PACKET_SIZE) ||
+						Lobby::IsOtherEditionMap(return_name)) return false;
 					file_length = net_receive_packet.FileInfo.Length;
 					DebugString("Host responded with file info\n");
 					DebugString("File name is %s\n", return_name);
@@ -274,6 +278,11 @@ bool Receive_Remote_File(char * file_name, unsigned int file_length, int gametyp
 	if (Session.Type == GAME_INTERNET) Ipx.Restore_Timing();
 
 	if (!file.Complete()) return false;
+	if (save::GeneratedMap(file_name)) {
+		return save::PublishAuxiliary(file_name, [&](FileClass &output) {
+			return output.Write(file.Data(), file_length) == int(file_length);
+		});
+	}
 	// A failed or interrupted transfer leaves an existing local map intact.
 	char temporary[MAX_PATH];
 	if (!GetTempFileNameA(".", "R2F", 0, temporary)) return false;
@@ -294,8 +303,8 @@ bool Send_Remote_File(char const * file_name, int gametype, bool send_to_all, bo
 	static_assert(sizeof(GlobalPacketType) <= MAX_IPX_PACKET_SIZE);
 
 	const bool serial = gametype == GAME_MODEM || gametype == GAME_NULL_MODEM;
-	if (!file_name || !*file_name) return false;
-	CCFileClass source(file_name);
+	if (!file_name || !*file_name || Lobby::IsOtherEditionMap(file_name)) return false;
+	CCFileClass source(save::MapFile(file_name).c_str());
 	if (!source.Is_Available() || !source.Open(FileClass::READ)) return false;
 	const int bytes = source.Size();
 	FileChunk::Metadata descriptor{};
@@ -420,11 +429,12 @@ bool Send_Remote_File(char const * file_name, int gametype, bool send_to_all, bo
 // FUNCTION: GAMEMD 0x006951F0
 bool Find_Local_Scenario(char * filename, unsigned int length, char * digest, bool official, bool checkcd)
 {
+	if (!filename || Lobby::IsOtherEditionMap(filename)) return false;
 	if (strcmpi(filename, "RandMap.Sed") != 0) {
 		char digest_buffer[32];
 		for (int index = 0; index < Session.Scenarios.Count(); index++) {
 			if (!stricmp(Session.Scenarios[index]->Get_Filename(), filename)) {
-				CCFileClass file(Session.Scenarios[index]->Get_Filename());
+				CCFileClass file(save::MapFile(Session.Scenarios[index]->Get_Filename()).c_str());
 
 				if (!file.Is_Available() && checkcd == true) {
 					MultiMission * mm = Session.Scenarios[index];
@@ -443,7 +453,7 @@ bool Find_Local_Scenario(char * filename, unsigned int length, char * digest, bo
 					if ((unsigned)file.Size() == length) {
 						INIClass ini;
 						ini.Load(file);
-						ini.Get_String("Digest", "1", "No digest here mate. Nope.", digest_buffer, sizeof(digest_buffer));
+						ini.Get_String("Digest", "1", "No Digest", digest_buffer, sizeof(digest_buffer));
 						if (digest == NULL || *digest == '\0' || !strcmp(digest, digest_buffer)) {
 							strcpy(filename, Session.Scenarios[index]->Get_Filename());
 							return true;

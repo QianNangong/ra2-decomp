@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "brain.h"
 #include "crc.h"
@@ -180,7 +181,7 @@ void TemporalClass::AI(void)
 
 	if (Target == NULL) {
 		Clear_Links();
-	} else {
+	} else if (Rule->WarpAway) {
 		new AnimClass(Rule->WarpAway, Coord(Target->Position), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 	}
 
@@ -229,7 +230,7 @@ void TemporalClass::AI(void)
 			Target->Record_The_Kill(Owner);
 			Target->Delete_Me();
 		}
-		if (Owner != NULL) {
+		if (!Edition::IsRA2() && Owner != NULL) {
 			Owner->Enter_Idle_Mode(false, true);
 		}
 	}

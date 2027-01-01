@@ -5,6 +5,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
+#include "rule_math.h"
 #include "placement.h"
 #include "movement.h"
 #include "geometry.h"
@@ -170,6 +172,11 @@ static inline bool Is_Deploy_Doing(int doing)
 	return(doing == DO_DEPLOY || doing == DO_DEPLOYED || doing == DO_DEPLOYED_FIRE || doing == DO_DEPLOYED_IDLE);
 }
 
+static inline bool Valid_Infantry_Action(DoType doing)
+{
+	return unsigned(doing) < DO_COUNT;
+}
+
 // FUNCTION: GAMEMD 0x00517A50
 InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house) :
 	BASECLASS(house),
@@ -278,7 +285,7 @@ static void Spawn_Virus_Particle(Coord const &where)
 ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew, HouseClass * house)
 {
 	if (IsProne && damage > 0 && !forced && warhead) {
-		damage = (int)(damage * warhead->ProneDamage);
+		damage = RuleMath::ToInt(damage * warhead->ProneDamage);
 
 		if (damage < 1) {
 			damage = 1;
@@ -317,8 +324,8 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		}
 
 		if (HeightAGL <= 10 && Map[(Coord const &)PositionCoord].Land_Type() == LAND_WATER && IsToExplode) {
-			new AnimClass(Rule->Wake, PositionCoord);
-			new AnimClass(Rule->SplashList[0], PositionCoord + Coord(0,0,3));
+			if (Rule->Wake) new AnimClass(Rule->Wake, PositionCoord);
+			if (Rule->SplashList.Count()) new AnimClass(Rule->SplashList[0], PositionCoord + Coord(0,0,3));
 			delthis = true;
 		} else if (Class->IsCyborg && IsProne) {
 			new AnimClass(Rule->InfantryExplode, PositionCoord);
@@ -488,7 +495,7 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 int InfantryClass::Shape_Number(void) const
 {
 	DoType doit = Doing;
-	if (doit == DO_NOTHING) {
+	if (!Valid_Infantry_Action(doit)) {
 		if (Map[Get_Cell()].Land_Type() == LAND_WATER && !IsOnBridge) {
 			doit = DO_TREAD;
 		} else {
@@ -519,6 +526,7 @@ int InfantryClass::Shape_Number(void) const
 }
 
 #include "filesystem.h"
+#include "shapeset.h"
 
 ShapeSet const * InfantryShadowShape;
 
@@ -616,7 +624,7 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				if (InfantryShadowShape == NULL) {
 					InfantryShadowShape = (ShapeSet const *)FileSystem::LoadFile("INFSHDW.SHP", false);
 				}
-				if (InfantryShadowShape != NULL) {
+				if (InfantryShadowShape && InfantryShadowShape->Get_Count() > 1) {
 					Draw_Shape(
 						*LogicalSurface,
 						*NormalDrawer,
@@ -631,7 +639,11 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				}
 			}
 
-			Draw_Object(shapefile, Shape_Number(), point + Point2D(0, -IonBlastYDrawOffset), cliprect, DIR_N, 256, _zadj, ZGRAD_90DEG, false, brightness, tint);
+			const int frame = Shape_Number();
+			if (shapefile->Get_Count() > 0) {
+				const int visible = frame >= 0 && frame < shapefile->Get_Count() ? frame : 0;
+				Draw_Object(shapefile, visible, point + Point2D(0, -IonBlastYDrawOffset), cliprect, DIR_N, 256, _zadj, ZGRAD_90DEG, false, brightness, tint);
+			}
 		}
 	} else {
 		TacticalMap->Add_To_Selectables((ObjectClass *)this, point);
@@ -674,6 +686,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			if (building != NULL && (building == NavCom || building == TarCom)) {
 				if (building->Tag) {
 					building->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
+					if (!IsActive || IsInLimbo || cellptr->Cell_Building() != building) return;
 				}
 				if (Techno_Type_Class()->VoiceDie.Count() > 0 && House->Is_Player_Control()) {
 					VocClass::PlayAt(Techno_Type_Class()->VoiceDie.Pick(NonCriticalRandomNumber()), PositionCoord, NULL);
@@ -685,7 +698,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 				if (Tag) {
 					Tag->Spring(TEVENT_DESTROYED_ANY, this);
 				}
-				if (building->Class->Grinding) {
+				if (!Edition::IsRA2() && building->Class->Grinding) {
 					const int sound = building->Class->EnterGrinderSound;
 					VocClass::PlayAt(sound >= 0 ? sound : Rule->EnterGrinderSound, Center_Coord(), NULL);
 					if (building->Anim_Active(BANIM_ACTIVE_ONE)) {
@@ -1250,10 +1263,11 @@ void InfantryClass::Assign_Target(AbstractClass * target)
 // FUNCTION: GAMEMD 0x0051B350
 void InfantryClass::Tunnel_AI(void)
 {
-	bool finished = Tubes[CurrentTube]->Dirs[CurrentTubeDir] == FACING_NONE;
+	auto *tube = Tubes[CurrentTube];
+	bool finished = CurrentTubeDir < 0 || CurrentTubeDir >= tube->Get_Count() ||
+		CurrentTubeDir >= int(ARRAY_SIZE(tube->Dirs)) - 1 || tube->Dirs[CurrentTubeDir] == FACING_NONE;
 	if (!finished) {
 		int distance = Distance(LastTubeCoord);
-		TubeClass * tube = Tubes[CurrentTube];
 		DirType direction = Direction(LastTubeCoord);
 		int speed = Class->MaxSpeed;
 
@@ -1762,10 +1776,10 @@ FireErrorType InfantryClass::Can_Fire(AbstractClass * target, int which, bool ch
 	}
 	FireErrorType result = TechnoClass::Can_Fire(target, which, check_range);
 	if (result == FIRE_OK) {
-		if (Speed > 0.1 || (NavCom != NULL && Doing != DO_NOTHING && !MasterDoControls[Doing].Interrupt)) {
+		if (Speed > 0.1 || (NavCom != NULL && Valid_Infantry_Action(Doing) && !MasterDoControls[Doing].Interrupt)) {
 			return FIRE_MOVING;
 		}
-		if (Is_JumpJet() && Class->JumpJetTurn && Locomotion->Is_Moving_Now()) {
+		if (!Edition::IsRA2() && Is_JumpJet() && Class->JumpJetTurn && Locomotion->Is_Moving_Now()) {
 			return FIRE_MOVING;
 		}
 		WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
@@ -1936,7 +1950,7 @@ void InfantryClass::Scatter_Impl(Coord const & threat, bool forced, bool nokiddi
 
 	if (!Class->IsFraidyCat && TarCom != NULL && !forced) return;
 
-	if (Doing != DO_NOTHING && Doing != DO_UNDEPLOY && !MasterDoControls[Doing].Interrupt) return;
+	if (Valid_Infantry_Action(Doing) && Doing != DO_UNDEPLOY && !MasterDoControls[Doing].Interrupt) return;
 
 	if (!Rule->IsScatter && !Has_Ability(ABILITY_SCATTER) && !nokidding && House->Is_Human_Player() && !forced && Team == NULL) return;
 
@@ -2008,9 +2022,10 @@ void InfantryClass::Scatter_Impl(Coord const & threat, bool forced, bool nokiddi
 // FUNCTION: GAMEMD 0x0051D6F0
 bool InfantryClass::Do_Action(DoType todo, bool force, bool randomize)
 {
-	if (todo == DO_NOTHING || Class->DoControls[todo].Count == 0) {
+	if (!Valid_Infantry_Action(todo) || Class->DoControls[todo].Count <= 0) {
 		return(false);
 	}
+	const DoType requested = todo;
 
 	if (Doing == DO_PARADROP && IsFalling) {
 		return(false);
@@ -2060,11 +2075,14 @@ bool InfantryClass::Do_Action(DoType todo, bool force, bool randomize)
 		todo = DO_PANIC;
 	}
 
+	// Alternate art (swimming, panic, carrying) is optional. A missing
+	// sequence must not replace a usable action with a zero-frame one.
+	if (Class->DoControls[todo].Count <= 0) todo = requested;
 	if (todo == Doing) {
 		return(false);
 	}
 
-	if (Doing != DO_NOTHING && !force && !MasterDoControls[Doing].Interrupt) {
+	if (Valid_Infantry_Action(Doing) && !force && !MasterDoControls[Doing].Interrupt) {
 		return(false);
 	}
 
@@ -2300,7 +2318,7 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 				}
 			}
 			if (bldg->HealthRatio == Rule->ConditionGreen) {
-				return(bldg->Class->Grinding ? ACTION_EATEN : ACTION_NO_GREPAIR);
+				return(!Edition::IsRA2() && bldg->Class->Grinding ? ACTION_EATEN : ACTION_NO_GREPAIR);
 			}
 			return(ACTION_GREPAIR);
 		}
@@ -2519,8 +2537,12 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 		}
 	}
 
-	if (action == ACTION_SELECT && object->Fetch_RTTI() == RTTI_BUILDING && House->Is_Player_Control() && !object->Considered_Vehicle() && ((BuildingClass const *)object)->Class->Grinding) {
-		return((object->Owner_HouseClass() == PlayerPtr) ? ACTION_EATEN : ACTION_NO_ENTER);
+	if (action == ACTION_SELECT && object->Fetch_RTTI() == RTTI_BUILDING && House->Is_Player_Control() && !object->Considered_Vehicle()) {
+		// The Soviet cloning vat also refunds infantry in GAME.EXE.
+		// YR moved this order to the grinder and kept cloning separate.
+		const auto *building = static_cast<const BuildingClass *>(object)->Class;
+		if (Edition::IsRA2() ? building->Cloning : building->Grinding)
+			return object->Owner_HouseClass() == PlayerPtr ? ACTION_EATEN : ACTION_NO_ENTER;
 	}
 
 	if (House->Is_Player_Control() && action == ACTION_NONE) {
@@ -2616,8 +2638,14 @@ void InfantryClass::Reacquire_Target(void)
 		return;
 	}
 
-	AbstractClass * target = Greatest_Threat(THREAT_RANGE, PositionCoord, false);
-	if (TarCom != NULL || target != NULL) {
+	// In 1.006 a controlled infantryman keeps an in-range target, but
+	// this mission update must not assign a replacement on its own.
+	AbstractClass * target = nullptr;
+	if (!Edition::IsRA2() || !MindControlledBy) {
+		target = Greatest_Threat(THREAT_RANGE, PositionCoord, false);
+	}
+	// Even a null-to-null assignment clears the path and overcharge state.
+	if (Edition::IsRA2() || TarCom != nullptr || target != nullptr) {
 		Assign_Target(target);
 	}
 	if (target != NULL) {
@@ -3090,6 +3118,7 @@ void InfantryClass::Firing_AI(void)
 // FUNCTION: GAMEMD 0x00520AE0
 void InfantryClass::Doing_AI(void)
 {
+	if (!Valid_Infantry_Action(Doing)) Doing = DO_NOTHING;
 	if (Doing == DO_NOTHING || Fetch_Stage() >= Class->DoControls[Doing].Count) {
 		switch (Doing) {
 			case DO_DEPLOY:
@@ -3125,12 +3154,15 @@ void InfantryClass::Doing_AI(void)
 			case DO_GRENADE_DEATH:
 			case DO_FIRE_DEATH:
 				if (Fetch_Stage() >= Class->DoControls[Doing].Count) {
+					AnimTypeClass const *body = nullptr;
 					if (Class->DeadBodies.Count() > 0) {
-						new AnimClass(Class->DeadBodies.Pick(Scen->RandomNumber), Center_Coord());
-					} else if (!Class->NotHuman) {
-						new AnimClass(Rule->DeadBodies.Pick(Scen->RandomNumber), Center_Coord());
+						body = Class->DeadBodies.Pick(Scen->RandomNumber);
+					} else if (!Class->NotHuman && Rule->DeadBodies.Count() > 0) {
+						body = Rule->DeadBodies.Pick(Scen->RandomNumber);
 					}
+					if (body) new AnimClass(body, Center_Coord());
 					Delete_Me();
+					return;
 				}
 				break;
 
@@ -3139,6 +3171,7 @@ void InfantryClass::Doing_AI(void)
 			case DO_AIR_DEATH_FINISH:
 				if (Fetch_Stage() >= Class->DoControls[Doing].Count) {
 					Delete_Me();
+					return;
 				}
 				break;
 
@@ -3180,8 +3213,11 @@ void InfantryClass::Doing_AI(void)
 		Do_Action(DO_STAND_READY, true, false);
 	}
 
+	// Do_Action can fail if a sequence is missing. RA2 has no per-frame
+	// sequence sounds. Neither case has a valid sound to play here.
+	if (Edition::IsRA2() || !Valid_Infantry_Action(Doing)) return;
 	DoInfoStruct const * info = &Class->DoControls[Doing];
-	for (int i = 0; i < info->SoundCount; i++) {
+	for (int i = 0; i < info->SoundCount && i < ARRAY_SIZE(info->Sounds); i++) {
 		if (Has_Changed()) {
 			if (Fetch_Stage() % MAX(info->Count, 1) == info->Sounds[i].StartFrame) {
 				VocClass::PlayAt(info->Sounds[i].Index, PositionCoord);
@@ -3394,6 +3430,10 @@ WeaponDataStruct const * InfantryClass::GetDeployWeapon(void) const
 // FUNCTION: GAMEMD 0x005218E0
 int InfantryClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 {
+	if (Edition::IsRA2()) {
+		if (Class->DeployFire && Is_Deploy_Doing(Doing)) return Deploy_Weapon_Index(target);
+		return BASECLASS::What_Weapon_Should_I_Use(target);
+	}
 	if (Class->DeployFire && Class->DeployFireWeapon >= 0) {
 		if (Is_Deploy_Doing(Doing)) {
 			return Deploy_Weapon_Index(target);
@@ -3453,7 +3493,7 @@ bool InfantryClass::Ready_To_Commence(void) const
 			if (Must_Finish_Move() && Mission != MISSION_GUARD && Mission != MISSION_HUNT && (Mission != MISSION_ATTACK || TarCom)) {
 				return(false);
 			}
-			if (Doing == DO_NOTHING || MasterDoControls[Doing].Interrupt) {
+			if (!Valid_Infantry_Action(Doing) || MasterDoControls[Doing].Interrupt) {
 				return(true);
 			}
 		}
@@ -3519,7 +3559,7 @@ int InfantryClass::Current_Speed(void)
 		if (Class->IsCrawling) {
 			speed -= speed / 3;
 		} else {
-			speed += speed / 2;
+			speed = RuleMath::Add(speed, speed / 2);
 		}
 	}
 	return(speed);
@@ -3620,6 +3660,11 @@ AbstractClass * InfantryClass::Approach_Target(bool force)
 {
 	if (!TarCom) return NULL;
 	const bool deployed = Is_Deploy_Doing(Doing);
+	// 1.006 lets the ordinary approach choose or abandon a destination
+	// before the AI considers deployment. A forced query must stay read-only.
+	const bool approachFirst = Edition::IsRA2() && !deployed && !force;
+	AbstractClass *destination = approachFirst ? BASECLASS::Approach_Target(false) : NULL;
+	if (approachFirst && (!TarCom || !IsActive || IsInLimbo)) return destination;
 	if (!force && !Owner_HouseClass()->Is_Human_Player() && Class->Deployer && Class->DeployFire) {
 		const int which = Deploy_Weapon_Index(TarCom);
 		const auto weapon = Get_Class_Weapon_Data(which);
@@ -3628,7 +3673,10 @@ AbstractClass * InfantryClass::Approach_Target(bool force)
 			if (deployed && !inrange) {
 				Do_Action(DO_UNDEPLOY);
 			} else if (!deployed && inrange) {
-				if (Locomotion->Is_Moving()) {
+				if (approachFirst) {
+					// Stopping to deploy also consumes the normal 1.006 mission jitter.
+					Deploy_Or_Stop();
+				} else if (Locomotion->Is_Moving()) {
 					Locomotion->Stop_Moving();
 					ShouldDeploy = true;
 				} else {
@@ -3638,7 +3686,7 @@ AbstractClass * InfantryClass::Approach_Target(bool force)
 			}
 		}
 	}
-	return deployed ? NULL : BASECLASS::Approach_Target(force);
+	return deployed || approachFirst ? destination : BASECLASS::Approach_Target(force);
 }
 
 // FUNCTION: GAMEMD 0x005224D0
@@ -3705,7 +3753,7 @@ ObjectTypeClass * InfantryClass::GetDisguise(bool to_allies) const
 				return((ObjectTypeClass *)Rule->SovietDisguise);
 			}
 		}
-		return((ObjectTypeClass *)Rule->ThirdDisguise);
+		return((ObjectTypeClass *)(Edition::IsRA2() ? Rule->SovietDisguise : Rule->ThirdDisguise));
 	}
 	return(Disguise);
 }
@@ -3748,7 +3796,7 @@ void InfantryClass::ClearDisguise(void)
 		DisguisedAsHouse = House;
 		if (House->ActLike == HOUSE_GOOD) {
 			Disguise = (ObjectTypeClass *)Rule->AlliedDisguise;
-		} else if (House->ActLike == HOUSE_BAD) {
+		} else if (Edition::IsRA2() || House->ActLike == HOUSE_BAD) {
 			Disguise = (ObjectTypeClass *)Rule->SovietDisguise;
 		} else {
 			Disguise = (ObjectTypeClass *)Rule->ThirdDisguise;
@@ -3800,7 +3848,7 @@ void InfantryClass::Enter_Occupiable(BuildingClass * building)
 		building->UpdateThreatInCell(building->Get_Cell_Ptr());
 		if (building->Occupants.Count() == 1) {
 			building->Mark(MARK_CHANGE);
-			if (House->Is_Player_Control()) {
+			if (!Edition::IsRA2() && House->Is_Player_Control()) {
 				VoxClass::Play("EVA_StructureGarrisoned");
 				VocClass::PlayAt(Rule->BuildingGarrisonedSound, Center_Coord(), NULL);
 			}

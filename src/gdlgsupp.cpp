@@ -48,7 +48,7 @@
 #include "srfcache.h"
 #include "ownrdraw.h"
 #include "resources/resource_ids.h"
-#include "country.hh"
+#include "lobby_edition.h"
 #include "lobcolor.hh"
 #include "modeteam.hh"
 
@@ -164,7 +164,7 @@ Surface * __fastcall Country_Flag(int index)
 		result = SurfaceCache.GetSurface(RussiaFlagPCX, NULL);
 	} else if (index == LOBBY_OBSERVER) {
 		result = SurfaceCache.GetSurface(ObserverFlagPCX, NULL);
-	} else if (index == COUNTRY_YURI) {
+	} else if (!Edition::IsRA2() && index == COUNTRY_YURI) {
 		result = SurfaceCache.GetSurface(YuriFlagPCX, NULL);
 	}
 	return result;
@@ -177,7 +177,7 @@ void __fastcall Show_Player_Flag(HWND dialog, int slot)
 	int combo = Player_Side_Combo_ID(slot);
 	int selection = SendDlgItemMessage(dialog, combo, CB_GETCURSEL, 0, 0);
 	selection = SendDlgItemMessage(dialog, combo, CB_GETITEMDATA, selection, 0);
-	if (selection < LOBBY_OBSERVER || selection > COUNTRY_YURI) {
+	if (selection < LOBBY_OBSERVER || selection > Lobby::LastCountry()) {
 		if (Session.MPGameMode) {
 			selection = Session.MPGameMode->DefaultCountry();
 		} else {
@@ -229,7 +229,7 @@ wchar_t const * __fastcall Side_Name(int side)
 	if (side == COUNTRY_IRAQ) return StringTable::LoadString("STT:PlayerSideIraq", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0xfd);
 	if (side == COUNTRY_CUBA) return StringTable::LoadString("STT:PlayerSideCuba", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0xff);
 	if (side == COUNTRY_RUSSIA) return StringTable::LoadString("STT:PlayerSideRussia", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x101);
-	if (side == COUNTRY_YURI) return StringTable::LoadString("STT:PlayerSideYuriCountry", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x103);
+	if (!Edition::IsRA2() && side == COUNTRY_YURI) return StringTable::LoadString("STT:PlayerSideYuriCountry", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x103);
 	return NULL;
 }
 
@@ -245,7 +245,8 @@ void __fastcall Fill_Side_Combo(HWND dialog, int id)
 	int count = HouseTypes.Count();
 	for (int i = 0; i < count; i++) {
 		HouseTypeClass *type = HouseTypes[i];
-		if (type && type->IsMultiplay && type->House > LOBBY_OBSERVER && type->House <= COUNTRY_YURI && *type->UIName) {
+		if (type && type->IsMultiplay && !type->IsMultiplayPassive &&
+			type->House >= COUNTRY_AMERICA && type->House <= Lobby::LastCountry() && *type->UIName) {
 			index = SendMessage(item, OD_COMBOADDSTRINGW, 0, (LPARAM)type->UIName);
 			SendMessage(item, CB_SETITEMDATA, index, type->House);
 		}
@@ -332,7 +333,7 @@ int __fastcall Side_Combo_Data(HWND dialog, int combo, int selection)
 		selection = SendDlgItemMessage(dialog, combo, CB_GETCURSEL, 0, 0);
 	}
 	selection = SendDlgItemMessage(dialog, combo, CB_GETITEMDATA, selection, 0);
-	if (selection < LOBBY_OBSERVER || selection > COUNTRY_YURI) {
+	if (selection < LOBBY_OBSERVER || selection > Lobby::LastCountry()) {
 		if (Session.MPGameMode) {
 			selection = Session.MPGameMode->DefaultCountry();
 		} else {
@@ -582,6 +583,7 @@ int __fastcall Player_Start_Combo_ID(int slot)
 // FUNCTION: GAMEMD 0x004E4EC0
 int __fastcall Start_Combo_Player(int id)
 {
+	if (Edition::IsRA2()) return -1;
 	if (id == IDC_START1) return 0;
 	if (id == IDC_START2) return 1;
 	if (id == IDC_START3) return 2;
@@ -624,6 +626,7 @@ GDNameEntry GameDialogStartEntries[MAX_PLAYERS + 1];
 // FUNCTION: GAMEMD 0x004E4F50
 void Init_Start_Entries(void)
 {
+	if (Edition::IsRA2()) return;
 	GameDialogStartEntries[0].Name = StartLabel1;
 	GameDialogStartEntries[1].Name = StartLabel2;
 	GameDialogStartEntries[2].Name = StartLabel3;
@@ -641,6 +644,7 @@ void Init_Start_Entries(void)
 // FUNCTION: GAMEMD 0x004E4FC0
 void __fastcall Set_Start_Entry_Count(int count)
 {
+	if (Edition::IsRA2()) return;
 	if (count < 0) count = 0;
 	if (count > MAX_PLAYERS) count = MAX_PLAYERS;
 	for (int i = 0; i < count; i++) {
@@ -654,6 +658,7 @@ void __fastcall Set_Start_Entry_Count(int count)
 // FUNCTION: GAMEMD 0x004E5000
 int __fastcall Combo_Start(int id)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	int slot = Start_Combo_Player(id);
 	for (int i = 0; i < ARRAY_SIZE(GameDialogStartEntries); i++) {
 		if (GameDialogStartEntries[i].Owner == slot) return i;
@@ -677,6 +682,7 @@ static inline int Add_Item(HWND item, wchar_t const *name, int data)
 // FUNCTION: GAMEMD 0x004E50C0
 void __fastcall Fill_Start_Combo(HWND dialog, int id)
 {
+	if (Edition::IsRA2()) return;
 	HWND item = GetDlgItem(dialog, id);
 	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	SendMessage(item, CB_RESETCONTENT, 0, 0);
@@ -705,6 +711,7 @@ void __fastcall Fill_Start_Combo(HWND dialog, int id)
 // FUNCTION: GAMEMD 0x004E5260
 void __fastcall Fill_Random_Start_Combo(HWND dialog, int id)
 {
+	if (Edition::IsRA2()) return;
 	HWND item = GetDlgItem(dialog, id);
 	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	SendMessage(item, CB_RESETCONTENT, 0, 0);
@@ -723,6 +730,7 @@ void __fastcall Fill_Random_Start_Combo(HWND dialog, int id)
 // FUNCTION: GAMEMD 0x004E5310
 void __fastcall Fill_Start_Combos(HWND dialog)
 {
+	if (Edition::IsRA2()) return;
 	for (int i = 0; i < ARRAY_SIZE(Session.Slots); i++) {
 		int id = Player_Start_Combo_ID(i);
 		if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && (Session.Slots[i] == LobbyObserverEntry || Session.Slots[i]->Slot.ModeTeamIndex == MODE_TEAM_OBSERVER)) {
@@ -738,6 +746,7 @@ void __fastcall Select_Start_Combo(HWND dialog, int id, int wanted);
 // FUNCTION: GAMEMD 0x004E53D0
 void __fastcall Select_Player_Start(HWND dialog, int slot)
 {
+	if (Edition::IsRA2()) return;
 	int wanted = LOBBY_RANDOM;
 	int id = Player_Start_Combo_ID(slot);
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
@@ -751,6 +760,7 @@ void __fastcall Select_Player_Start(HWND dialog, int slot)
 // FUNCTION: GAMEMD 0x004E5480
 void __fastcall Select_Start_Combo(HWND dialog, int id, int wanted)
 {
+	if (Edition::IsRA2()) return;
 	HWND item = GetDlgItem(dialog, id);
 	int owned = Combo_Start(id);
 	if (owned == -1 && wanted == LOBBY_RANDOM && SendMessage(item, CB_GETCURSEL, 0, 0) == 0) return;
@@ -778,6 +788,7 @@ void __fastcall Select_Start_Combo(HWND dialog, int id, int wanted)
 // FUNCTION: GAMEMD 0x004E5700
 void __fastcall Start_Combo_Changed(HWND dialog, int id)
 {
+	if (Edition::IsRA2()) return;
 	int owned = Combo_Start(id);
 	if (owned != -1) {
 		GameDialogStartEntries[owned].Owner = -1;
@@ -794,6 +805,7 @@ void __fastcall Start_Combo_Changed(HWND dialog, int id)
 // FUNCTION: GAMEMD 0x004E5900
 int __fastcall Start_Combo_Data(HWND dialog, int id, int index)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	if (index == -1) {
 		index = SendDlgItemMessage(dialog, id, CB_GETCURSEL, 0, 0);
 	}
@@ -817,6 +829,7 @@ int __fastcall Player_Team_Combo_ID(int slot)
 // FUNCTION: GAMEMD 0x004E59A0
 int __fastcall Team_Combo_Player(int id)
 {
+	if (Edition::IsRA2()) return -1;
 	if (id == IDC_TEAM1) return 0;
 	if (id == IDC_TEAM2) return 1;
 	if (id == IDC_TEAM3) return 2;
@@ -849,6 +862,7 @@ GDLetterEntry GameDialogTeamEntries[5];
 // FUNCTION: GAMEMD 0x004E5AC0
 void Init_Team_Entries(void)
 {
+	if (Edition::IsRA2()) return;
 	GameDialogTeamEntries[0].Text = StringTable::LoadString(LetterALabel, NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x437);
 	GameDialogTeamEntries[1].Text = StringTable::LoadString(LetterBLabel, NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x438);
 	GameDialogTeamEntries[2].Text = StringTable::LoadString(LetterCLabel, NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x439);
@@ -868,6 +882,7 @@ bool __fastcall Is_Current_Channel_Flag_8(void);
 // FUNCTION: GAMEMD 0x004E5B60
 void __fastcall Fill_Team_Combo(HWND dialog, int id)
 {
+	if (Edition::IsRA2()) return;
 	HWND item = GetDlgItem(dialog, id);
 	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	SendMessage(item, CB_RESETCONTENT, 0, 0);
@@ -902,6 +917,7 @@ void __fastcall Fill_Team_Combo(HWND dialog, int id)
 // FUNCTION: GAMEMD 0x004E5CB0
 void __fastcall Fill_Observer_Team_Combo(HWND dialog, int id)
 {
+	if (Edition::IsRA2()) return;
 	HWND item = GetDlgItem(dialog, id);
 	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	SendMessage(item, CB_RESETCONTENT, 0, 0);
@@ -920,6 +936,7 @@ void __fastcall Fill_Observer_Team_Combo(HWND dialog, int id)
 // FUNCTION: GAMEMD 0x004E5D60
 void __fastcall Fill_Team_Combos(HWND dialog)
 {
+	if (Edition::IsRA2()) return;
 	for (int i = 0; i < ARRAY_SIZE(Session.Slots); i++) {
 		int id = Player_Team_Combo_ID(i);
 		if ((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && (Session.Slots[i] == LobbyObserverEntry || Session.Slots[i]->Slot.ModeTeamIndex == MODE_TEAM_OBSERVER)) {
@@ -935,6 +952,7 @@ void __fastcall Select_Team_Combo(HWND dialog, int id, int wanted);
 // FUNCTION: GAMEMD 0x004E5E20
 void __fastcall Select_Player_Team(HWND dialog, int slot)
 {
+	if (Edition::IsRA2()) return;
 	int wanted = -1;
 	int id = Player_Team_Combo_ID(slot);
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
@@ -948,6 +966,7 @@ void __fastcall Select_Player_Team(HWND dialog, int slot)
 // FUNCTION: GAMEMD 0x004E5ED0
 void __fastcall Select_Team_Combo(HWND dialog, int id, int wanted)
 {
+	if (Edition::IsRA2()) return;
 	HWND item = GetDlgItem(dialog, id);
 	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	int count = SendDlgItemMessage(dialog, id, CB_GETCOUNT, 0, 0);
@@ -975,6 +994,7 @@ void __fastcall Select_Team_Combo(HWND dialog, int id, int wanted)
 // FUNCTION: GAMEMD 0x004E6030
 int __fastcall Team_Combo_Data(HWND dialog, int id, int index)
 {
+	if (Edition::IsRA2()) return LOBBY_RANDOM;
 	if (index == -1) {
 		index = SendDlgItemMessage(dialog, id, CB_GETCURSEL, 0, 0);
 	}

@@ -3,6 +3,7 @@
 
 #include "always.h"
 #include "savearchive.h"
+#include "savepath.h"
 #include "savever.h"
 
 #include <array>
@@ -70,7 +71,8 @@ constexpr unsigned Definition = 0x80000000u;
 constexpr unsigned DescriptionChars = 128;
 constexpr unsigned PlayerChars = 64;
 constexpr unsigned HeaderWords = 12;
-constexpr unsigned HeaderBytes = HeaderWords * 4 + 2 * (DescriptionChars + PlayerChars) + 4;
+constexpr unsigned EditionOffset = HeaderWords * 4 + 2 * (DescriptionChars + PlayerChars);
+constexpr unsigned HeaderBytes = EditionOffset + 8; // edition, then header CRC
 using Header = std::array<unsigned char, HeaderBytes>;
 
 // Windows game ports store all scalars in little-endian byte order.
@@ -130,11 +132,12 @@ struct Handle {
 	}
 };
 
-bool filePath(const char *filename, wchar_t (&path)[MAX_PATH])
+bool filePath(const char *filename, wchar_t (&path)[MAX_PATH], bool writing)
 {
+	const Path local(filename);
 	wchar_t wide[MAX_PATH];
-	if (!filename || !*filename ||
-		!MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, filename, -1, wide, MAX_PATH)) return false;
+	if (!local.Available(writing) ||
+		!MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, local.c_str(), -1, wide, MAX_PATH)) return false;
 	DWORD length = GetFullPathNameW(wide, MAX_PATH, path, nullptr);
 	return length > 0 && length < MAX_PATH;
 }
@@ -341,10 +344,11 @@ bool Archive::Publish(const char *filename, SaveVersionInfo &info)
 	setword(&header[44], time.dwHighDateTime);
 	setText(&header[48], info.Get_Scenario_Description(), DescriptionChars);
 	setText(&header[48 + 2 * DescriptionChars], info.Get_Player_House(), PlayerChars);
+	setword(&header[EditionOffset], EditionID());
 	setword(&header[HeaderBytes - 4], checksum(header.data(), HeaderBytes - 4));
 
 	wchar_t path[MAX_PATH]{}, directory[MAX_PATH]{};
-	if (!filePath(filename, path)) {
+	if (!filePath(filename, path, true)) {
 		Fail(STG_E_INVALIDNAME);
 		return false;
 	}
@@ -375,7 +379,7 @@ bool Archive::Publish(const char *filename, SaveVersionInfo &info)
 bool Archive::OpenFile(const char *filename, SaveVersionInfo &info, bool headerOnly)
 {
 	wchar_t path[MAX_PATH]{};
-	if (!filePath(filename, path) || !content.empty() || reading || FAILED(status)) return false;
+	if (!filePath(filename, path, false) || !content.empty() || reading || FAILED(status)) return false;
 	Handle input(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
 		FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
 	Header header{};
@@ -383,6 +387,7 @@ bool Archive::OpenFile(const char *filename, SaveVersionInfo &info, bool headerO
 	if (input.value == INVALID_HANDLE_VALUE || !GetFileSizeEx(input.value, &size) ||
 		!input.read(header.data(), HeaderBytes) ||
 		memcmp(header.data(), "RA2SAVE", 8) || word(&header[8]) != Version ||
+		word(&header[EditionOffset]) != EditionID() ||
 		checksum(header.data(), HeaderBytes - 4) != word(&header[HeaderBytes - 4])) return false;
 	const unsigned bytes = word(&header[12]);
 	const unsigned count = word(&header[16]);

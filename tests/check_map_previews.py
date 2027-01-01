@@ -42,7 +42,8 @@ def main() -> None:
         re.IGNORECASE,
     )
     stream = bytearray()
-    for name in ("MULTI.MIX", "multimd.mix"):
+    expansion = (game / "ra2md.mix").is_file()
+    for name in (("MULTI.MIX", "multimd.mix") if expansion else ("MULTI.MIX",)):
         data = (game / name).read_bytes()
         count = 0
         for match in pattern.finditer(data):
@@ -57,7 +58,7 @@ def main() -> None:
     subprocess.run([executable, "--preview-stream"], input=stream, check=True)
 
     stream.clear()
-    for name in ("language.mix", "langmd.mix"):
+    for name in (("language.mix", "langmd.mix") if expansion else ("language.mix",)):
         table = stock_strings((game / name).read_bytes())
         stream.extend(struct.pack("<I", len(table)))
         stream.extend(table)

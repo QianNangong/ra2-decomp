@@ -43,6 +43,9 @@ __pycache__/
 SAVEGAME.NET
 RA2.INI
 RA2MD.INI
+KEYBOARD.INI
+KEYBOARDMD.INI
+Saves/
 rmcache/
 
 # Reverse-engineering databases embed the original exe.

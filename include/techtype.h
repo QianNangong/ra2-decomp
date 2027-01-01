@@ -514,6 +514,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		void Load_Palette(void);
 		static void Load_All_Palettes(void);
 		virtual bool Read_INI(CCINIClass & ini) override;
+		void Read_Expansion_Rules(CCINIClass &ini);
 
 		YRWeaponDataStruct const * Get_Weapon(int index) const;
 		YRWeaponDataStruct * GetEliteWeapon(int index);

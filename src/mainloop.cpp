@@ -423,23 +423,10 @@ static inline void Do_Record_Playback()
 	}
 }
 
-static bool Local_Game()
-{
-	return Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH;
-}
-
-void Pause_On_Focus_Loss()
+void Clear_Scroll_Keys()
 {
 	// Key-up messages may go to the new foreground application.
 	ScrollKeys = 0;
-	if (!Local_Game() || Session.Play || !GameActive || !ScenarioActive || !TacticalActive ||
-		!Session.Is_In_Game() || SpecialDialog != SDLG_NONE || WS_Top_Window() || !PlayerPtr ||
-		PlayerPtr->IsToWin || PlayerPtr->IsToLose || PlayerPtr->IsToDie ||
-		PlayerWins || PlayerLoses || PlayerRestarts || PlayerAborts) return;
-
-	// Request the same dialog as the options button. The outer game loop
-	// owns Pause_Scenario/Resume_Scenario, never run them from a window proc.
-	SpecialDialog = SDLG_OPTIONS;
 }
 
 // FUNCTION: GAMEMD 0x0055D360
@@ -455,20 +442,17 @@ bool Main_Loop(void)
 
 	InMainLoop = true;
 
-	if (!GameInFocus) {
-		// Network peers must continue servicing commands and advancing frames.
-		// A local game that finished loading in the background may not have
-		// received a focus transition after the tactical map became active.
-		if (Local_Game()) {
-			Pause_On_Focus_Loss();
-			if (SpecialDialog == SDLG_NONE) {
-				MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-				Windows_Message_Handler();
-			}
-			InMainLoop = false;
-			return !GameActive;
-		}
+	// As in both releases, only a local match waits for activation.
+	// Wake on messages rather than delaying Alt+Tab for half a second.
+	while (!GameInFocus) {
+		const bool local = Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH;
+		MsgWaitForMultipleObjectsEx(0, nullptr, local ? 500 : 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		Windows_Message_Handler();
+		if (!GameActive) {
+			InMainLoop = false;
+			return true;
+		}
+		if (!local) break;
 	}
 
 	if (Frame >= Session.TrapFrame) {

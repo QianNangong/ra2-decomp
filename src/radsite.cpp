@@ -179,22 +179,20 @@ int RadSiteClass::GetRadLevel(void)
 // FUNCTION: GAMEMD 0x0065B530
 void RadSiteClass::Add(int level)
 {
-	double a = RadLevel;
-	double b = RadTimeLeft;
-	double c = RadDuration;
-	int current = (int)(a * b / c);
+	int current = RadDuration > 0 ? int(double(RadLevel) * RadTimeLeft / RadDuration) : 0;
 	Deactivate();
-	RadLevel = current + level;
-	RadDuration = Rule->RadDurationMultiple * RadLevel;
-	RadTimeLeft = RadDuration;
+	SetRadLevel(current + level);
 	Activate();
 }
 
 // FUNCTION: GAMEMD 0x0065B580
 void RadSiteClass::Activate(void)
 {
-	int leveldelay = Rule->RadLevelDelay;
-	int lightdelay = Rule->RadLightDelay;
+	if (RadDuration <= 0) return;
+	// A small dose may wear off before the first configured decay tick.
+	// Make that tick fall on expiration so no radiation is left behind.
+	const int leveldelay = MAX(1, MIN(RadDuration, Rule->RadLevelDelay));
+	const int lightdelay = MAX(1, MIN(RadDuration, Rule->RadLightDelay));
 	RadLevelTimer = leveldelay;
 	RadLightTimer = lightdelay;
 
@@ -244,14 +242,18 @@ void RadSiteClass::Activate(void)
 // FUNCTION: GAMEMD 0x0065B800
 void RadSiteClass::AI(void)
 {
+	if (RadDuration <= 0) {
+		delete this;
+		return;
+	}
 	RadTimeLeft--;
 	if (RadLevelTimer.Value() == 0) {
 		DecreaseRadiation();
-		RadLevelTimer = Rule->RadLevelDelay;
+		RadLevelTimer = MAX(1, Rule->RadLevelDelay);
 	}
 	if (RadLightTimer.Value() == 0) {
 		DecreaseLight();
-		RadLightTimer = Rule->RadLightDelay;
+		RadLightTimer = MAX(1, Rule->RadLightDelay);
 	}
 	if (RadTimeLeft <= 0) {
 		delete this;
@@ -268,7 +270,7 @@ double RadSiteClass::GetRadLevelAt(Cell const & cell)
 	int distance = a.Distance_To(b);
 	int range = SpreadInLeptons;
 	double result = 0.0;
-	if (distance <= range) {
+	if (range > 0 && distance <= range) {
 		result = (double)(range - distance) / range * RadLevel;
 	}
 	return(result);
@@ -284,18 +286,8 @@ void RadSiteClass::Radiate(void)
 	for (int y = y0; y < yend; y++) {
 		for (int x = x0; x < xend; x++) {
 			Cell cell(x, y);
-			CellClass & here = Map[BaseCell];
-			CellClass & there = Map[cell];
-			Coord a = here.Center_Coord();
-			Coord b = there.Center_Coord();
-			int distance = a.Distance_To(b);
-			int range = SpreadInLeptons;
-			double amount = 0.0;
-			if (distance <= range) {
-				amount = (double)(range - distance) / range * RadLevel;
-			}
+			double level = GetRadLevelAt(cell);
 			CellClass & target = Map[cell];
-			double level = amount;
 			target.RadLevel_Increase(level);
 		}
 	}
@@ -304,7 +296,8 @@ void RadSiteClass::Radiate(void)
 // FUNCTION: GAMEMD 0x0065BB50
 void RadSiteClass::Deactivate(void)
 {
-	int steps = RadTimeLeft / Rule->RadLevelDelay + 1;
+	if (LevelSteps <= 0) return;
+	int steps = RadTimeLeft / MAX(1, Rule->RadLevelDelay) + 1;
 	int x0 = BaseCell.X - Spread;
 	int y0 = BaseCell.Y - Spread;
 	int xend = x0 + Spread * 2 + 1;
@@ -312,17 +305,7 @@ void RadSiteClass::Deactivate(void)
 	for (int y = y0; y < yend; y++) {
 		for (int x = x0; x < xend; x++) {
 			Cell cell(x, y);
-			CellClass & here = Map[BaseCell];
-			CellClass & there = Map[cell];
-			Coord a = here.Center_Coord();
-			Coord b = there.Center_Coord();
-			int distance = a.Distance_To(b);
-			int range = SpreadInLeptons;
-			double amount = 0.0;
-			if (distance <= range) {
-				amount = (double)(range - distance) / range * RadLevel;
-			}
-			double level = amount;
+			double level = GetRadLevelAt(cell);
 			level = level / LevelSteps * steps;
 			CellClass & target = Map[cell];
 			target.RadLevel_Decrease(level);
@@ -333,6 +316,7 @@ void RadSiteClass::Deactivate(void)
 // FUNCTION: GAMEMD 0x0065BD00
 void RadSiteClass::DecreaseRadiation(void)
 {
+	if (LevelSteps <= 0) return;
 	int x0 = BaseCell.X - Spread;
 	int y0 = BaseCell.Y - Spread;
 	int xend = x0 + Spread * 2 + 1;
@@ -340,17 +324,7 @@ void RadSiteClass::DecreaseRadiation(void)
 	for (int y = y0; y < yend; y++) {
 		for (int x = x0; x < xend; x++) {
 			Cell cell(x, y);
-			CellClass & here = Map[BaseCell];
-			CellClass & there = Map[cell];
-			Coord a = here.Center_Coord();
-			Coord b = there.Center_Coord();
-			int distance = a.Distance_To(b);
-			int range = SpreadInLeptons;
-			double amount = 0.0;
-			if (distance <= range) {
-				amount = (double)(range - distance) / range * RadLevel;
-			}
-			double level = amount;
+			double level = GetRadLevelAt(cell);
 			level /= LevelSteps;
 			CellClass & target = Map[cell];
 			target.RadLevel_Decrease(level);
@@ -361,6 +335,7 @@ void RadSiteClass::DecreaseRadiation(void)
 // FUNCTION: GAMEMD 0x0065BE90
 void RadSiteClass::DecreaseLight(void)
 {
+	if (!LightSource || RadDuration <= 0) return;
 	LightSource->ChangeLevels(LightSource->Intensity - IntensityDecrement, Tint.Red * RadTimeLeft / RadDuration, Tint.Green * RadTimeLeft / RadDuration, Tint.Blue * RadTimeLeft / RadDuration, false);
 }
 

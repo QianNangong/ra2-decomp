@@ -402,12 +402,20 @@ bool HouseClass::IonSensitivesShouldBeOffline(void) const
 void IonStormClass::Lightning_Bolt(Cell cell)
 {
 	CellClass * cellptr = &Map[cell];
-	int half = ((SHPStruct const *)Rule->WeatherConBolts[0]->Get_Image_Data())->Height / 2;
+	const auto *bolt = Rule->WeatherConBolts.Count() ? Rule->WeatherConBolts[0] : nullptr;
+	const auto *image = bolt ? (SHPStruct const *)bolt->Get_Image_Data() : nullptr;
+	int half = image ? image->Height / 2 : 0;
 	int zz = Tactical::Pixel_To_Z_Lepton(half);
 	int bheight = (cellptr->IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
 	Coord coord(cell, zz + bheight + cellptr->Height * LEVEL_LEPTON_H);
 	if (coord != COORD_NONE) {
-		AnimTypeClass const * type = Rule->WeatherConClouds.Pick(Scen->RandomNumber);
+		auto *type = Rule->WeatherConClouds.Count() ? Rule->WeatherConClouds.Pick(Scen->RandomNumber) : nullptr;
+		// The cloud normally schedules damage on its middle frame. A
+		// missing visual must not suppress the strike or divide by zero.
+		if (!type || !type->Get_Image_Data()) {
+			LightningStorm::Lightning_Strike(coord);
+			return;
+		}
 		AnimClass * anim = new AnimClass(type, coord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 		LightningStorm::CloudsManifesting.Add(anim);
 		LightningStorm::CloudsPresent.Add(anim);
@@ -419,9 +427,11 @@ void LightningStorm::Lightning_Strike(Coord coord)
 {
 	CellClass &cellptr = Map[coord];
 	Coord center = Coord(cellptr.Cell_Coord());
-	AnimTypeClass const *type = Rule->WeatherConBolts.Pick(Scen->RandomNumber);
-	AnimClass *bolt = new AnimClass(type, center, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
-	LightningStorm::BoltsPresent.Add(bolt);
+	auto *type = Rule->WeatherConBolts.Count() ? Rule->WeatherConBolts.Pick(Scen->RandomNumber) : nullptr;
+	if (type && type->Get_Image_Data()) {
+		AnimClass *bolt = new AnimClass(type, center, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
+		LightningStorm::BoltsPresent.Add(bolt);
+	}
 
 	Cell cell = cellptr.CellID;
 	int level = cellptr.Height;
@@ -436,7 +446,7 @@ void LightningStorm::Lightning_Strike(Coord coord)
 	LandType land = cellptr.Land_Type();
 	int damage = Rule->LightningDamage;
 	AnimTypeClass const *anim = Combat_Anim(damage, Rule->LightningWarhead, land, where);
-	new AnimClass(anim, where, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(where), false);
+	if (anim) new AnimClass(anim, where, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(where), false);
 
 	bool changed = false;
 	BuildingClass *building = cellptr.Cell_Building();
@@ -458,7 +468,7 @@ void LightningStorm::Lightning_Strike(Coord coord)
 	    cellptr.Height != level) {
 		changed = true;
 	}
-	if (!sheltered && changed) {
+	if (!sheltered && changed && Rule->MetallicDebris.Count()) {
 		int count = Random_Pick(2, 4);
 		for (int index = 0; index < count; index++) {
 			new AnimClass(Rule->MetallicDebris[Random_Pick(0, Rule->MetallicDebris.Count() - 1)], where, 0, 1,
@@ -487,7 +497,8 @@ void IonStormClass::AI(void)
 	if (LightningStorm::BoltsPresent.Count() > 0) {
 		for (i = LightningStorm::BoltsPresent.Count() - 1; i >= 0; i--) {
 			AnimClass const * anim = LightningStorm::BoltsPresent[i];
-			if (anim->Fetch_Stage() >= ((SHPStruct const *)anim->Class_Of()->Get_Image_Data())->Count / 2) {
+			const auto *image = anim ? (SHPStruct const *)anim->Class_Of()->Get_Image_Data() : nullptr;
+			if (!image || anim->Fetch_Stage() >= image->Count / 2) {
 				LightningStorm::BoltsPresent.Delete_Index(i);
 			}
 		}
@@ -495,8 +506,9 @@ void IonStormClass::AI(void)
 
 	for (i = LightningStorm::CloudsManifesting.Count() - 1; i >= 0; i--) {
 		AnimClass const * anim = LightningStorm::CloudsManifesting[i];
-		if (anim->Fetch_Stage() > ((SHPStruct const *)anim->Class_Of()->Get_Image_Data())->Count / 2) {
-			LightningStorm::Lightning_Strike(anim->Center_Coord());
+		const auto *image = anim ? (SHPStruct const *)anim->Class_Of()->Get_Image_Data() : nullptr;
+		if (!image || anim->Fetch_Stage() > image->Count / 2) {
+			if (anim) LightningStorm::Lightning_Strike(anim->Center_Coord());
 			LightningStorm::CloudsManifesting.Delete_Index(i);
 		}
 	}
@@ -504,7 +516,8 @@ void IonStormClass::AI(void)
 	if (LightningStorm::CloudsPresent.Count() > 0) {
 		for (i = LightningStorm::CloudsPresent.Count() - 1; i >= 0; i--) {
 			AnimClass const * anim = LightningStorm::CloudsPresent[i];
-			if (anim->Fetch_Stage() >= ((SHPStruct const *)anim->Class_Of()->Get_Image_Data())->Count - 1) {
+			const auto *image = anim ? (SHPStruct const *)anim->Class_Of()->Get_Image_Data() : nullptr;
+			if (!image || anim->Fetch_Stage() >= image->Count - 1) {
 				LightningStorm::CloudsPresent.Delete_Index(i);
 			}
 		}
@@ -518,10 +531,10 @@ void IonStormClass::AI(void)
 			LightningStorm::TimeToEnd = true;
 			return;
 		}
-		if (::Frame % Rule->LightningHitDelay == 0) {
+		if (Rule->LightningHitDelay > 0 && ::Frame % Rule->LightningHitDelay == 0) {
 			IonStormClass::Lightning_Bolt(LightningStorm::Coords);
 		}
-		if (::Frame % Rule->LightningScatterDelay == 0) {
+		if (Rule->LightningScatterDelay > 0 && ::Frame % Rule->LightningScatterDelay == 0) {
 			int spread = Rule->LightningCellSpread >> 1;
 			int lo = -spread;
 			int tries;

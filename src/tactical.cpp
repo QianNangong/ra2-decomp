@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "tactical.h"
 #include "_alpha.h"
@@ -992,7 +993,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 			if (techno->Strength && techno->CaptureManager && techno->CaptureManager->NeedsToDrawLinks()) {
 				techno->CaptureManager->DrawLinks();
 			}
-			if (techno->Strength && techno->MindControlledBy && techno->MindControlledBy->CaptureManager && techno->MindControlledBy->CaptureManager->NeedsToDrawLinks()) {
+			if (!Edition::IsRA2() && techno->Strength && techno->MindControlledBy && techno->MindControlledBy->CaptureManager && techno->MindControlledBy->CaptureManager->NeedsToDrawLinks()) {
 				techno->MindControlledBy->CaptureManager->DrawLinks();
 			}
 
@@ -2942,7 +2943,7 @@ void Tactical::Draw_Waypoints(bool inshroud)
 
 	static ShapeSet const * mouseshapes = NULL;
 	if (mouseshapes == NULL) {
-		mouseshapes = (ShapeSet const *)FileSystem::LoadFile("MOUSE.SHA", false);
+		mouseshapes = (ShapeSet const *)FileSystem::LoadFile(Edition::Select("MOUSE.SHP", "MOUSE.SHA"), false);
 	}
 
 	Point2D offset(0, TacticalRect.Y + 1);

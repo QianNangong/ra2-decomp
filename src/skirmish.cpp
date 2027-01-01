@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #ifdef RA2_GAME_TESTS
 #include "../tests/game_driver.h"
 #include "dbgprint.h"
@@ -143,6 +144,7 @@ bool __fastcall Skirmish_Has_Computer_After(int first)
 // FUNCTION: GAMEMD 0x006ACD60
 void __fastcall Skirmish_Enable_Team_Combos(HWND dialog)
 {
+	if (Edition::IsRA2()) return;
 	if (dialog == NULL) {
 		dialog = WS_Find_Dialog(IDD_SKIRMISH_GAME);
 	}
@@ -181,6 +183,7 @@ void __fastcall Skirmish_Enable_Team_Combos(HWND dialog)
 // FUNCTION: GAMEMD 0x006ACE80
 void __fastcall Skirmish_Reset_Team_Combos(HWND dialog, int first)
 {
+	if (Edition::IsRA2()) return;
 	if (dialog != NULL && Session.MPGameMode != NULL) {
 		int begin = 1;
 		int end = MAX_PLAYERS;
@@ -299,7 +302,7 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 					EnableWindow(GetDlgItem(window, IDC_START_GAME), TRUE);
 					return;
 				}
-				if (Team_Combo_Data(window, IDC_TEAM1, -1) >= 0) {
+				if (!Edition::IsRA2() && Team_Combo_Data(window, IDC_TEAM1, -1) >= 0) {
 					bool allied = false;
 					for (i = 0; i < MAX_PLAYERS - 1; i++) {
 						int combo = AI_Combo_ID(i);
@@ -531,12 +534,12 @@ void __fastcall Skirmish_Update_Player(HWND dialog, int id)
 
 	HWND colorItem = GetDlgItem(dialog, color);
 	HWND countryItem = GetDlgItem(dialog, country);
-	HWND startItem = GetDlgItem(dialog, start);
-	HWND teamItem = GetDlgItem(dialog, team);
 	EnableWindow(colorItem, enable);
 	EnableWindow(countryItem, enable);
-	EnableWindow(startItem, enable);
-	EnableWindow(teamItem, enable);
+	if (!Edition::IsRA2()) {
+		EnableWindow(GetDlgItem(dialog, start), enable);
+		EnableWindow(GetDlgItem(dialog, team), enable);
+	}
 }
 
 // FUNCTION: GAMEMD 0x006ADDF0
@@ -584,14 +587,14 @@ void __fastcall Skirmish_Show_Players(HWND dialog, int first, int count)
 		HWND hFlag = GetDlgItem(dialog, flag);
 		HWND hColor = GetDlgItem(dialog, color);
 		HWND hSide = GetDlgItem(dialog, side);
-		HWND hStart = GetDlgItem(dialog, start);
-		HWND hTeam = GetDlgItem(dialog, team);
 		ShowWindow(hId, SW_SHOW);
 		ShowWindow(hFlag, SW_SHOW);
 		ShowWindow(hColor, SW_SHOW);
 		ShowWindow(hSide, SW_SHOW);
-		ShowWindow(hStart, SW_SHOW);
-		ShowWindow(hTeam, SW_SHOW);
+		if (!Edition::IsRA2()) {
+			ShowWindow(GetDlgItem(dialog, start), SW_SHOW);
+			ShowWindow(GetDlgItem(dialog, team), SW_SHOW);
+		}
 		Skirmish_Update_Player(dialog, id);
 	}
 }
@@ -622,14 +625,14 @@ void __fastcall Skirmish_Hide_Players(HWND dialog, int first)
 		HWND hFlag = GetDlgItem(dialog, flag);
 		HWND hSide = GetDlgItem(dialog, side);
 		HWND hColor = GetDlgItem(dialog, color);
-		HWND hStart = GetDlgItem(dialog, start);
-		HWND hTeam = GetDlgItem(dialog, team);
 		ShowWindow(hId, SW_HIDE);
 		ShowWindow(hFlag, SW_HIDE);
 		ShowWindow(hSide, SW_HIDE);
 		ShowWindow(hColor, SW_HIDE);
-		ShowWindow(hStart, SW_HIDE);
-		ShowWindow(hTeam, SW_HIDE);
+		if (!Edition::IsRA2()) {
+			ShowWindow(GetDlgItem(dialog, start), SW_HIDE);
+			ShowWindow(GetDlgItem(dialog, team), SW_HIDE);
+		}
 	}
 }
 
@@ -652,14 +655,21 @@ namespace OwnerDraw {
 static bool Select_Skirmish_Map()
 {
 	auto *mode = MultiplayerGameMode::Get(Session.Skirmish.MPGameMode);
-	if (!mode) mode = First_Game_Mode();
+	if (mode && !mode->AreAIPlayersAllowed()) mode = nullptr;
 	int index = Session.Skirmish.ScenIndex;
 	if (mode && (index < 0 || index >= Session.Scenarios.Count() ||
 		!Session.Scenarios[index] || !mode->IsMapAllowed(Session.Scenarios[index]))) {
 		index = mode->FirstValidMapIndex();
-		if (index == -1 && mode != First_Game_Mode()) {
-			mode = First_Game_Mode();
-			if (mode) index = mode->FirstValidMapIndex();
+	}
+	if (!mode || index == -1) {
+		for (int i = 0; i < Game_Modes().Count(); ++i) {
+			auto *candidate = Game_Modes()[i];
+			if (!candidate->AreAIPlayersAllowed()) continue;
+			index = candidate->FirstValidMapIndex();
+			if (index != -1) {
+				mode = candidate;
+				break;
+			}
 		}
 	}
 	if (!mode || index < 0 || index >= Session.Scenarios.Count() || !Session.Scenarios[index]) {
@@ -701,6 +711,9 @@ bool Skirmish_Mode_Dialog(void)
 		SetWindowLong(dialog, DWL_USER, (LONG)&result);
 		OwnerDraw::Display_Dialog(dialog);
 #ifdef RA2_GAME_TESTS
+		if ((GameTest::Finished || GameTest::Skirmish) && !OwnerDraw::Wait_For_Dialog_Text(dialog)) {
+			DebugString("TEST skirmish title animation timed out\n");
+		}
 		if (GameTest::Finished) {
 			GameTest::Capture(L"skirmish-returned.png");
 			GameTest::Click_Control(IDC_CANCEL);
@@ -713,12 +726,24 @@ bool Skirmish_Mode_Dialog(void)
 				SendMessage(dialog, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)GetDlgItem(dialog, id));
 			}
 			OwnerDraw::Dialog_Message_Handler();
+			if (GameTest::Opponent) {
+				const int country = Player_Side_Combo_ID(1);
+				for (int i = 0; i < HouseTypes.Count(); ++i) {
+					if (_stricmp(HouseTypes[i]->Name(), GameTest::Opponent)) continue;
+					Select_Side_Combo(dialog, country, i);
+					SendMessage(dialog, WM_COMMAND, MAKEWPARAM(country, CBN_SELCHANGE),
+						(LPARAM)GetDlgItem(dialog, country));
+					break;
+				}
+			}
 			GameTest::Capture(L"skirmish.png");
 			if (GameTest::Menus) {
 				if (GameTest::Check_Sliders(dialog)) DebugString("TEST skirmish sliders correct\n");
 				GameTest::Click_Control(IDC_MULTIMAP);
+				OwnerDraw::Wait_For_Dialog_Text(dialog);
 				GameTest::Capture(L"map-cancel.png");
 				GameTest::Click_Control(IDC_MULTIMAP);
+				OwnerDraw::Wait_For_Dialog_Text(dialog);
 				GameTest::Capture(L"map-accepted.png");
 			}
 			GameTest::Click_Control(IDC_START_GAME);
@@ -861,8 +886,10 @@ static void Set_Player_Combo_Redraw(HWND dialog, BOOL enable)
 		if (i) SendDlgItemMessage(dialog, AI_Combo_ID(i - 1), WM_SETREDRAW, enable, 0);
 		SendDlgItemMessage(dialog, Player_Side_Combo_ID(i), WM_SETREDRAW, enable, 0);
 		SendDlgItemMessage(dialog, Player_Color_Combo_ID(i), WM_SETREDRAW, enable, 0);
-		SendDlgItemMessage(dialog, Player_Start_Combo_ID(i), WM_SETREDRAW, enable, 0);
-		SendDlgItemMessage(dialog, Player_Team_Combo_ID(i), WM_SETREDRAW, enable, 0);
+		if (!Edition::IsRA2()) {
+			SendDlgItemMessage(dialog, Player_Start_Combo_ID(i), WM_SETREDRAW, enable, 0);
+			SendDlgItemMessage(dialog, Player_Team_Combo_ID(i), WM_SETREDRAW, enable, 0);
+		}
 	}
 }
 
@@ -940,12 +967,12 @@ int __fastcall Skirmish_On_WM_INITDIALOG(HWND window, WPARAM wparam, LPARAM lpar
 			Select_Side_Combo(window, country, LOBBY_RANDOM);
 			HWND countryItem = GetDlgItem(window, country);
 			HWND colorItem = GetDlgItem(window, color);
-			HWND startItem = GetDlgItem(window, start);
-			HWND teamItem = GetDlgItem(window, team);
 			EnableWindow(countryItem, FALSE);
 			EnableWindow(colorItem, FALSE);
-			EnableWindow(startItem, FALSE);
-			EnableWindow(teamItem, FALSE);
+			if (!Edition::IsRA2()) {
+				EnableWindow(GetDlgItem(window, start), FALSE);
+				EnableWindow(GetDlgItem(window, team), FALSE);
+			}
 		} else {
 			Select_Side_Combo(window, country, Session.Skirmish.SlotData[i][1]);
 			Reserve_Skirmish_Color(i, Session.Skirmish.SlotData[i][2]);

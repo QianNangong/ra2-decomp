@@ -1083,6 +1083,11 @@ struct SaveFields {
 		visit(v.InfantryVirus, v.InfantryBrute, v.InfantryMutate, v.Behind, v.AITriggerSuccessWeightDelta);
 		visit(v.AITriggerFailureWeightDelta, v.AITriggerTrackRecordCoefficient, v.VeinholeMonsterStrength);
 		visit(v.MaxVeinholeGrowth, v.VeinholeGrowthRate, v.VeinholeShrinkRate, v.VeinAttack, v.VeinDamage);
+		visit(v.UnloadingHarvester, v.GDIHunterSeeker, v.NodHunterSeeker, v.GDIPowerTurbine, v.GDIFirestormGenerator);
+		visit(v.FirestormWarhead, v.VeinholeWarhead, v.DefaultFirestormExplosionSystem);
+		visit(v.FirestormActiveAnim, v.FirestormIdleAnim, v.FirestormAirAnim, v.FirestormGroundAnim);
+		visit(v.DamageToFirestormDamageCoefficient, v.HunterSeekerDetonateProximity, v.HunterSeekerDescendProximity);
+		visit(v.HunterSeekerDescentSpeed, v.HunterSeekerAscentSpeed, v.HunterSeekerEmergeSpeed);
 		visit(v.MaximumQueuedObjects, v.AircraftFogReveal, v.WoodCrateImg, v.CrateImg, v.WaterCrateImg);
 		visit(v.DigSound, v.CreateUnitSound, v.CreateInfantrySound, v.CreateAircraftSound, v.BaseUnderAttackSound);
 		visit(v.GUIMainButtonSound, v.GUIBuildSound, v.GUITabSound, v.GUIOpenSound, v.GUICloseSound);
@@ -1366,7 +1371,7 @@ struct SaveFields {
 		bit(v.IsShadowGrow);
 		bit(v.IsSpeedBuild);
 		bit(v.IsFromInstall);
-		bit(v.Bit3);
+		bit(v.IsEscapeMovies);
 		bit(v.IsCaptureTheFlag);
 		bit(v.IsInert);
 		bit(v.IsTGrowth);

@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "movies.h"
 #include "subtitle.h"
 #include "bsurface.h"
@@ -79,7 +80,7 @@ bool MovieSubtitles::Load_Sub_Titles(char const * moviename)
 		return false;
 	}
 
-	CCFileClass file("subtitlemd.txt");
+	CCFileClass file(Edition::Select("subtitle.txt", "subtitlemd.txt"));
 
 	if (!file.Is_Available()) {
 		return false;

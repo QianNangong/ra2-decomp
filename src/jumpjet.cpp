@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "savefields.h"
 #include "geometry.h"
 #include "jumpjet.h"
@@ -14,6 +15,7 @@
 #include "_map.h"
 #include "_rules.h"
 #include "building.h"
+#include "builtype.h"
 #include "cell.h"
 #include "foot.h"
 #include "globals.h"
@@ -922,6 +924,12 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	}
 	if (need_to_mark) LinkedTo->Mark(MARK_DOWN);
 	else LinkedTo->IsDown = was_down;
+	if (Edition::IsRA2()) {
+		auto *wall = Map[new_coord].Cell_Building();
+		if (wall && wall->Class->IsFirestormWall && wall->House->FirestormDefenseActivated) {
+			wall->Crossing_Firestorm(LinkedTo, true);
+		}
+	}
 }
 
 // FUNCTION: GAMEMD 0x0054D6D0

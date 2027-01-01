@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "saverefs.h"
 #include "capmgr.h"
 #include "geometry.h"
@@ -86,8 +87,10 @@ CaptureManagerClass::CaptureManagerClass(TechnoClass * owner, int damage, bool i
 	ControlNodes(),
 	Owner(owner)
 {
-	MaxControlNodes = damage;
-	InfiniteMindControl = infinite;
+	// GAME.EXE has one Unit and one OriginalOwner. Reuse the modern
+	// controller node so deployment and save/load keep their validated IDs.
+	MaxControlNodes = Edition::IsRA2() ? 1 : damage;
+	InfiniteMindControl = !Edition::IsRA2() && infinite;
 	OverloadDeathSoundPlayed = false;
 	OverloadDamageDelay = 30;
 	OverloadPipState = 0;
@@ -196,6 +199,7 @@ bool CaptureManagerClass::CanCapture(TechnoClass * techno)
 // FUNCTION: GAMEMD 0x00471D40
 bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 {
+	if (Edition::IsRA2()) FreeAll();
 	if (target == NULL) {
 		return false;
 	}
@@ -204,7 +208,7 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 		return false;
 	}
 
-	if (CanControlOnlyOne()) {
+	if (!Edition::IsRA2() && CanControlOnlyOne()) {
 		FreeAll();
 	}
 
@@ -218,6 +222,11 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 	node->OriginalOwner = previous;
 	ControlNodes.Add(node);
 	techno->MindControlledBy = Owner;
+	if (Edition::IsRA2()) {
+		node->LinkDrawTimer = 0;
+		DecideUnitFate(techno);
+		return true;
+	}
 	node->LinkDrawTimer = Rule->MindControlAttackLineFrames;
 
 	if (techno != NULL && techno->RTTI == RTTI_UNIT && ((techno->RTTI == RTTI_UNIT) ? (UnitClass *)techno : NULL)->Class->IsSimpleDeployer && techno->CurrentMission == MISSION_UNLOAD) {
@@ -332,7 +341,7 @@ bool CaptureManagerClass::FreeUnit(TechnoClass * techno)
 			ControlNodes.Delete_Index(index);
 			delete node;
 			if (original) techno->Captured(original, true);
-			if (techno->IsActive && techno->House && Owner) DecideUnitFate(techno);
+			if (!Edition::IsRA2() && techno->IsActive && techno->House && Owner) DecideUnitFate(techno);
 			return true;
 		}
 	}
@@ -365,8 +374,9 @@ void CaptureManagerClass::DrawLinks(void) const
 		}
 		if (Owner != NULL && unit != NULL && (ownerSelected || draw)) {
 			Coord target = unit->Position;
-			target.Z += unit->Techno_Type_Class()->LeptonMindControlOffset;
-			Owner->Draw_A_Link_To(Owner->Fire_Coord(-1 - index % 5, Coord(0, 0, 0)), target, Owner->House->RemapColorRGB);
+			target.Z += Edition::IsRA2() ? 70 : unit->Techno_Type_Class()->LeptonMindControlOffset;
+			const int weapon = Edition::IsRA2() ? 0 : -1 - index % 5;
+			Owner->Draw_A_Link_To(Owner->Fire_Coord(weapon, Coord(0, 0, 0)), target, Owner->House->RemapColorRGB);
 		}
 	}
 }
@@ -461,9 +471,16 @@ void CaptureManagerClass::DecideUnitFate(TechnoClass * techno)
 			((FootClass *)techno)->Team->Remove((FootClass *)techno, -1, false);
 		}
 	}
+	if (Edition::IsRA2()) {
+		techno->Assign_Destination(nullptr, true);
+		techno->Assign_Target(nullptr);
+		techno->Assign_Archive_Target(nullptr);
+		techno->QueueMission(MISSION_GUARD, true);
+	}
 	if (techno->TemporalImUsing != NULL && techno->TemporalImUsing->Target != NULL) {
 		techno->TemporalImUsing->LetGo();
 	}
+	if (Edition::IsRA2()) return;
 	if (techno->Techno_Type_Class()->OpenTopped) {
 		techno->SetTargetForPassengers(NULL);
 	}
@@ -541,6 +558,8 @@ void CaptureManagerClass::DecideUnitFate(TechnoClass * techno)
 // FUNCTION: GAMEMD 0x00472640
 bool CaptureManagerClass::NeedsToDrawLinks(void) const
 {
+	if (Edition::IsRA2()) return Owner && Owner->House && Owner->House->Is_Player_Control() &&
+		Owner->IsSelected && IsControllingSomething();
 	if (Owner->IsSelected) {
 		return true;
 	}

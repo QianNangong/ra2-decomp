@@ -19,6 +19,7 @@
 #include "_map.h"
 #include "cell.h"
 #include "mouse.h"
+#include "savesubzones.h"
 #include "house.h"
 #include "partsys.h"
 #include "light.h"
@@ -47,6 +48,12 @@
 #include "kamikaze.h"
 #include "bomblist.h"
 #include "saverefs.h"
+#include "game_edition.h"
+#include "savepath.h"
+#include "saveaux.h"
+#include "mapgen.h"
+#include "coopcamp.h"
+#include "coopmaps.hh"
 #include "sun.h"
 #include "ra2enums.h"
 
@@ -62,20 +69,368 @@ void __fastcall Planning_Reset_State();
 PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass *owner);
 bool __fastcall Do_Reinforcements(TeamTypeClass const *, WAYPOINT);
 bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const *, WAYPOINT);
+void __fastcall Clean_Up_RMCache();
 
 #define CHECK(test) do { if (!(test)) { \
 	std::fprintf(stderr, "Failed line %d %s\n", __LINE__, #test); return 1; \
 } } while (false)
 
+// A local rebuild retired ID 2. IDs 1 and 4 are connected across a block
+// boundary, and 1 must keep 4 ahead of 3 when both routes have equal cost.
+static int CheckSubzones()
+{
+	constexpr int start = 8 * 17 + 8;
+	constexpr short ids[] = {1, 3, 4};
+	Map.ZoneCount = 5;
+	for (int i = 0; i < Map.CellZoneCount; ++i) Map.CellZones[i].ZoneID = 0;
+	for (int i = 0; i < 3; ++i) {
+		Map.CellZones[start + i].Passability = PASSABLE_LAND;
+		Map.CellZones[start + i].ZoneID = ids[i];
+		Map.CellSubzones[start + i].ZoneID = ids[i];
+	}
+	for (int level = 0; level < SUBZONE_COUNT; ++level) {
+		auto &nodes = Map.SubzoneTracking[level];
+		CHECK(nodes.Resize(5));
+		nodes.Set_Active(5);
+		Map.SubzoneTrackingEntryCount[level] = 5;
+		for (int i = 0; i < 3; ++i) {
+			Map.CellSubzones[start + i].SubzoneID[level] = ids[i];
+			if (level != SUBZONE_COARSE) nodes[ids[i]].ParentSubzoneID = ids[i];
+		}
+		CHECK(nodes[1].Connections.Add(SubzoneConnectionStruct(4)));
+		CHECK(nodes[1].Connections.Add(SubzoneConnectionStruct(3)));
+		CHECK(nodes[3].Connections.Add(SubzoneConnectionStruct(1)));
+		CHECK(nodes[4].Connections.Add(SubzoneConnectionStruct(1)));
+		CHECK(nodes[4].Connections.Add(SubzoneConnectionStruct(4)));
+		CHECK(nodes[4].Connections.Add(SubzoneConnectionStruct(4)));
+		CHECK(nodes[4].Connections.Add(SubzoneConnectionStruct(0)));
+		CHECK(nodes[0].Connections.Add(SubzoneConnectionStruct(4)));
+		nodes[1].Connections[0].IsCrossBlock = nodes[4].Connections[0].IsCrossBlock = true;
+	}
+
+	save::Archive output;
+	CHECK(save::Subzones<false>(output, Map) && output.BeginRestore());
+	std::vector<unsigned char> data(output.Remaining());
+	CHECK(output.Read(data.data(), static_cast<ULONG>(data.size()), nullptr) == S_OK);
+	auto restore = [](const std::vector<unsigned char> &bytes) {
+		save::Archive input;
+		return input.Write(bytes.data(), static_cast<ULONG>(bytes.size()), nullptr) == S_OK &&
+			input.BeginRestore() && save::Subzones<true>(input, Map) && input.Finished();
+	};
+	Map.CellZones[start].ZoneID = Map.ZoneCount;
+	CHECK(!restore(data));
+	Map.CellZones[start].ZoneID = ids[0];
+	Map.SubzoneTrackingEntryCount[SUBZONE_COARSE] = 1;
+	CHECK(!restore(data));
+	Map.SubzoneTrackingEntryCount[SUBZONE_COARSE] = 5;
+	// Each of the three coarse nodes starts at a different cell. Each
+	// record has two short labels, cached height and cached passability.
+	constexpr int coarse = 2 * sizeof(short) + 2;
+	constexpr int first = 3 * coarse + sizeof(int) + sizeof(short);
+	constexpr int target = first + sizeof(int);
+	CHECK(data.size() > target + 4);
+	for (auto offset : {0, first, target, target + 2}) {
+		auto damaged = data;
+		damaged[offset] = offset == target + 2 ? 4 : 6;
+		CHECK(!restore(damaged));
+	}
+	auto damaged = data;
+	damaged[coarse - 1] = PASSABLE_COUNT; // invalid cached terrain
+	CHECK(!restore(damaged));
+	damaged = data;
+	damaged[3] = 0x7f; // cached flood-fill label outside even the largest past partition
+	CHECK(!restore(damaged));
+	damaged = data;
+	// Skip the coarse adjacency lists: 4 count fields and 7 packed
+	// entries (the self edge pair is stored once).
+	constexpr int middle = 3 * coarse + 4 * sizeof(int) + 7 * sizeof(short);
+	CHECK(data.size() > middle + 4);
+	damaged[middle + sizeof(short) + 1] = 4; // another node's parent
+	CHECK(!restore(damaged));
+	damaged = data;
+	damaged[target] = 2; // retired destination
+	CHECK(!restore(damaged));
+	damaged = data;
+	damaged[target + 1] = 0; // disagree with the reverse edge
+	CHECK(!restore(damaged));
+	damaged = data;
+	damaged.pop_back();
+	CHECK(!restore(damaged));
+	CHECK(restore(data));
+	for (int level = 0; level < SUBZONE_COUNT; ++level) {
+		auto &nodes = Map.SubzoneTracking[level];
+		CHECK(nodes.Count() == 5 && nodes[2].Connections.Count() == 0);
+		CHECK(nodes[1].Connections.Count() == 2 && nodes[1].Connections[0].SubzoneID == 4);
+		CHECK(nodes[1].Connections[0].IsCrossBlock && nodes[1].Connections[1].SubzoneID == 3);
+		CHECK(Map.CellSubzones[start + 1].SubzoneID[level] == 3);
+		CHECK(nodes[4].ParentSubzoneID == (level == SUBZONE_COARSE ? 0 : 4));
+		CHECK(nodes[4].Connections.Count() == 4 && nodes[4].Connections[1].SubzoneID == 4 &&
+			nodes[4].Connections[2].SubzoneID == 4 && nodes[4].Connections[3].SubzoneID == 0);
+	}
+
+	// Reopening a three-lane bridge can append the same neighbor three
+	// times, even alongside an existing diagonal with a different cost.
+	auto &nodes = Map.SubzoneTracking[SUBZONE_COARSE];
+	for (int lane = 0; lane < 3; ++lane) {
+		CHECK(nodes[1].Connections.Add(SubzoneConnectionStruct(4)));
+		CHECK(nodes[4].Connections.Add(SubzoneConnectionStruct(1)));
+		CHECK(nodes[4].Connections.Add(SubzoneConnectionStruct(4)));
+		CHECK(nodes[4].Connections.Add(SubzoneConnectionStruct(4)));
+	}
+	save::Archive bridge;
+	CHECK(save::Subzones<false>(bridge, Map) && bridge.BeginRestore());
+	std::vector<unsigned char> lanes(bridge.Remaining());
+	CHECK(bridge.Read(lanes.data(), static_cast<ULONG>(lanes.size()), nullptr) == S_OK);
+	damaged = lanes;
+	damaged[target + 5] = 0x80; // one lane now has the wrong reverse cost
+	CHECK(!restore(damaged));
+	damaged = lanes;
+	damaged[target + 4] = 3; // all endpoints exist, multiplicities disagree
+	CHECK(!restore(damaged));
+	CHECK(restore(lanes));
+	CHECK(nodes[1].Connections.Count() == 5 && nodes[4].Connections.Count() == 13);
+	CHECK(nodes[1].Connections[0].IsCrossBlock && nodes[1].Connections[1].SubzoneID == 3);
+	for (int lane = 0; lane < 3; ++lane) {
+		auto &edge = nodes[1].Connections[2 + lane];
+		CHECK(edge.SubzoneID == 4 && !edge.IsCrossBlock);
+		auto &reverse = nodes[4].Connections[4 + 3 * lane];
+		CHECK(reverse.SubzoneID == 1 && !reverse.IsCrossBlock);
+		CHECK(nodes[4].Connections[5 + 3 * lane].SubzoneID == 4);
+		CHECK(nodes[4].Connections[6 + 3 * lane].SubzoneID == 4);
+	}
+	CHECK(nodes[4].Connections.Add(SubzoneConnectionStruct(4)));
+	save::Archive unpaired;
+	CHECK(!save::Subzones<false>(unpaired, Map));
+	CHECK(restore(data));
+	return 0;
+}
+
+// Isolated cells on a height pattern with no adjacent passable pairs.
+// One more active cell than signed short IDs forces even a fresh partition
+// to use regular pathfinding. Removing it must re-enable the full graph.
+static int CheckSubzoneLimit()
+{
+	constexpr int width = 192, stride = width * 2 + 1;
+	Map.LocalRect = Map.PlayRect = Rect(0, 0, width, width);
+	Map.ZoneCount = SHRT_MAX + 2;
+	Map.CellZoneCount = stride * stride;
+	Map.CellZones = new CellZoneStruct[Map.CellZoneCount]();
+	Map.CellSubzones = new CellSubzoneStruct[Map.CellZoneCount]();
+	for (int i = 0; i < Map.CellZoneCount; ++i) Map.CellZones[i].ZoneID = 0;
+	for (auto &nodes : Map.SubzoneTracking) nodes.Set_Growth_Step(4096);
+	auto index = [stride](int i) { return 100 + i % 184 + (100 + i / 184) * stride; };
+	for (int i = 0; i <= SHRT_MAX; ++i) {
+		auto &zone = Map.CellZones[index(i)];
+		zone.Passability = PASSABLE_LAND;
+		zone.Height = (i % 2) * 3 + (i / 184 % 2) * 6;
+		zone.ZoneID = i + 1;
+	}
+	Map.Reset_All_Subzones();
+	save::Archive output;
+	CHECK(save::Subzones<false>(output, Map) && output.BeginRestore());
+	for (int level = 0; level < SUBZONE_COUNT; ++level) {
+		CHECK(Map.SubzoneTrackingEntryCount[level] == 1);
+		CHECK(Map.CellSubzones[index(SHRT_MAX)].SubzoneID[level] == 0);
+		Map.SubzoneTracking[level].Clear();
+	}
+	CHECK(save::Subzones<true>(output, Map) && output.Finished());
+	Map.Update_Cell_Subzones(Cell(100, 100));
+	CHECK(Map.SubzoneTracking[SUBZONE_FINE].Count() == 1);
+	Map.CellZones[index(SHRT_MAX)].Passability = PASSABLE_OUTSIDE;
+	Map.CellZones[index(SHRT_MAX)].ZoneID = 0;
+	save::Archive invalid;
+	CHECK(!save::Subzones<false>(invalid, Map));
+	Map.Update_Cell_Subzones(Cell(100, 100));
+	for (int level = 0; level < SUBZONE_COUNT; ++level) {
+		CHECK(Map.SubzoneTrackingEntryCount[level] == SHRT_MAX + 1);
+		CHECK(Map.CellSubzones[index(SHRT_MAX-1)].SubzoneID[level] == SHRT_MAX);
+	}
+	save::Archive full;
+	CHECK(save::Subzones<false>(full, Map) && full.BeginRestore());
+	CHECK(save::Subzones<true>(full, Map) && full.Finished());
+	for (auto &nodes : Map.SubzoneTracking) {
+		nodes.Clear();
+		nodes.Set_Growth_Step(10);
+	}
+	delete[] Map.CellSubzones;
+	delete[] Map.CellZones;
+	Map.CellSubzones = nullptr;
+	Map.CellZones = nullptr;
+	return 0;
+}
+
+// Rebuilding a whole 2x2 fine block must unlink the previous ID from the
+// neighboring block, while preserving the untouched block's ID and order.
+static int CheckSubzoneRebuild()
+{
+	Map.LocalRect = Map.PlayRect;
+	CellClass cells[8];
+	for (int i = 0; i < 8; ++i) {
+		auto &cell = cells[i];
+		cell.CellID = Cell(8 + i % 4, 8 + i / 4);
+		cell.ITType = ISOTILE_NONE;
+		cell.Height = 0;
+		cell.Overlay = OVERLAY_NONE;
+		Map.Array[cell.CellID.X + cell.CellID.Y * MAP_CELL_W] = &cell;
+		cell.Recalc_Attributes();
+	}
+	Map.Zone_Reset();
+	Map.Reset_All_Subzones();
+	auto fine = [](int x) { return Map.CellSubzones[Map.Get_Cell_Zone_Index(Cell(x, 8))].SubzoneID[SUBZONE_FINE]; };
+	auto &nodes = Map.SubzoneTracking[SUBZONE_FINE];
+	const int old = fine(8), neighbor = fine(10);
+	CHECK(old > 0 && neighbor > 0 && old != neighbor);
+	CHECK(nodes[neighbor].Connections.Count() == 1 && nodes[neighbor].Connections[0].SubzoneID == old);
+	save::Archive before;
+	CHECK(save::Subzones<false>(before, Map));
+	// A WCRATE can occupy the first or a later cell in an existing
+	// water subzone. Zone_Reset refreshes the global labels without
+	// necessarily rebuilding this block. Keep both grids independent.
+	const int origin = Map.Get_Cell_Zone_Index(Cell(8, 8));
+	const int initial_count = Map.ZoneCount;
+	for (int i = 0; i < 2; ++i) {
+		auto &zone = Map.CellZones[origin + i];
+		zone.Passability = i ? PASSABLE_WATER : PASSABLE_NO;
+		zone.ZoneID = i + 1;
+		Map.CellSubzones[origin + i].ZoneID = 7;
+	}
+	Map.ZoneCount = MAX(initial_count, 3);
+	for (int level = 0; level < SUBZONE_COUNT; ++level) {
+		auto &node = Map.SubzoneTracking[level][Map.CellSubzones[origin].SubzoneID[level]];
+		node.Passability = PASSABLE_WATER;
+	}
+	save::Archive crate;
+	CHECK(save::Subzones<false>(crate, Map) && crate.BeginRestore());
+	Map.CellSubzones[origin].ZoneID = 0;
+	nodes[old].Passability = PASSABLE_NO;
+	CHECK(save::Subzones<true>(crate, Map) && crate.Finished());
+	CHECK(Map.CellZones[origin].Passability == PASSABLE_NO && Map.CellZones[origin + 1].ZoneID == 2);
+	CHECK(Map.CellSubzones[origin].ZoneID == 7 && Map.CellSubzones[origin + 1].ZoneID == 7);
+	for (int level = 0; level < SUBZONE_COUNT; ++level) {
+		const int id = Map.CellSubzones[origin].SubzoneID[level];
+		CHECK(id == Map.CellSubzones[origin + 1].SubzoneID[level]);
+		CHECK(Map.SubzoneTracking[level][id].Passability == PASSABLE_WATER);
+	}
+	for (auto &cell : cells) cell.Recalc_Attributes();
+	Map.Zone_Reset();
+	CHECK(Map.ZoneCount == initial_count);
+	CHECK(before.BeginRestore() && save::Subzones<true>(before, Map) && before.Finished());
+	Map.Recalc_Cells_In_Rect(Rect(8, 8, 2, 2));
+	const int current = fine(8);
+	CHECK(current != old && fine(10) == neighbor);
+	save::Archive after;
+	CHECK(save::Subzones<false>(after, Map));
+	CHECK(!nodes[old].Connections.Count());
+	CHECK(nodes[neighbor].Connections.Count() == 1 && nodes[neighbor].Connections[0].SubzoneID == current);
+	CHECK(nodes[current].Connections.Count() == 1 && nodes[current].Connections[0].SubzoneID == neighbor);
+	CHECK(after.BeginRestore() && save::Subzones<true>(after, Map) && after.Finished());
+	CHECK(fine(8) == current && fine(10) == neighbor);
+	// Retired IDs can also fill the index space on a small map. The
+	// last signed ID is usable, then an incremental change compacts once.
+	CHECK(nodes.Resize(SHRT_MAX));
+	nodes.Set_Active(SHRT_MAX);
+	Map.SubzoneTrackingEntryCount[SUBZONE_FINE] = SHRT_MAX;
+	Map.Recalc_Cells_In_Rect(Rect(8, 8, 2, 2));
+	CHECK(fine(8) == SHRT_MAX && nodes.Count() == SHRT_MAX + 1);
+	Map.Recalc_Cells_In_Rect(Rect(8, 8, 2, 2));
+	CHECK(fine(8) == old && fine(10) == neighbor && nodes.Count() == 3);
+	CHECK(nodes[neighbor].Connections.Count() == 1 && nodes[neighbor].Connections[0].SubzoneID == old);
+	for (auto &cell : cells) Map.Array[cell.CellID.X + cell.CellID.Y * MAP_CELL_W] = nullptr;
+	return 0;
+}
+
+// The parent runs both writers before either reader in the same directory.
+// The players, slot names and map names intentionally coincide.
+static int CheckEditionFiles(bool writing)
+{
+	const int marker = Edition::IsRA2() ? 1006 : 1001;
+	LoadOptionsClass slots;
+	MapSeedClass seed;
+	CoopCampaignClass coop{};
+	coop.Init_Empty();
+	strcpy_s(coop.Name, "Host");
+	strcpy_s(coop.Map, "Guest");
+	CoopCampaignList.Loaded = true;
+	CoopCampaignList.EntryCount = 1;
+	CoopCampaignList.Entries = new CoopCampEntry[1]{};
+	char missions[][16] = {"COOP01", "COOP02", "COOP03"};
+	const int stage = Edition::IsRA2() ? 1 : 2;
+	auto &entry = CoopCampaignList.Entries[0];
+	entry.MapCount = _countof(missions);
+	entry.Maps = new char[_countof(missions) * COOP_STAGE_NAMES_SIZE]{};
+	for (int i = 0; i < entry.MapCount; ++i)
+		strcpy_s(entry.Maps + i * COOP_STAGE_NAMES_SIZE, _MAX_PATH, missions[i]);
+	if (writing) {
+		CHECK(!slots.Files_Present() && !seed.Files_Present() && !coop.Has_Saved_Campaign());
+		seed.Seed = marker;
+		wcscpy_s(seed.MapDescription, L"Random map");
+		CHECK(seed.Save(RANDOM_MAP_FILE_NAME) && !seed.Files_Present());
+		CHECK(seed.Save("SAVE0001.SED") && seed.Files_Present());
+		CHECK(!seed.Save("..\\outside.SED"));
+		void *maps[]{missions[0], missions[1], missions[2]};
+		coop.Items = maps;
+		coop.IsActive = true;
+		coop.CampaignType = 0;
+		coop.CurrentMap = stage;
+		coop.ItemCount = _countof(maps);
+		coop.Score[0] = marker;
+		coop.Score[1] = marker + 1;
+		coop.Kills[1] = 10;
+		coop.Built[0] = 20;
+		coop.Lost[1] = 3;
+		coop.Time = 1800;
+		CHECK(coop.Save_Campaign() && coop.Has_Saved_Campaign());
+	} else {
+		CHECK(slots.Files_Present() && seed.Files_Present());
+		CHECK(seed.Load(RANDOM_MAP_FILE_NAME) && seed.Seed == marker);
+		CHECK(seed.Load("SAVE0001.SED") && seed.Seed == marker);
+		CHECK(seed.Delete_File("SAVE0001.SED") && !seed.Files_Present());
+		char selection[_MAX_PATH];
+		CHECK(coop.Has_Saved_Campaign(selection) && !std::strcmp(selection, missions[stage]));
+		CHECK(coop.Load_Saved_Campaign() && coop.ItemCount == _countof(missions) && coop.Score[0] == marker);
+		CHECK(coop.Score[1] == marker + 1 && coop.Kills[1] == 10 && coop.Built[0] == 20 &&
+			coop.Lost[1] == 3 && coop.Time == 1800);
+		coop.Score[0] = 0;
+		coop.CurrentMap = 0;
+		CHECK(coop.Load_Saved_Campaign() && coop.CurrentMap == stage && coop.Score[0] == marker);
+		void *current = nullptr;
+		CHECK(coop.Get_Map(&current, -1) && !std::strcmp(static_cast<const char *>(current), missions[stage]));
+		// A completed campaign has no next map. Its last playable checkpoint survives.
+		coop.CurrentMap = coop.ItemCount;
+		CHECK(!coop.Get_Map(&current, -1) && !current && !coop.Next_Map());
+		CHECK(coop.Save_Campaign() && coop.Load_Saved_Campaign() && coop.CurrentMap == stage);
+		// Even an earlier missing stage invalidates the whole campaign, without changing live scores.
+		strcpy_s(entry.Maps, _MAX_PATH, "COOP02");
+		CHECK(!coop.Has_Saved_Campaign() && !coop.Load_Saved_Campaign() && !coop.Save_Campaign());
+		CHECK(coop.CurrentMap == stage && coop.Score[0] == marker);
+		strcpy_s(entry.Maps, _MAX_PATH, missions[0]);
+		CCINIClass ini;
+		RawFileClass file(save::Path("coopsave.ini").c_str());
+		CHECK(file.Open(FileClass::READ) && ini.Load(file, false, false));
+		file.Close();
+		CHECK(ini.Get_Int("HostGuest", "GameEdition", 0) == save::EditionID());
+		ini.Put_Int("HostGuest", "GameEdition", Edition::IsRA2() ? 2 : 1);
+		CHECK(save::PublishAuxiliary("coopsave.ini", [&](FileClass &out) { return ini.Save(out, false) > 0; }));
+		CHECK(!coop.Has_Saved_Campaign() && !coop.Load_Saved_Campaign());
+		CHECK(coop.CurrentMap == stage && coop.Score[0] == marker);
+		coop.Free_Maps();
+		CHECK(coop.Clear_Saved_Campaign() && !coop.Has_Saved_Campaign());
+		Clean_Up_RMCache();
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
-	CHECK(argc == 2);
+	CHECK(argc == 3);
+	Edition::Initialize(nullptr, argc, argv);
 	save::Archive archive;
 	SaveVersionInfo info;
 	static RulesClass rules;
 	Rule = &rules;
 	static ScenarioClass scenario;
 	Scen = &scenario;
+	CHECK(!CheckEditionFiles(!std::strcmp(argv[1], "write")));
 	Random2Class expected(410);
 	expected.IsLocked = false;
 	expected();
@@ -190,6 +545,11 @@ int main(int argc, char **argv)
 			move.IsPlanningEvent = true;
 			node->Add_Member(unit, &order);
 		}
+		// Rules and maps can award deliberate wraparound bonuses. Preserve
+		// the actual double, not a clamped or already narrowed result.
+		a->ArmorBias = -0x1p-30;
+		a->SpeedBias = -268435440.0;
+		a->FirepowerBias = -4294901760.0;
 		a->AirstrikeTimer = 114;
 		a->AirstrikeTintTimer = 17;
 		a->DeployFireReadyFrame = 275;
@@ -254,9 +614,13 @@ int main(int argc, char **argv)
 		// audio device, networking or reading any game installation files.
 		ListInit(&Audio_Static_Sound_List);
 		Map.MapClass::One_Time();
+		CHECK(CheckSubzoneLimit() == 0);
 		Map.PlayRect = Rect(0, 0, 8, 8);
 		Map.CellZoneCount = 17 * 17;
 		Map.CellZones = new CellZoneStruct[Map.CellZoneCount]();
+		Map.CellSubzones = new CellSubzoneStruct[Map.CellZoneCount]();
+		CHECK(CheckSubzones() == 0);
+		CHECK(CheckSubzoneRebuild() == 0);
 		Map.Array[8 + 9 * MAP_CELL_W] = &surface;
 		Map.Array[8 + 10 * MAP_CELL_W] = &bridge;
 		CHECK(Map.Is_Valid(Cell(8, 9)) && !Map.Is_Valid(Cell(-1, -1)) && !Map.Is_Valid(Cell(MAP_CELL_W, MAP_CELL_H)));
@@ -301,6 +665,16 @@ int main(int argc, char **argv)
 		CHECK(info.Get_Game_Type() == GAME_NORMAL && !std::wcscmp(info.Get_Scenario_Description(), L"自动保存"));
 		CHECK(network.Open("SAVEGAME.NET", info));
 		CHECK(info.Get_Game_Type() == GAME_IPX && !std::wcscmp(info.Get_Scenario_Description(), L"联机对局"));
+		// The shell must not treat a LAN world as a single-player save even
+		// after it has been given a normal .sav name.
+		LoadOptionsClass slots;
+		WIN32_FIND_DATAA file{};
+		FileEntryClass entry;
+		strcpy_s(file.cFileName, "renamed-network.sav");
+		CHECK(CopyFileA(save::Path("SAVEGAME.NET").c_str(), save::Path(file.cFileName).c_str(), TRUE));
+		CHECK(Get_Savefile_Info(file.cFileName, &info) && info.Get_Game_Type() == GAME_IPX);
+		CHECK(!slots.Read_File(&entry, &file));
+		CHECK(slots.Delete_File(file.cFileName));
 		CHECK(archive.Open("schema.SAV", info));
 		CHECK(options.Load(&archive));
 		CHECK(options.Credits == 23450 && options.UnitCount == 11 && options.ShortGame);
@@ -386,6 +760,7 @@ int main(int argc, char **argv)
 		CHECK(a && b && a->House == first && b->FollowingMe == a);
 		CHECK(!first->DropshipLoadouts[2].Entries[4] && !first->DropshipLoadouts[2].EntryCount);
 		CHECK(a->DeployFireReadyFrame == 275 && b->DeployFireReadyFrame == 0);
+		CHECK(a->ArmorBias == -0x1p-30 && a->SpeedBias == -268435440.0 && a->FirepowerBias == -4294901760.0);
 		UnitClass *resolved = nullptr;
 		HouseClass *wrong = nullptr;
 		CHECK(SUCCEEDED(Swizzler.RegisterObject(1, a)));
@@ -430,29 +805,33 @@ int main(int argc, char **argv)
 			for (auto kind : {TACTION_1_SPECIAL, TACTION_FULL_SPECIAL, TACTION_SET_SW_CHARGE_LEVEL,
 				TACTION_SET_SW_RECHARGE_TIME, TACTION_RESET_SW_RECHARGE_TIME, TACTION_RESET_SW}) {
 				action.Action = kind;
+				// The 1.006 dispatcher ignores actions after 117.
+				const bool ignored = Edition::IsRA2() && kind > TACTION_PLAY_INGAME_MOVIE_PAUSE;
 				action.Data.Value = first->SuperWeapon.Count();
-				CHECK(!action(first, nullptr, nullptr, CELL_NONE));
+				CHECK(action(first, nullptr, nullptr, CELL_NONE) == ignored);
 				action.Data.Value = -1;
-				CHECK(!action(first, nullptr, nullptr, CELL_NONE));
+				CHECK(action(first, nullptr, nullptr, CELL_NONE) == ignored);
 				action.Data.Value = 0;
-				CHECK(!action(nullptr, nullptr, nullptr, CELL_NONE));
+				CHECK(action(nullptr, nullptr, nullptr, CELL_NONE) == ignored);
 			}
 			action.Action = TACTION_SET_SW_RECHARGE_TIME;
 			action.Data.Value = 1;
 			action.Value2 = 85;
-			CHECK(action(first, nullptr, nullptr, CELL_NONE) && sphere.GetRechargeTime() == 85);
+			const int recharge = Edition::IsRA2() ? sphere.GetRechargeTime() : 85;
+			CHECK(action(first, nullptr, nullptr, CELL_NONE) && sphere.GetRechargeTime() == recharge);
 			action.Value2 = -7;
-			CHECK(!action(first, nullptr, nullptr, CELL_NONE) && sphere.GetRechargeTime() == 85);
+			CHECK(action(first, nullptr, nullptr, CELL_NONE) == Edition::IsRA2() && sphere.GetRechargeTime() == recharge);
 			scenario.Set_Waypoint(0, surface->CellID);
 			CHECK(Map.Is_Valid(scenario.Get_Waypoint_Cell(0)));
 			for (auto kind : {TACTION_PLAY_ANIM, TACTION_PARTICLE_ANIM, TACTION_METEOR_IMPACT,
 				TACTION_METEOR_SHOWER, TACTION_DO_EXPLOSION, TACTION_CREATE_BUILDING_AT}) {
 				action.Action = kind;
+				const bool ignored = Edition::IsRA2() && kind > TACTION_PLAY_INGAME_MOVIE_PAUSE;
 				action.Data.Value = -1;
 				action.EffectLocation = WAYPT_COUNT;
-				CHECK(!action(first, nullptr, nullptr, CELL_NONE));
+				CHECK(action(first, nullptr, nullptr, CELL_NONE) == ignored);
 				action.EffectLocation = 0;
-				CHECK(!action(first, nullptr, nullptr, CELL_NONE));
+				CHECK(action(first, nullptr, nullptr, CELL_NONE) == ignored);
 			}
 			first->SuperWeapon.Clear();
 		}
@@ -476,8 +855,17 @@ int main(int argc, char **argv)
 			TEventClass filter;
 			CDTimerClass<FrameTimerClass> timer;
 			bool flag = false;
+			// RA2 1.006 remembers a completed spy or bridge event. Both
+			// games re-evaluate the attacker and player-entry conditions.
+			for (auto event : {TEVENT_SPIED, TEVENT_SPY_AS_HOUSE, TEVENT_SPY_AS_INFANTRY, TEVENT_BRIDGE_DESTROYED}) {
+				filter.Event = event;
+				CHECK(filter.Is_To_Flag_As_Tripped() == Edition::IsRA2());
+			}
+			for (auto event : {TEVENT_PLAYER_ENTERED, TEVENT_ATTACKED, TEVENT_ATTACKED_BY}) {
+				filter.Event = event;
+				CHECK(!filter.Is_To_Flag_As_Tripped());
+			}
 			filter.Event = TEVENT_SPIED;
-			CHECK(!filter.Is_To_Flag_As_Tripped());
 			CHECK(filter(TEVENT_SPIED, nullptr, a, timer, flag, nullptr));
 			CHECK(!filter(TEVENT_PLAYER_ENTERED, nullptr, a, timer, flag, nullptr));
 			filter.Event = TEVENT_ATTACKED_BY;
@@ -485,6 +873,13 @@ int main(int argc, char **argv)
 			scenario.HouseIndices[0] = -1;
 			CHECK(!filter(TEVENT_ATTACKED_BY, nullptr, a, timer, flag, b));
 			scenario.HouseIndices[0] = 0;
+			// Only YR resolves a multiplayer slot. RA2 compares the attacking
+			// house's actual index, which remains valid in both editions.
+			CHECK(filter(TEVENT_ATTACKED_BY, nullptr, a, timer, flag, b) == !Edition::IsRA2());
+			CHECK(b->House == first);
+			filter.Data.Value = second->HeapID;
+			CHECK(!filter(TEVENT_ATTACKED_BY, nullptr, a, timer, flag, b));
+			filter.Data.Value = first->HeapID;
 			CHECK(filter(TEVENT_ATTACKED_BY, nullptr, a, timer, flag, b));
 			TeamTypeClass invalid("Miss");
 			CHECK(!Do_Reinforcements(&invalid, -1) && !Do_Chrono_Reinforcements(&invalid, -1));

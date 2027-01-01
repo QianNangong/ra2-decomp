@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "language\language.h"
 
 #include "ini.h"
@@ -107,7 +108,7 @@ Selection::Selection(rc_ptr<Campaign> const & campaign, int theater) :
 
 	Add_Animation(VoicePlayer.Create_Anim());
 
-	CCFileClass file("WDTMAPMD.INI");
+	CCFileClass file(Edition::Select("WDTMAP.INI", "WDTMAPMD.INI"));
 	INIClass ini;
 	ini.Load(file, false);
 

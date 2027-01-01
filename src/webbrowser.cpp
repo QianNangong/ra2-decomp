@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "session.h"
 #include "geometry.h"
 #include "rect.h"
@@ -207,7 +208,7 @@ void WebBrowser::Hide(void)
 bool WebBrowser::Get_Page_URL(const char *page, char *url, int size)
 {
 	HKEY key;
-	LONG result = RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\Westwood\\Yuri's Revenge\\URL", 0, KEY_READ, &key);
+	LONG result = RegOpenKeyEx(HKEY_LOCAL_MACHINE, Edition::UrlKey(), 0, KEY_READ, &key);
 
 	if (result == ERROR_SUCCESS) {
 		char valueName[64];
@@ -228,7 +229,7 @@ bool WebBrowser::Get_Page_URL(const char *page, char *url, int size)
 bool WebBrowser::Get_HTML_Path(char *path, int size)
 {
 	HKEY key;
-	LONG result = RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\Westwood\\Yuri's Revenge", 0, KEY_READ, &key);
+	LONG result = RegOpenKeyEx(HKEY_LOCAL_MACHINE, Edition::RegistryKey(), 0, KEY_READ, &key);
 
 	if (result == ERROR_SUCCESS) {
 		DWORD type;

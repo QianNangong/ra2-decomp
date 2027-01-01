@@ -29,6 +29,7 @@
 #include "movie.h"
 #include "msgloop.h"
 #include "nullmgr.h"
+#include "savepath.h"
 #include "scenario.h"
 #include "session.h"
 #include "shapeset.h"
@@ -291,17 +292,17 @@ void ScoreClass::Presentation()
 
 	memset(hallfame, 0, sizeof(hallfame));
 	file.Close();
-	file.Set_Name(FAME_FILE_NAME);
-	if (file.Is_Available() == true) {
+	const save::Path fame(FAME_FILE_NAME);
+	if (fame.Available() && file.Open(fame.c_str(), FileClass::READ)) {
 		file.Read(hallfame, sizeof(hallfame));
 		file.Close();
+		for (auto &entry : hallfame) entry.name[MAX_FAMENAME_LENGTH - 1] = '\0';
 	}
 	if (hallfame[NUMFAMENAMES-1].score >= total) {
 		hallfame[NUMFAMENAMES-1].score = 0;
 	}
 	for (index = 0; index < NUMFAMENAMES; index++) {
-		// Compares with the wipe index (10), not the hall-of-fame index.
-		if (total > hallfame[i].score) {
+		if (total > hallfame[index].score) {
 			if (index < (NUMFAMENAMES-1)) {
 				for (i = (NUMFAMENAMES-1); i > index; i--) {
 					hallfame[i] = hallfame[i - 1];
@@ -346,7 +347,7 @@ void ScoreClass::Presentation()
 		Cycle_Wait_Click(true);
 	}
 	Keyboard->Clear();
-	if (file.Open(FAME_FILE_NAME, FileClass::WRITE)) {
+	if (fame.Available(true) && file.Open(fame.c_str(), FileClass::WRITE)) {
 		file.Write(hallfame, sizeof(hallfame));
 		file.Close();
 	}

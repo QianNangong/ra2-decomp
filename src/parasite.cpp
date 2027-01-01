@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "parasite.h"
 #include "anim.h"
@@ -265,7 +266,7 @@ void ParasiteClass::UpdateSquid(void)
 			double rad = -Victim->PrimaryFacing.Current().As_Radian();
 			double cosine = fastmath::cos(rad);
 			double sine = fastmath::sin(rad);
-			for (int i = 0; i < 3; i++) {
+			for (int i = 0; count > 0 && i < 3; i++) {
 				double dx = i * 128.0 - 128.0;
 				double dy = 64.0;
 				if (Scen->RandomNumber(0, 1)) {
@@ -334,21 +335,25 @@ void FootClass::CreateWakes(Coord coords)
 		int ox = (int)(dx * cosine - dy * sine);
 		int oy = (int)(dx * sine + dy * cosine);
 		Coord wake = coords + Coord(ox, oy, 0);
-		new AnimClass(Rule->Wake, wake, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
+		if (Rule->Wake) new AnimClass(Rule->Wake, wake, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 	}
 }
 
 // FUNCTION: GAMEMD 0x00629FD0
 void ParasiteClass::AI(void)
 {
-	if (Victim == NULL) {
-		return;
-	}
-	if (Owner->Techno_Type_Class()->Naval && Owner->Techno_Type_Class()->Organic) {
+	if (!Victim || !Owner) return;
+	const auto *primary = Owner->Get_Class_Weapon_Data(0);
+	if (!primary || !primary->Weapon || !primary->Weapon->WarheadPtr) return;
+	// Only a mechanical ship can be grappled in GAME.EXE. Other victims
+	// use the ordinary parasite damage cycle, even for a naval attacker.
+	const auto *victimType = Victim->Techno_Type_Class();
+	if (Owner->Techno_Type_Class()->Naval && Owner->Techno_Type_Class()->Organic &&
+		(!Edition::IsRA2() || (victimType->Naval && !victimType->Organic))) {
 		UpdateSquid();
 		return;
 	}
-	WeaponTypeClass * weapon = Owner->Get_Class_Weapon_Data(0)->Weapon;
+	WeaponTypeClass * weapon = primary->Weapon;
 	WarheadTypeClass const * warhead = weapon->WarheadPtr;
 	Coord coord = Victim->Position;
 	if (DamageDeliveryTimer != 0) {
@@ -361,10 +366,11 @@ void ParasiteClass::AI(void)
 		damage = Victim->Strength;
 		Victim->Take_Damage(damage, 0, warhead, Owner, true, true, NULL);
 	} else {
-		new ParticleSystemClass(Rule->DefaultSparkSystem, coord, NULL, NULL, COORD_NONE, NULL);
+		if (Rule->DefaultSparkSystem) new ParticleSystemClass(Rule->DefaultSparkSystem, coord, NULL, NULL, COORD_NONE, NULL);
 		DirType dir = Victim->PrimaryFacing.Current();
 		if (weapon->Anim.Count() != 0) {
-			AnimTypeClass const * type = weapon->Anim[dir.As_Dir8()];
+			const int facing = dir.As_Dir8();
+			AnimTypeClass const * type = weapon->Anim[unsigned(facing) < unsigned(weapon->Anim.Count()) ? facing : 0];
 			if (type != NULL) {
 				new AnimClass(type, coord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 			}
@@ -546,7 +552,7 @@ void ParasiteClass::TryInfect(FootClass * target)
 // FUNCTION: GAMEMD 0x0062AB40
 bool ParasiteClass::CanExistOnVictimCell(void) const
 {
-	if (Victim == NULL) {
+	if (!Victim || !Owner || !Victim->Get_Cell_Ptr()) {
 		return false;
 	}
 	if (Victim->In_Air()) {
@@ -577,13 +583,13 @@ bool ParasiteClass::CanExistOnVictimCell(void) const
 // FUNCTION: GAMEMD 0x0062AC30
 Coord ParasiteClass::Get_Exit_Coord(void)
 {
-	if (Victim == NULL) {
+	if (!Victim || !Owner || !Victim->Get_Cell_Ptr()) {
 		return COORD_NONE;
 	}
 	Coord coord;
 	if (CanExistOnVictimCell()) {
 		coord = Victim->Position;
-		if (Owner != NULL && Owner->Fetch_RTTI() == RTTI_UNIT) {
+		if (!Edition::IsRA2() && Owner->Fetch_RTTI() == RTTI_UNIT) {
 			coord = Map[coord].Center_Coord();
 			if (Victim->IsOnBridge) {
 				coord.Z += BRIDGE_LEPTON_HEIGHT;

@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import time
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build/lan_tests"
@@ -35,7 +37,7 @@ def build(configuration: str) -> Path:
     return exe
 
 
-def run(exe: Path, configuration: str):
+def pair(exe: Path, configuration: str, host_edition: str, guest_edition: str):
     env = dict(os.environ)
     env["PATH"] = str(ROOT / "build/modern" / configuration) + os.pathsep + env["PATH"]
     with tempfile.TemporaryDirectory(prefix="pair-", dir=OUT) as tmp:
@@ -46,7 +48,11 @@ def run(exe: Path, configuration: str):
         def launch(role: str):
             cwd = Path(tmp) / role
             cwd.mkdir()
-            return subprocess.Popen([exe, role, port], cwd=cwd, env=env)
+            edition = host_edition if role == "host" else guest_edition
+            switches = ["-" + edition]
+            if guest_edition != host_edition:
+                switches.append("isolated")
+            return subprocess.Popen([exe, role, port, *switches], cwd=cwd, env=env)
 
         with launch("host") as host:
             try:
@@ -68,7 +74,66 @@ def run(exe: Path, configuration: str):
             finally:
                 if host.poll() is None:
                     host.kill()
-    print(f"{configuration}: two game processes passed on 127.0.0.1 and 127.0.0.2")
+    print(f"{configuration}: {host_edition} host and {guest_edition} guest passed on loopback")
+
+
+def check_maps(exe: Path, configuration: str):
+    env = dict(os.environ)
+    env["PATH"] = str(ROOT / "build/modern" / configuration) + os.pathsep + env["PATH"]
+    with tempfile.TemporaryDirectory(prefix="maps-", dir=OUT) as tmp:
+        directory = Path(tmp)
+
+        def packet(name, title):
+            return (f"[MultiMaps]\n1={name}\n[{name}]\nDescriptionText={title}\n"
+                    "MinPlayers=2\nMaxPlayers=6\n").encode("ascii")
+
+        for edition, tag, ext, archive, index in (
+                ("RA2", "", "MPR", "MMX", 11), ("YR", "MD", "YRM", "YRO", 22)):
+            (directory / f"MISSIONS{tag}.PKT").write_bytes(packet(f"Retail{tag}", edition))
+            (directory / f"MPModes{tag}.ini").write_text(
+                f"[Battle]\n{index}=Name,Tip,Battle{tag}.ini,{edition},{edition == 'RA2'}\n"
+                f"[Cooperative]\n33=Coop,Tip,Coop{tag}.ini,coop,false\n"
+                f"[ManBattle]\n42=Man,Tip,Man{tag}.ini,man,true\n"
+                f"[Siege]\n47=Siege,Tip,Siege{tag}.ini,siege,true\n"
+                f"[Unholy]\n64=Unholy,Tip,Unholy{tag}.ini,unholy,true\n"
+                f"[FreeForAll]\n82=Free,Tip,Free{tag}.ini,free,true\n",
+                encoding="ascii")
+            roster = ("CampaignPlayer=Americans, British\nCampaignEnemy=Russians\nCampaignAI=Hard\n"
+                      if edition == "RA2" else
+                      "CampaignPlayer1=Americans\nCampaignPlayer2=French\nCampaignEnemy1=Russians\n"
+                      "CampaignEnemy2=YuriCountry\nCampaignAI=Easy\nCampaignLoadScreen=Coop1\n")
+            (directory / f"CoopCamp{tag}.ini").write_text(
+                "[Campaigns]\n1=Test\n[Test]\nCampaignName=Title\nNumberOfCampaignMaps=2\n"
+                "Map1=TestA,TestB,TestC\nMap2=NextA,NextB,NextC\n" + roster, encoding="ascii")
+            (directory / f"Custom.{ext}").write_text(
+                f"[Basic]\nGameMode={edition}\nName={edition}\n[Waypoints]\n0=10\n1=20\n2=30\n3=40\n"
+                f"[MapPack]\n1={'Q' * 8192}\n"
+                f"[Digest]\n1={edition}-DIGEST", encoding="ascii")
+            (directory / f"Plain.{ext}").write_text("[Basic]\nName=Plain", encoding="ascii")
+            (directory / f"Empty.{ext}").write_text("[Map]\nSize=1", encoding="ascii")
+            for theater in ("TEMPERATE", "Snow", "urban", "Desert", "NEWURBAN", "lunar", "unknown"):
+                (directory / f"{theater}.{ext}").write_text(
+                    f"[Basic]\nName={theater}\n[Map]\nTheater={theater}\n", encoding="ascii")
+            # A one-member Westwood map archive. The key is eight bytes,
+            # so the engine needs no padding before it computes the CRC.
+            data = packet(f"Pack{tag}", edition)
+            header = struct.pack("<HIIII", 1, len(data), zlib.crc32(b"DUAL.PKT"), 0, len(data))
+            (directory / f"DUAL.{archive}").write_bytes(header + data)
+        (directory / "Second.PKT").write_bytes(packet("Second", "Second").replace(b"1=Second", b"2=Second"))
+        for name, theater in (("First", "Urban"), ("Sand", "Desert"), ("UnknownMap", "Unknown")):
+            (directory / f"{name}.PKT").write_bytes(packet(name, name))
+            (directory / f"{name}.MAP").write_text(
+                f"[Basic]\nName={name}\n[Map]\nTheater={theater}\n[Digest]\n1=Test\n", encoding="ascii")
+        (directory / "DUAL.PKT").write_bytes(packet("WrongLoose", "Wrong"))
+        for edition in ("RA2", "YR"):
+            subprocess.run([exe, "maps", "-" + edition], cwd=directory, env=env, check=True, timeout=15)
+
+
+def run(exe: Path, configuration: str):
+    check_maps(exe, configuration)
+    for host in ("YR", "RA2"):
+        for guest in ("YR", "RA2"):
+            pair(exe, configuration, host, guest)
 
 
 if __name__ == "__main__":

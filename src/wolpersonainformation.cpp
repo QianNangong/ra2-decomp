@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include <math.h>
 #include "cdfile.h"
 #include "ini.h"
@@ -74,11 +75,11 @@ rc_ptr<PlayerProfile> __fastcall Load_Default_Profile(void)
 	Wstring text;
 	WideWstring timeText;
 	WideWstring dateText;
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		file.Create();
 		file.Close();
-		file.Open("wolinfoMD.ini", FileClass::READ);
+		file.Open(Edition::Select("wolinfo.ini", "wolinfoMD.ini"), FileClass::READ);
 	}
 	if (file.Is_Available()) {
 		INIClass ini;
@@ -103,11 +104,11 @@ rc_ptr<PlayerProfile> __fastcall Load_Default_Profile(void)
 // FUNCTION: GAMEMD 0x00778A20
 rc_ptr<PlayerProfile> __fastcall Load_Profile(Wstring const & name)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		file.Create();
 		file.Close();
-		file.Open("wolinfoMD.ini", FileClass::READ);
+		file.Open(Edition::Select("wolinfo.ini", "wolinfoMD.ini"), FileClass::READ);
 	}
 	if (!file.Is_Available()) {
 		return Load_Default_Profile();
@@ -277,7 +278,7 @@ PlayerProfile::PlayerProfile(Wstring const & name, int locale, bool verified, in
 // FUNCTION: GAMEMD 0x00779730
 bool WOL_Get_Auto_Login(void)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		return false;
 	}
@@ -290,11 +291,11 @@ bool WOL_Get_Auto_Login(void)
 // FUNCTION: GAMEMD 0x00779830
 void __fastcall WOL_Set_Auto_Login(bool value)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		file.Create();
 		file.Close();
-		file.Open("wolinfoMD.ini", FileClass::READ);
+		file.Open(Edition::Select("wolinfo.ini", "wolinfoMD.ini"), FileClass::READ);
 	}
 	INIClass ini;
 	if (file.Is_Available()) {
@@ -307,7 +308,7 @@ void __fastcall WOL_Set_Auto_Login(bool value)
 // FUNCTION: GAMEMD 0x00779940
 bool WOL_Get_Add_Match_Buddies(void)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		return false;
 	}
@@ -320,11 +321,11 @@ bool WOL_Get_Add_Match_Buddies(void)
 // FUNCTION: GAMEMD 0x00779A40
 void __fastcall WOL_Set_Add_Match_Buddies(bool value)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		file.Create();
 		file.Close();
-		file.Open("wolinfoMD.ini", FileClass::READ);
+		file.Open(Edition::Select("wolinfo.ini", "wolinfoMD.ini"), FileClass::READ);
 	}
 	INIClass ini;
 	if (file.Is_Available()) {
@@ -337,7 +338,7 @@ void __fastcall WOL_Set_Add_Match_Buddies(bool value)
 // FUNCTION: GAMEMD 0x00779B50
 Wstring __fastcall WOL_Auto_Login_Persona(void)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		return Wstring((char const *)NULL);
 	}
@@ -356,11 +357,11 @@ Wstring __fastcall WOL_Auto_Login_Persona(void)
 // FUNCTION: GAMEMD 0x00779C90
 void __fastcall WOL_Set_Auto_Login_Persona(Wstring const & value)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		file.Create();
 		file.Close();
-		file.Open("wolinfoMD.ini", FileClass::READ);
+		file.Open(Edition::Select("wolinfo.ini", "wolinfoMD.ini"), FileClass::READ);
 	}
 	INIClass ini;
 	if (file.Is_Available()) {
@@ -377,7 +378,7 @@ void __fastcall WOL_Set_Auto_Login_Persona(Wstring const & value)
 // FUNCTION: GAMEMD 0x00779DD0
 Wstring __fastcall WOL_Last_Valid_Persona(void)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		return Wstring((char const *)NULL);
 	}
@@ -396,11 +397,11 @@ Wstring __fastcall WOL_Last_Valid_Persona(void)
 // FUNCTION: GAMEMD 0x00779F10
 void __fastcall WOL_Set_Last_Valid_Persona(Wstring const & value)
 {
-	CDFileClass file("wolinfoMD.ini");
+	CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 	if (!file.Is_Available()) {
 		file.Create();
 		file.Close();
-		file.Open("wolinfoMD.ini", FileClass::READ);
+		file.Open(Edition::Select("wolinfo.ini", "wolinfoMD.ini"), FileClass::READ);
 	}
 	INIClass ini;
 	if (file.Is_Available()) {
@@ -433,11 +434,11 @@ void PlayerProfile::Save(Wstring const * name)
 				return;
 			}
 		}
-		CDFileClass file("wolinfoMD.ini");
+		CDFileClass file(Edition::Select("wolinfo.ini", "wolinfoMD.ini"));
 		if (!file.Is_Available()) {
 			file.Create();
 			file.Close();
-			file.Open("wolinfoMD.ini", FileClass::READ);
+			file.Open(Edition::Select("wolinfo.ini", "wolinfoMD.ini"), FileClass::READ);
 		}
 		if (file.Is_Available()) {
 			INIClass ini;

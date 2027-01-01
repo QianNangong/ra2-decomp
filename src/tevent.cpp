@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "tevent.h"
 #include "geometry.h"
 #include "building.h"
@@ -29,7 +30,7 @@ HouseClass * __fastcall FindByPlayerAt(int index);
 namespace {
 HouseClass *EventOwner(int index)
 {
-	return Index_IsMP(index) ? FindByPlayerAt(index) : HouseClass::House_From_HousesType(index);
+	return !Edition::IsRA2() && Index_IsMP(index) ? FindByPlayerAt(index) : HouseClass::House_From_HousesType(index);
 }
 }
 
@@ -104,6 +105,8 @@ TEventClass::~TEventClass(void)
 // FUNCTION: GAMEMD 0x0071E940
 bool TEventClass::operator () (TEventType event, HouseClass const * house, ObjectClass const * object, CDTimerClass<FrameTimerClass> & timer, bool & tripped, TechnoClass * source)
 {
+	// The 1.006 event switch ends at 57 (building does not exist).
+	if (Edition::IsRA2() && Event > TEVENT_BUILDING_NOT_EXIST) return false;
 	switch (Event) {
 		case TEVENT_TECHTYPE_EXISTS: {
 			int found = -1;
@@ -200,21 +203,27 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 		return(false);
 	}
 
-	// Evaluate both disguise conditions against one spy. Sending one signal
-	// per action prevents a repeatable tag from firing twice, or combining
-	// the house of one spy with the infantry type of a later spy.
+	// In YR both disguise conditions are evaluated against one spy in
+	// one call. GAME.EXE sends and remembers each cell signal separately.
 	if (Event == TEVENT_SPIED || Event == TEVENT_SPY_AS_HOUSE || Event == TEVENT_SPY_AS_INFANTRY) {
 		if (Debug_Map || !object) return false;
 		if (Event == TEVENT_SPIED) return event == TEVENT_SPIED;
+		// 1.006 tests the two cell signals separately. A building's Spied
+		// notification is distinct from crossing the cell in disguise.
+		if (Edition::IsRA2() && event != Event) return false;
 		if (event != TEVENT_SPIED && event != TEVENT_SPY_AS_HOUSE && event != TEVENT_SPY_AS_INFANTRY) return false;
+		bool matches;
 		if (Event == TEVENT_SPY_AS_HOUSE) {
 			if (Data.House == HOUSE_NONE) return false;
 			auto *wanted = EventOwner(Data.House);
-			return wanted && object->GetDisguiseHouse(true) == wanted;
+			matches = wanted && object->GetDisguiseHouse(true) == wanted;
+		} else {
+			auto *disguise = object->GetDisguise(true);
+			matches = disguise && disguise->Fetch_RTTI() == RTTI_INFANTRYTYPE &&
+				Data.Value >= 0 && disguise->Fetch_Heap_ID() == Data.Value;
 		}
-		auto *disguise = object->GetDisguise(true);
-		return disguise && disguise->Fetch_RTTI() == RTTI_INFANTRYTYPE &&
-			Data.Value >= 0 && disguise->Fetch_Heap_ID() == Data.Value;
+		if (matches && Edition::IsRA2()) tripped = true;
+		return matches;
 	}
 
 	if (Event != TEVENT_BUILD &&
@@ -234,11 +243,11 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 			if (!wanted || object->Owner() != wanted->HeapID) return false;
 		}
 		tripped = true;
-		EventHouse = object->Owner_HouseClass();
+		if (!Edition::IsRA2()) EventHouse = object->Owner_HouseClass();
 		return(true);
 	}
 	else if (Event == TEVENT_NEAR_WAYPOINT) {
-		if (event != Event || !object) return(false);
+		if (event != Event || !object || unsigned(Data.Value) >= WAYPT_COUNT || !Scen->Is_Valid_Waypoint(Data.Value)) return false;
 		Coord waypoint_coord(Scen->Get_Waypoint_Coord(Data.Value));
 		if (object->Distance(waypoint_coord) > (CELL_LEPTON_W*5)) {
 			return(false);
@@ -248,7 +257,7 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	else if (Event == TEVENT_ATTACKED_BY) {
 		if (event != Event || !source || !source->House) return false;
 		// Attacked By takes a house array index for non-slot parameters.
-		return Index_IsMP(Data.House) ? FindByPlayerAt(Data.House) == source->House :
+		return !Edition::IsRA2() && Index_IsMP(Data.House) ? FindByPlayerAt(Data.House) == source->House :
 			Data.House == source->House->HeapID;
 	}
 
@@ -358,7 +367,8 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 				break;
 
 			case TEVENT_UNITS_DESTROYED:
-				if (house->AUQuantity.Total() > 0 || house->AIQuantity.Total() > 0) return(false);
+				if (Edition::IsRA2() ? (house->CurUnits > 0 || house->CurInfantry > 0)
+					: (house->AUQuantity.Total() > 0 || house->AIQuantity.Total() > 0)) return(false);
 				break;
 
 			case TEVENT_NAVAL_UNITS_DESTROYED:
@@ -371,7 +381,9 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 				break;
 
 			case TEVENT_ALL_DESTROYED:
-				if (house->CurBuildings > 0 || house->AUQuantity.Total() > 0 || house->AIQuantity.Total() > 0) return(false);
+				if (house->CurBuildings > 0) return(false);
+				if (Edition::IsRA2() ? (house->CurUnits > 0 || house->CurInfantry > 0)
+					: (house->AUQuantity.Total() > 0 || house->AIQuantity.Total() > 0)) return(false);
 				break;
 
 			default:
@@ -507,6 +519,11 @@ NeedType Event_Needs(TEventType event)
 // FUNCTION: GAMEMD 0x0071F680
 AttachType Attaches_To(TEventType event)
 {
+	if (Edition::IsRA2()) {
+		if (event > TEVENT_BUILDING_NOT_EXIST) return ATTACH_NONE;
+		// In 1.006 the disguise events are generated only on entering a cell.
+		if (event == TEVENT_SPY_AS_HOUSE || event == TEVENT_SPY_AS_INFANTRY) return ATTACH_CELL;
+	}
 	AttachType attach = ATTACH_NONE;
 
 	switch (event) {
@@ -691,6 +708,11 @@ bool TEventClass::Is_Time_Based(void) const
 // FUNCTION: GAMEMD 0x0071F9C0
 bool TEventClass::Is_To_Flag_As_Tripped(void) const
 {
+	if (Edition::IsRA2()) {
+		// A compound trigger may receive its two disguise signals on
+		// consecutive calls, and bridge destruction is a one-time event.
+		return Event != TEVENT_PLAYER_ENTERED && Event != TEVENT_ATTACKED && Event != TEVENT_ATTACKED_BY;
+	}
 	switch (Event) {
 		case TEVENT_SPIED: case TEVENT_SPY_AS_HOUSE: case TEVENT_SPY_AS_INFANTRY:
 		case TEVENT_PLAYER_ENTERED: case TEVENT_ATTACKED: case TEVENT_BRIDGE_DESTROYED: case TEVENT_ATTACKED_BY: case TEVENT_ENTERED_OR_OVERFLOWN:

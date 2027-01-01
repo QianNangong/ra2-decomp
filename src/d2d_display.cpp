@@ -121,7 +121,7 @@ bool SizeWindow(HWND window, int width, int height)
 {
 	RECT rect, frame = {};
 	MONITORINFO info = {sizeof(info)};
-	if (!window || !ValidMode(width, height) || !GetWindowRect(window, &rect) ||
+	if (!window || !ValidCanvas(width, height) || !GetWindowRect(window, &rect) ||
 		!GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info) ||
 		!AdjustWindowRectEx(&frame, GetWindowLong(window, GWL_STYLE), GetMenu(window) != nullptr,
 			GetWindowLong(window, GWL_EXSTYLE))) return false;
@@ -146,7 +146,7 @@ bool SizeWindow(HWND window, int width, int height)
 
 bool SetMode(HWND window, int width, int height)
 {
-	if (!window || !ValidMode(width, height)) return false;
+	if (!window || !ValidCanvas(width, height)) return false;
 	if (output != window) Shutdown();
 	output = window;
 	owner = GetCurrentThreadId();

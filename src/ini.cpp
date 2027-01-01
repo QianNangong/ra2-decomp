@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "rule_math.h"
 #include "widewstring.h"
 #include "ini.h"
 #include "b64pipe.h"
@@ -132,13 +133,23 @@ bool INIClass::Put_Int(Wstring const & section, Wstring const & entry, int numbe
 	return(Put_String(sectionstr, entrystr, buffer));
 }
 
+int INIClass::Get_Gameplay_Int(char const *section, char const *entry, int defvalue) const
+{
+	const auto *found = section && entry ? Find_Entry(section, entry) : nullptr;
+	const char *text = found ? found->Value : nullptr;
+	if (!text || !*text) return defvalue;
+	const char last = text[strlen(text) - 1];
+	if (*text == '$' || last == 'h' || last == 'H') return Get_Int(section, entry, defvalue);
+	return RuleMath::Decimal(text);
+}
+
 // FUNCTION: GAMEMD 0x005276D0
 int INIClass::Get_Int(char const * section, char const * entry, int defvalue) const
 {
 	if (section == NULL || entry == NULL) return(defvalue);
 
 	INIEntry * entryptr = Find_Entry(section, entry);
-	if (entryptr != NULL && entryptr->Value != NULL) {
+	if (entryptr != NULL && entryptr->Value != NULL && *entryptr->Value) {
 		if (*entryptr->Value == '$') {
 			sscanf(entryptr->Value, "$%x", &defvalue);
 		} else {
@@ -267,7 +278,7 @@ double INIClass::Get_Float(char const * section, char const * entry, double defv
 	INIEntry * entryptr = Find_Entry(section, entry);
 	if (entryptr != NULL && entryptr->Value != NULL) {
 		float val;
-		sscanf(entryptr->Value, "%f", &val);
+		if (sscanf(entryptr->Value, "%f", &val) != 1) return defvalue;
 		defvalue = val;
 		if (strchr(entryptr->Value, '%%') != NULL) {
 			defvalue /= 100.0;

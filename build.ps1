@@ -10,12 +10,14 @@ param(
     [switch]$RequireLauncher,
     [switch]$Tests,
     [switch]$GameTests,
+    [switch]$CampaignTests,
+    [switch]$EnduranceTests,
     [switch]$LanTests,
     [switch]$PlayerTests,
     [switch]$Movies
 )
 $ErrorActionPreference = 'Stop'
-if ($Movies) { $GameTests = $true }
+if ($Movies -or $CampaignTests -or $EnduranceTests) { $GameTests = $true }
 if (($GameTests -or $LanTests -or $PlayerTests) -and ($BuildOnly -or $RequireCD -or $RequireLauncher)) {
     throw 'Game tests require a staged game and the default direct-launch build.'
 }
@@ -48,12 +50,16 @@ function Invoke-GameBuild([string]$Config, [switch]$Smoke, [switch]$Lan) {
     if (!$BuildOnly) {
         Invoke-PortPython tools/modern/stage.py --configuration $output --game-dir $GameDir
     }
-    if (!$Smoke) { Invoke-PortPython tools/modern/verify_pe.py "build/modern/$output/gamemd-modern.exe" }
+    if (!$Smoke) {
+        Invoke-PortPython tools/modern/verify_pe.py "build/modern/$output/gamemd-modern.exe"
+        Invoke-PortPython tools/modern/verify_artwork.py "build/modern/$output/gamemd-modern.exe" --game-dir $GameDir
+    }
 }
 
 $GameDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($GameDir)
-if (!$BuildOnly -and !(Test-Path -LiteralPath (Join-Path $GameDir 'gamemd.exe'))) {
-    throw 'Missing gamemd.exe. Specify your game installation with -GameDir or use -BuildOnly.'
+if (!$BuildOnly -and !(Test-Path -LiteralPath (Join-Path $GameDir 'gamemd.exe')) -and
+    !(Test-Path -LiteralPath (Join-Path $GameDir 'game.exe'))) {
+    throw 'Missing game.exe or gamemd.exe. Specify your game installation with -GameDir or use -BuildOnly.'
 }
 $where = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (!(Test-Path -LiteralPath $where)) { throw 'Install Visual Studio with MSVC v145 (x86/x64), ATL v145, and the Windows SDK.' }
@@ -86,6 +92,7 @@ try {
     Invoke-PortPython tools/modern/prepare.py --fetch --game-dir $GameDir
     Invoke-GameBuild $Configuration
     if ($Tests) {
+        Invoke-PortPython -B tests/test_build_version.py
         Invoke-PortPython -B tests/test_verify_pe.py
         & .\tests\check_portable_kernels.ps1
         & .\tests\check_display.ps1
@@ -93,27 +100,77 @@ try {
         Invoke-PortPython tools/modern/save_test.py --engine
         Invoke-PortPython tools/modern/lan_test.py
     }
+    # A standalone RA2 installation has no expansion assets. Do not start
+    # a YR process against stale data left by a previous test run.
+    $editions = @('RA2')
+    if (Test-Path -LiteralPath (Join-Path $GameDir 'ra2md.mix') -PathType Leaf) { $editions += 'YR' }
     if ($PlayerTests) {
-        Invoke-PortPython tools/modern/player_test.py --game-dir $GameDir --save-roundtrip
-        Invoke-PortPython tools/modern/player_test.py --game-dir $GameDir --borderless
+        if ('YR' -in $editions) {
+            Invoke-PortPython tools/modern/player_test.py --game-dir $GameDir --identities
+            Invoke-PortPython tools/modern/player_test.py --game-dir $GameDir --edition YR --save-roundtrip
+            Invoke-PortPython tools/modern/player_test.py --game-dir $GameDir --edition YR --borderless
+        }
+        Invoke-PortPython tools/modern/player_test.py --game-dir $GameDir --edition RA2 --ra2-only --save-roundtrip
+        Invoke-PortPython tools/modern/player_test.py --game-dir $GameDir --edition RA2 --ra2-only --borderless
     }
     if ($GameTests) {
         Invoke-GameBuild 'Release' -Smoke
-        Invoke-PortPython tools/modern/smoke.py --mode menus --skirmish --resolution 1920x1080 --evidence skirmish --timeout 180
-        Invoke-PortPython tools/modern/smoke.py --mode menus --resolution 640x480 --evidence campaign --timeout 180
-        Invoke-PortPython tools/modern/smoke.py --mode delete --game-dir $GameDir --resolution 1920x1080 --evidence single --timeout 180
-        Invoke-PortPython tools/modern/smoke.py --mode delete --game-dir $GameDir --resolution 3440x1440 --extended --evidence ultrawide --timeout 180
-        Invoke-PortPython tools/modern/smoke.py --mode random --borderless --extended --resolution 1366x768 --evidence random --timeout 240
-        Invoke-PortPython tools/modern/smoke.py --mode focus --resolution 1024x768 --evidence window --timeout 120
-        Invoke-PortPython tools/modern/smoke.py --mode focus --borderless --resolution 1920x1080 --evidence borderless --timeout 120
-        Invoke-PortPython tools/modern/smoke.py --mode suite --extended --resolution 800x600 --evidence allied --timeout 240
-        Invoke-PortPython tools/modern/smoke.py --mode suite --soviet --borderless --extended --resolution 1366x768 --evidence soviet --timeout 240
-        Invoke-PortPython tools/modern/smoke.py --mode suite --skirmish --extended --resolution 1920x1080 --evidence versus --timeout 240
-        if ($Movies) { Invoke-PortPython tools/modern/smoke.py --mode movies --borderless --evidence movies --timeout 600 }
+        foreach ($edition in $editions) {
+            $run = @('tools/modern/smoke.py', '--game-dir', $GameDir, '--edition', $edition)
+            Invoke-PortPython @run --mode menus --skirmish --resolution 1920x1080 --evidence "$edition-skirmish" --timeout 180
+            Invoke-PortPython @run --mode menus --extended --resolution 640x480 --evidence "$edition-campaign" --timeout 240
+            Invoke-PortPython @run --mode delete --soviet --resolution 800x600 --evidence "$edition-soviet" --timeout 180
+            Invoke-PortPython @run --mode delete --resolution 1920x1080 --evidence "$edition-single" --timeout 180
+            Invoke-PortPython @run --mode delete --resolution 3440x1440 --extended --evidence "$edition-ultrawide" --timeout 180
+            Invoke-PortPython @run --mode random --borderless --extended --resolution 1366x768 --evidence "$edition-random" --timeout 240
+            Invoke-PortPython @run --mode random-roundtrip --extended --resolution 800x600 --evidence "$edition-random-save" --timeout 300
+            Invoke-PortPython @run --mode focus --skirmish --resolution 1024x768 --evidence "$edition-window" --timeout 120
+            Invoke-PortPython @run --mode focus --borderless --resolution 1920x1080 --evidence "$edition-borderless" --timeout 120
+            Invoke-PortPython @run --mode suite --extended --resolution 800x600 --evidence "$edition-allied" --timeout 240
+            Invoke-PortPython @run --mode suite --soviet --borderless --extended --resolution 1366x768 --evidence "$edition-soviet" --timeout 240
+            Invoke-PortPython @run --mode suite --skirmish --extended --resolution 1920x1080 --evidence "$edition-versus" --timeout 240
+            if ($edition -eq 'RA2') {
+                Invoke-PortPython @run --mode menus --mode-toggle --skirmish --resolution 1024x768 --evidence RA2-toggle --timeout 180
+                Invoke-PortPython @run --mode roundtrip --tutorial --resolution 640x480 --evidence RA2-tutorial --timeout 180
+                if ($CampaignTests) {
+                    Invoke-PortPython @run --mode roundtrip --bridge --resolution 800x600 --evidence RA2-repaired-bridge --timeout 180
+                    Invoke-PortPython @run --mode progression --reload-autosaves --tutorial --resolution 640x480 --evidence RA2-training --timeout 300
+                }
+            }
+            if ($CampaignTests) {
+                Invoke-PortPython @run --mode progression --reload-autosaves --resolution 800x600 --evidence "$edition-allied-chain" --timeout 600
+                Invoke-PortPython @run --mode progression --reload-autosaves --soviet --resolution 800x600 --evidence "$edition-soviet-chain" --timeout 600
+            }
+            if ($EnduranceTests) {
+                $opponents = @('Americans', 'Russians')
+                if ($edition -eq 'YR') { $opponents += 'YuriCountry' }
+                if ($edition -eq 'RA2') {
+                    # A three-tank detour after reloading exposed a pathfinding discrepancy.
+                    Invoke-PortPython @run --mode endurance --opponent Russians --seed 193962187 --resolution 800x600 --evidence RA2-paths --timeout 1200
+                    # A floating crate changes terrain while the pathfinder keeps the water node.
+                    Invoke-PortPython @run --mode endurance --opponent Russians --seed 221859375 --resolution 800x600 --evidence RA2-water-crate --timeout 1200
+                }
+                foreach ($country in $opponents) {
+                    Invoke-PortPython @run --mode endurance --opponent $country --resolution 800x600 --evidence "$edition-economy-$country" --timeout 1200
+                }
+            }
+            if ($Movies) {
+                Invoke-PortPython @run --mode movies --borderless --evidence "$edition-movies" --timeout 600
+            }
+        }
+    }
+    if ($CampaignTests -and 'YR' -in $editions) {
+        Invoke-PortPython -B tools/modern/edition_save_test.py --autosaves build/modern/Smoke/Saves
     }
     if ($LanTests) {
         Invoke-GameBuild 'Release' -Lan
-        Invoke-PortPython tools/modern/lan_game_test.py --game-dir $GameDir
+        foreach ($edition in $editions) {
+            Invoke-PortPython tools/modern/lan_game_test.py --game-dir $GameDir --edition $edition
+            Invoke-PortPython tools/modern/lan_game_test.py --game-dir $GameDir --edition $edition --lobby
+            if ($CampaignTests) {
+                Invoke-PortPython tools/modern/lan_game_test.py --game-dir $GameDir --edition $edition --coop
+            }
+        }
     }
 } finally {
     Pop-Location

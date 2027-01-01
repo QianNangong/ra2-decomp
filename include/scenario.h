@@ -257,6 +257,9 @@ class ScenarioClass {
 			int BlueTint;
 			int GroundLight;
 			int LevelLight;
+
+			// Read a normal or storm palette, returning its ambient intensity.
+			int Read(const CCINIClass &ini, bool storm, int ambient);
 		};
 
 		LightingStruct NormalLighting;

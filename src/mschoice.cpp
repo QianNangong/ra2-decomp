@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "wstring.h"
 #include "addon.h"
 #include "widewstring.h"
@@ -41,7 +42,6 @@ MapChoice::~MapChoice(void)
 // FUNCTION: GAMEMD 0x005CEEF0
 bool MapChoice::Initialize(Wstring const & side_name)
 {
-	CCFileClass file;
 	INIClass ini;
 	Wstring section;
 	Wstring buffer;
@@ -49,10 +49,12 @@ bool MapChoice::Initialize(Wstring const & side_name)
 
 	Deinit();
 
-	file.Open("MAPSELMD.INI");
+	const char *filename = Edition::Select("MAPSEL.INI", "MAPSELMD.INI");
+	CCFileClass file(filename);
+	if (!file.Require()) return false;
 
 	if (!ini.Load(file)) {
-		DebugString("Failed to load MAPSELMD.INI\n");
+		DebugString("Failed to load %s\n", filename);
 		return(false);
 	}
 

@@ -109,7 +109,7 @@ int __fastcall StringTable::LoadFile(char const * filename)
 	name += ".csf";
 
 	CCFileClass file(name.c_str());
-	if (!file.Is_Available() || !file.Open()) return 0;
+	if (!file.Is_Available(true) || !file.Open()) return 0;
 	const int length = file.Size();
 	if (length < static_cast<int>(sizeof(CSFHeader))) return 0;
 

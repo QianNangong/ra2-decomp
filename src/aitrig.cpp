@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "_rules.h"
 #include "aitrig.h"
 #include "rect.h"
@@ -175,15 +176,16 @@ void AITriggerTypeClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x0041E720
 bool AITriggerTypeClass::Process(HouseClass *house, HouseClass *enemy, bool skip_base_defense) const
 {
-	bool basedefense;
-	if ((TeamTypeOne != NULL && TeamTypeOne->IsBaseDefense) || (TeamTypeTwo != NULL && TeamTypeTwo->IsBaseDefense)) {
-		basedefense = true;
-	} else {
-		basedefense = false;
+	if (!house || !TeamTypeOne) {
+		return(false);
 	}
 
-	if (TeamTypeOne == NULL) {
-		return(false);
+	// A mixed attack/defense pair counts as a defensive trigger only
+	// in the expansion. In 1.006 every listed team has to defend.
+	bool basedefense = TeamTypeOne->IsBaseDefense;
+	if (TeamTypeTwo) {
+		basedefense = Edition::IsRA2() ? basedefense && TeamTypeTwo->IsBaseDefense
+			: basedefense || TeamTypeTwo->IsBaseDefense;
 	}
 
 	if (enemy == NULL || (Rule->UseMinDefenseRule && house->BaseDefenseTeamCount < Rule->MinimumAIDefensiveTeams[house->Difficulty])) {
@@ -259,7 +261,7 @@ bool AITriggerTypeClass::Process(HouseClass *house, HouseClass *enemy, bool skip
 		if (house->ActLike != HOUSE_BAD) {
 			return(false);
 		}
-	} else if (MultiSide == 3) {
+	} else if (!Edition::IsRA2() && MultiSide == 3) {
 		if (house->ActLike != HOUSE_NEUTRAL) {
 			return(false);
 		}
@@ -422,7 +424,10 @@ bool AITriggerTypeClass::CivilianHouseOwns(HouseClass *house, HouseClass *enemy)
 {
 	bool res = false;
 
-	for (int i = 0; i < Houses.Count(); i++) {
+	// Use the same civilian house as Update_Garrison_Owner. GAME.EXE
+	// keeps the last match, GAMEMD.EXE stops at the first one.
+	for (int offset = 0; offset < Houses.Count(); ++offset) {
+		const int i = Edition::IsRA2() ? Houses.Count() - 1 - offset : offset;
 		if (Houses[i]->Class->Side == SideClass::From_Name("Civilian")) {
 			HouseClass *civ = Houses[i];
 			if (civ != NULL) {

@@ -68,48 +68,29 @@ def display_fault(log: str):
             print(f'{address:08x} {symbols[index][1]}+0x{address - symbols[index][0]:x}')
 
 
-def run(timeout, mode, args):
-    exe = STAGE / 'gamemd-modern.exe'
+def check_random_frames():
+    """Compare every simulation draw up to the matching snapshots, ignoring stack addresses."""
+    def frames(trace, snapshot):
+        last = int((STAGE / snapshot).read_bytes().splitlines()[0].split()[3])
+        return [n for line in (STAGE / trace).read_bytes().splitlines()
+                if (n := int(line.split()[0])) < last]
+
+    original = frames('original.rng', 'uninterrupted.txt')
+    restored = frames('loaded.rng', 'resumed.txt')
+    if original != restored:
+        first = next((i for i, pair in enumerate(zip(original, restored)) if pair[0] != pair[1]),
+                     min(len(original), len(restored)))
+        sys.exit(f'Random draw {first + 1} differs, frames {original[first:first+4]} vs {restored[first:first+4]}')
+    if not original:
+        sys.exit('Missing simulation random trace')
+    print(f'Random calls occurred on the same frames ({len(original)} draws)')
+
+
+def launch(stage: Path, switches, timeout, desktop_name):
+    """Run one Smoke executable on a private, inactive desktop."""
+    exe = stage / 'gamemd-modern.exe'
     if not exe.exists() or b'TEST WinMain' not in exe.read_bytes():
         sys.exit('Build the game with /p:RA2GameTests=true before running this test.')
-    media = STAGE / 'test_media'
-    media.mkdir(exist_ok=True)
-    (STAGE / 'test_local.dat').write_bytes(b'L')
-    for filename in ('test_local.dat', 'test_fallback.dat', 'test_optional.dat'):
-        (media / filename).write_bytes(b'D')
-    (media / 'RULESMD.INI').write_bytes(b'!')
-    switches = ['-XQ', '-test-' + mode, '-' + args.resolution]
-    if mode in ('menus', 'random', 'delete'):
-        (media / 'test_retry.dat').unlink(missing_ok=True)
-        if (STAGE / 'test_missing_map.yrm').exists() or (media / 'test_missing_map.yrm').exists():
-            sys.exit('Expected the test_missing_map.yrm fixture to be absent')
-        command_path = STAGE / 'test media path' / 'MIXFILES'
-        command_path.mkdir(exist_ok=True, parents=True)
-        (command_path / 'test_command.dat').write_bytes(b'C')
-        switches.extend(('-CD', 'test media path'))
-    if not args.borderless:
-        switches.append('-WIN')
-    if args.extended:
-        switches.append('-test-extended')
-    if args.soviet:
-        switches.append('-test-soviet')
-    if args.skirmish:
-        switches.append('-test-skirmish')
-    if mode == 'logic':
-        archive = (STAGE / 'smoke.sav').read_bytes()
-        (STAGE / 'old.sav').write_bytes(b'Old or invalid save')
-        (STAGE / 'truncated.sav').write_bytes(archive[:-13])
-        corrupt = bytearray(archive)
-        corrupt[len(corrupt) // 2] ^= 1
-        (STAGE / 'damaged.sav').write_bytes(corrupt)
-        (STAGE / 'locked.sav').write_bytes(archive)
-        # Keep a valid header and checksums. The invalid side count is
-        # encountered only after the game has started replacing the world.
-        invalid = bytearray(archive)
-        struct.pack_into('<I', invalid, 436, 0xffffffff)
-        struct.pack_into('<I', invalid, 24, zlib.crc32(invalid[436:]))
-        struct.pack_into('<I', invalid, 432, zlib.crc32(invalid[:432]))
-        (STAGE / 'invalid-count.sav').write_bytes(invalid)
     startup = win32process.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     # The first ShowWindow inherits STARTUPINFO. SW_HIDE also suppresses
@@ -121,22 +102,29 @@ def run(timeout, mode, args):
                                     ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
     user.CreateDesktopW.restype = ctypes.c_void_p
     user.CloseDesktop.argtypes = [ctypes.c_void_p]
-    startup.lpDesktop = 'RA2GameTest-' + (STAGE.name if mode == 'delete' else str(os.getpid()))
+    startup.lpDesktop = 'RA2GameTest-' + desktop_name
     desktop = user.CreateDesktopW(startup.lpDesktop, None, None, 0, 0x01ff, None)
     if not desktop:
         raise ctypes.WinError(ctypes.get_last_error())
-    log_path = STAGE / 'smoke.log'
+    log_path = stage / 'smoke.log'
     if log_path.exists():
         log_path.unlink()
     launched = time.time_ns()
     try:
         child, thread, _, _ = win32process.CreateProcess(
             str(exe), subprocess.list2cmdline([str(exe), *switches]), None, None,
-            False, 0, None, str(STAGE), startup)
+            False, 0, None, str(stage), startup)
         thread.Close()
         try:
-            if win32event.WaitForSingleObject(child, timeout * 1000) == win32event.WAIT_TIMEOUT:
-                print(f'Timeout after {timeout}s')
+            deadline = time.monotonic() + timeout
+            while win32event.WaitForSingleObject(child, 1000) == win32event.WAIT_TIMEOUT:
+                if log_path.exists() and log_path.stat().st_mtime_ns >= launched and b'\nFault ' in log_path.read_bytes():
+                    # The private test desktop cannot answer a crash dialog.
+                    print('Test process reported an exception')
+                    break
+                if time.monotonic() >= deadline:
+                    print(f'Timeout after {timeout}s')
+                    break
         finally:
             if win32event.WaitForSingleObject(child, 0) == win32event.WAIT_TIMEOUT:
                 win32process.TerminateProcess(child, 124)
@@ -145,6 +133,68 @@ def run(timeout, mode, args):
             child.Close()
     finally:
         user.CloseDesktop(desktop)
+    return result, launched
+
+
+def run(timeout, mode, args):
+    saves = STAGE / 'Saves' / args.edition
+    media = STAGE / 'test_media'
+    media.mkdir(exist_ok=True)
+    (STAGE / 'test_local.dat').write_bytes(b'L')
+    for filename in ('test_local.dat', 'test_fallback.dat', 'test_optional.dat'):
+        (media / filename).write_bytes(b'D')
+    (media / ('RULES.INI' if args.edition == 'RA2' else 'RULESMD.INI')).write_bytes(b'!')
+    switches = ['-' + args.edition, '-XQ', '-test-' + mode, '-' + args.resolution]
+    if mode in ('menus', 'random', 'delete') or (args.mode == 'random-roundtrip' and mode == 'save'):
+        (media / 'test_retry.dat').unlink(missing_ok=True)
+        if (STAGE / 'test_missing_map.yrm').exists() or (media / 'test_missing_map.yrm').exists():
+            sys.exit('Expected the test_missing_map.yrm fixture to be absent')
+        command_path = STAGE / 'test media path' / 'MIXFILES'
+        command_path.mkdir(exist_ok=True, parents=True)
+        (command_path / 'test_command.dat').write_bytes(b'C')
+        switches.extend(('-CD', 'test media path'))
+    if not args.borderless:
+        switches.append('-WIN')
+    if args.extended:
+        switches.append('-test-extended')
+    if args.reload_autosaves:
+        switches.append('-test-reload-autosaves')
+    if args.soviet:
+        switches.append('-test-soviet')
+    if args.tutorial:
+        switches.append('-test-tutorial')
+    if args.skirmish:
+        switches.append('-test-skirmish')
+    if args.bridge:
+        switches.append('-test-bridge')
+    if args.mode == 'random-roundtrip' and mode == 'save':
+        switches.append('-test-random')
+    if args.mode == 'endurance':
+        switches.append('-test-endurance')
+        if args.opponent and mode == 'save':
+            switches.append(f'-test-opponent={args.opponent}')
+        if args.seed is not None and mode == 'save':
+            switches.append(f'-test-seed={args.seed}')
+    if mode == 'logic':
+        archive = (saves / 'smoke.sav').read_bytes()
+        (saves / 'old.sav').write_bytes(b'Old or invalid save')
+        (saves / 'truncated.sav').write_bytes(archive[:-13])
+        corrupt = bytearray(archive)
+        corrupt[len(corrupt) // 2] ^= 1
+        (saves / 'damaged.sav').write_bytes(corrupt)
+        (saves / 'locked.sav').write_bytes(archive)
+        # Keep a valid header and checksums. The invalid side count is
+        # encountered only after the game has started replacing the world.
+        invalid = bytearray(archive)
+        struct.pack_into('<I', invalid, 440, 0xffffffff)
+        struct.pack_into('<I', invalid, 24, zlib.crc32(invalid[440:]))
+        struct.pack_into('<I', invalid, 436, zlib.crc32(invalid[:436]))
+        (saves / 'invalid-count.sav').write_bytes(invalid)
+    desktop = STAGE.name if mode == 'delete' else str(os.getpid())
+    if mode in ('save', 'load'):
+        (STAGE / ('original.rng' if mode == 'save' else 'loaded.rng')).unlink(missing_ok=True)
+    result, launched = launch(STAGE, switches, timeout, desktop)
+    log_path = STAGE / 'smoke.log'
     print(f'Game exited with 0x{result & 0xffffffff:08x}')
     if not log_path.exists():
         sys.exit('No trace from WinMain.')
@@ -156,6 +206,17 @@ def run(timeout, mode, args):
         shutil.copy2(log_path, target / f'{mode}.log')
         if mode in ('menus', 'random') and (STAGE / 'menu-frames.csv').is_file():
             shutil.copy2(STAGE / 'menu-frames.csv', target / 'menu-frames.csv')
+        if mode in ('save', 'load'):
+            files = (('saved.txt', 'uninterrupted.txt', 'original.rng') if mode == 'save'
+                     else ('restored.txt', 'resumed.txt', 'loaded.rng'))
+            for name in files:
+                file = STAGE / name
+                if file.is_file() and file.stat().st_mtime_ns >= launched:
+                    shutil.copy2(file, target / name)
+        if args.reload_autosaves:
+            for report in STAGE.glob('autosave-*.txt'):
+                if report.stat().st_mtime_ns >= launched:
+                    shutil.copy2(report, target / report.name)
         for frame in STAGE.glob('*.png'):
             if frame.stat().st_mtime_ns >= launched:
                 shutil.copy2(frame, target / frame.name)
@@ -167,12 +228,18 @@ def run(timeout, mode, args):
     if result or 'Fault ' in log:
         sys.exit('Game stopped before completing the selected test')
     checks = ['TEST main menu ready', 'TEST main menu button activated', 'TEST color frame presented', 'TEST resource and PCX checks complete']
+    if 'TEST scenario started' in log:
+        checks.append('TEST edition gameplay passed')
+    if args.bridge and log.count(f'TEST bridge {mode} preserved both lanes') != 1:
+        sys.exit(f'Expected one repaired bridge with parallel connections during {mode}')
     if log.count('TEST scenario started') > 1:
         sys.exit('Unexpected automatic restart')
     if log.count('TEST menu rendered with gold text') < 2:
         sys.exit('Missing gold button text on the main or single-player menu')
     if 'TEST Bink invalid' in log or (mode == 'movies' and log.count('TEST Bink first frame verified') < 2):
         sys.exit('Bad or missing Bink first frame')
+    if mode == 'movies' and 'TEST Bink focus frames' not in log:
+        sys.exit('Missing full-screen Bink focus pause and resume test')
     if mode == 'movies' and log.count('TEST movie completed') < 2:
         sys.exit('The logo and first-run intro did not play to completion.')
     if 'TEST screenshot failed' in log:
@@ -183,9 +250,10 @@ def run(timeout, mode, args):
             sys.exit(f'Expected {args.resolution}, saw {dimensions}')
         checks += ['TEST Escape layout correct', 'TEST returned from Escape menu', 'TEST continued scenario after menus']
     if mode == 'delete':
-        checks += ['TEST private delete directory starts empty', 'TEST isolated Allied autosave verified', 'TEST overwrite and save notice correct',
+        faction = 'Soviet' if args.soviet else 'Allied'
+        checks += ['TEST private delete directory starts empty', f'TEST isolated {faction} autosave verified', 'TEST overwrite and save notice correct',
                    'TEST delete cancelled and list restored', 'TEST last save deleted and Escape restored']
-        if any(p.suffix.lower() in ('.sav', '.net') for p in STAGE.iterdir()):
+        if any(p.suffix.lower() in ('.sav', '.net') for p in saves.iterdir()):
             sys.exit('The last save was not removed by the game.')
         frames = ['save-page', 'save-overwrite', 'save-progress', 'save-notice', 'delete-page', 'delete-confirm',
                   'delete-restored', 'delete-confirm-again', 'delete-returned']
@@ -193,7 +261,7 @@ def run(timeout, mode, args):
             checks += ['TEST two isolated mission saves verified', 'TEST selected save removed and remaining save unchanged']
             frames += ['delete-remaining', 'delete-last-confirm']
         if log.count('TEST popup text visible without background controls') != (6 if args.extended else 5):
-            sys.exit('A prompt was missing text, off-center or mixed with underlying controls.')
+            sys.exit('A prompt was missing text, misaligned or mixed with underlying controls.')
         for name in frames:
             path = STAGE / (name + '.png')
             if (not path.is_file() or path.stat().st_mtime_ns < launched or
@@ -204,27 +272,40 @@ def run(timeout, mode, args):
         trace = STAGE / 'menu-frames.csv'
         if not trace.is_file() or trace.stat().st_mtime_ns < launched:
             sys.exit('Missing Direct2D menu frame trace')
-        check(trace, args.skirmish, mode == 'random')
-        checks += ['TEST media retry and cancel passed', 'TEST exit confirmation correct', 'TEST shell options correct',
+        shell = struct.unpack_from('>II', (STAGE / 'menu.png').read_bytes(), 16)
+        if args.mode_toggle:
+            if shell != (640, 400):
+                sys.exit(f'AllowModeToggle selected {shell} instead of 640x400')
+            checks.append('TEST keyboard description gap=')
+        check(trace, args.skirmish, mode == 'random', ra2=args.edition == 'RA2',
+              compact=shell[0] < 800 or shell[1] < 600, title_loop=args.extended and not args.skirmish)
+        checks += ['TEST media retry and cancel passed', 'TEST extras correct', 'TEST exit confirmation correct', 'TEST shell options correct',
                    'TEST media path with spaces and MIXFILES passed']
         if args.skirmish:
-            checks += ['TEST skirmish sliders correct', 'TEST random map dialog returned',
+            checks += ['TEST skirmish sliders correct', 'TEST skirmish dropdowns correct', 'TEST random map dialog returned',
                        'TEST selected map on media and cancelled missing map correct']
             if log.count('TEST lobby flags drawn') < 5:
                 sys.exit('A player flag was missing from a lobby frame')
             if log.count('TEST map lists and buttons drawn') < 2 or log.count('TEST lobby settings and buttons drawn') < 5:
-                sys.exit('An 800x600 custom map page or skirmish lobby was missing controls')
+                sys.exit('A custom map page or skirmish lobby was missing controls')
         if mode == 'random':
             starts = 8 if args.extended else 2
             checks += ['TEST random map preview accepted', f'TEST random map {starts} starts match preview=1']
         if args.skirmish and log.count('TEST map choice visible') != 2:
             sys.exit('Map selection did not complete both cancel and accept paths')
     if mode == 'focus':
-        checks.append('TEST focus and movement checks complete')
+        checks += ['TEST Bink focus frames', 'TEST local focus held frame', 'TEST DirectSound primary playing before=',
+                   'TEST focus and movement checks complete']
     if args.skirmish and mode in ('save', 'logic', 'menus', 'random', 'focus'):
         checks.append('TEST skirmish started with one computer')
     if mode == 'logic':
         checks += ['TEST game logic checks complete', 'TEST random map seed name, description and bounds passed',
+                   'TEST edition weapons and incomplete Verses checked',
+                   'TEST crate overflow speed=128 firepower=65536 armor=100000 repair=-20',
+                   'TEST observer HUD passed', 'TEST edition rule detach checked',
+                   'TEST map lighting defaults checked', 'TEST edition cloning and garrison orders checked',
+                   'TEST edition submarine and organic weapons checked',
+                   'TEST edition bomb frames checked', 'TEST edition spy and cell events checked',
                    'TEST postmortem and magnetic damage states correct', 'TEST transport range and anti-air weapon selection correct',
                    'TEST repair steps, intervals and C4-proof healing correct', 'TEST airborne infantry took damage from InfDeath 9',
                    'TEST primary factory and passenger orders checked', 'TEST overlapping airstrike designations correct',
@@ -235,14 +316,67 @@ def run(timeout, mode, args):
             sys.exit('Expected a locked destination, check the save error')
         if (STAGE / 'before-failure.txt').read_bytes() != (STAGE / 'after-failure.txt').read_bytes():
             sys.exit('Failed load changed the current session')
-        if (STAGE / 'locked.sav').read_bytes() != archive:
+        if (saves / 'locked.sav').read_bytes() != archive:
             sys.exit('Failed write changed the previous save')
+    if mode == 'progression':
+        missions = re.findall(r'TEST mission \d+ (\w+)\.MAP frame=', log.upper(), re.IGNORECASE)
+        side = 'TRN' if args.tutorial else 'SOV' if args.soviet else 'ALL'
+        if args.tutorial:
+            checks.append('TEST Boot Camp handed off to Allied campaign')
+            expected = ['TRN01', 'TRN02', 'ALL01']
+        else:
+            checks += ['TEST campaign reached final mission', 'TEST score continued']
+            if ('TEST score fields misplaced' in log or
+                    log.count('TEST score all eight fields drawn') != log.count('TEST score continued ')):
+                sys.exit('One or more campaign score screens had missing or misplaced fields')
+            expected = [f'{side}{i:02d}' for i in range(1, 13 if args.edition == 'RA2' else 8)]
+        print(f'{args.edition} {side} progression: {missions}')
+        if len(missions) != len(expected) or any(
+                not name.startswith(stem) or name.endswith('MD') != (args.edition == 'YR')
+                for name, stem in zip(missions, expected)):
+            sys.exit('Unexpected campaign order or length')
+        if args.reload_autosaves:
+            loaded = re.findall(r'TEST restored autosave (\w+)\.sav at frame 0', log.upper(), re.IGNORECASE)
+            if loaded != missions or 'SAVE failed' in log:
+                sys.exit(f'Campaign autosave failure, restored {loaded}')
+            checkpoint = 360 if args.extended else 60
+            for index, mission in enumerate(missions, 1):
+                before = STAGE / f'autosave-{index:02d}-original.txt'
+                after = STAGE / f'autosave-{index:02d}-replayed.txt'
+                for file in (saves / f'{mission}.sav', before, after):
+                    if not file.is_file() or file.stat().st_mtime_ns < launched:
+                        sys.exit(f'No new campaign file for {mission}: {file.name}')
+                expected = before.read_bytes()
+                prefix = f'SCENARIO {mission}.MAP FRAME {checkpoint} '.encode()
+                if expected[:len(prefix)].upper() != prefix or expected != after.read_bytes():
+                    sys.exit(f'{mission} diverged after autosave replay to frame {checkpoint}')
+            print(f'{len(loaded)} campaign autosaves restored and replayed through frame {checkpoint}')
     if mode == 'save':
+        if args.mode == 'random-roundtrip':
+            starts = 8 if args.extended else 2
+            checks += ['TEST random map preview accepted', f'TEST random map {starts} starts match preview=1']
+        if args.mode == 'endurance':
+            if args.opponent:
+                checks.append(f'TEST economy frame=7200 ai=1 country={args.opponent} ')
+            checks += [f'TEST economy verified at {frame}' for frame in range(900, 7201, 900)]
+        if args.extended and args.skirmish and args.mode != 'endurance':
+            checks.append('TEST skirmish speed changed after launch')
         checks.append('TEST save complete')
-        state = (STAGE / 'saved.txt').read_text().splitlines()[0]
+        snapshot = (STAGE / 'saved.txt').read_text().splitlines()
+        state = snapshot[0]
         print(state)
-        if args.soviet and 'SOV' not in state:
-            sys.exit('Expected the Soviet campaign')
+        if args.mode == 'endurance':
+            if not snapshot[-1].startswith('game seed '):
+                sys.exit('Missing endurance game seed')
+            actual_seed = int(snapshot[-1].split()[-1])
+            print(f'Endurance game seed {actual_seed}')
+            if args.seed is not None and args.seed != actual_seed:
+                sys.exit(f'Expected seed {args.seed}, got {actual_seed}')
+        if not args.skirmish:
+            expected = 'TRN01' if args.tutorial else 'SOV01' if args.soviet else 'ALL01'
+            name = state.split()[1].upper()
+            if not name.startswith(expected) or ('MD.' in name) != (args.edition == 'YR'):
+                sys.exit(f'Expected {args.edition} {expected}, got {name}')
     if log.count('TEST screenshot recorded') < (2 if mode in ('save', 'load') else 1):
         sys.exit('Missing frame capture')
     if mode == 'load':
@@ -258,6 +392,8 @@ def run(timeout, mode, args):
                 result = 1
             else:
                 print(f'{initial} == {final} ({len(original)} records)')
+        if not result and args.mode in ('suite', 'roundtrip', 'random-roundtrip', 'endurance'):
+            check_random_frames()
     if result or 'Fault ' in log or not all(marker in log for marker in checks):
         missing = [marker for marker in checks if marker not in log]
         if missing:
@@ -268,30 +404,70 @@ def run(timeout, mode, args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--timeout', type=int, default=90)
-    parser.add_argument('--mode', choices=('menu', 'movies', 'save', 'load', 'roundtrip', 'logic', 'suite', 'menus', 'random', 'focus', 'delete'), default='menu')
+    parser.add_argument('--edition', choices=('RA2', 'YR'), default='YR')
+    parser.add_argument('--mode', choices=('menu', 'movies', 'progression', 'save', 'load', 'roundtrip', 'endurance', 'random-roundtrip', 'logic', 'suite', 'menus', 'random', 'focus', 'delete'), default='menu')
     parser.add_argument('--game-dir', type=Path, default=ROOT / 'Command & Conquer Red Alert II',
                         help='Source of game assets for the isolated delete test')
     parser.add_argument('--evidence', metavar='NAME', help='Preserve frames and logs under Smoke/evidence/NAME or Delete/evidence/NAME')
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--soviet', action='store_true')
+    scenario.add_argument('--tutorial', action='store_true')
     scenario.add_argument('--skirmish', action='store_true')
+    scenario.add_argument('--bridge', action='store_true',
+                          help='Destroy and repair a bridge in the first RA2 Allied mission and check it after reload')
+    parser.add_argument('--opponent', choices=('Americans', 'Russians', 'YuriCountry'),
+                        help='Select the AI country in an endurance match')
+    parser.add_argument('--seed', type=int, help='Replay an endurance match using the game seed from saved.txt')
     parser.add_argument('--extended', action='store_true')
+    parser.add_argument('--mode-toggle', action='store_true', help='test the RA2 640x400 shell in the isolated player')
+    parser.add_argument('--reload-autosaves', action='store_true',
+                        help='During progression, reload each mission autosave and compare the replayed state')
     parser.add_argument('--borderless', action='store_true')
     parser.add_argument('--resolution', default='640x480', metavar='WIDTHxHEIGHT')
     args = parser.parse_args()
+    if args.bridge and (args.edition != 'RA2' or args.mode != 'roundtrip'):
+        parser.error('--bridge requires --edition RA2 --mode roundtrip')
+    if args.reload_autosaves and args.mode != 'progression':
+        parser.error('--reload-autosaves requires --mode progression')
+    if args.seed is not None and (args.mode != 'endurance' or not args.seed or not -(2**31) <= args.seed < 2**31):
+        parser.error('--seed requires --mode endurance and a nonzero signed 32-bit value')
     if args.evidence and not re.fullmatch(r'[a-zA-Z0-9_-]+', args.evidence):
         parser.error('evidence names can only contain letters, digits, hyphens and underscores')
-    if args.mode == 'random':
-        if args.soviet:
-            parser.error('random maps require skirmish')
+    if args.tutorial and args.edition != 'RA2':
+        parser.error('Boot Camp is available in RA2 only')
+    if args.mode in ('random', 'random-roundtrip', 'endurance'):
+        if args.soviet or args.tutorial:
+            parser.error(f'{args.mode} requires skirmish')
         args.skirmish = True
     dimensions = re.fullmatch(r'(\d{3,4})x(\d{3,4})', args.resolution)
     if not dimensions or not (640 <= int(dimensions[1]) <= 4096 and 480 <= int(dimensions[2]) <= 4096):
         parser.error('resolution must be WIDTHxHEIGHT between 640x480 and 4096x4096')
+    if args.opponent and (args.mode != 'endurance' or
+                          (args.opponent == 'YuriCountry' and args.edition == 'RA2')):
+        parser.error('Select an opponent available in the edition under test and use --mode endurance')
+    if args.mode == 'progression' and args.skirmish:
+        parser.error('campaign progression requires a campaign')
+    if args.mode_toggle:
+        if args.edition != 'RA2' or args.mode != 'menus':
+            parser.error('--mode-toggle requires --edition RA2 --mode menus')
+        config = STAGE / 'RA2.INI'
+        if config.is_symlink() or config.resolve().parent != STAGE:
+            parser.error('Expected an isolated test configuration')
+        previous = config.read_bytes() if config.exists() else None
+        try:
+            config.write_bytes(b'[Intro]\r\nPlay=no\r\n[Video]\r\nAllowModeToggle=yes\r\n')
+            run(args.timeout, 'menus', args)
+        finally:
+            if previous is None:
+                config.unlink(missing_ok=True)
+            else:
+                config.write_bytes(previous)
+        sys.exit(0)
     if args.mode == 'delete':
-        if args.soviet or args.skirmish:
-            parser.error('delete requires the first Allied campaign mission')
+        if args.tutorial or args.skirmish:
+            parser.error('delete requires the first Allied or Soviet campaign mission')
         STAGE = prepare_delete(args.game_dir)
-    groups = {'roundtrip': ['save', 'load'], 'suite': ['save', 'load', 'logic']}
+    groups = {name: ['save', 'load'] for name in ('roundtrip', 'endurance', 'random-roundtrip')}
+    groups['suite'] = ['save', 'load', 'logic']
     for mode in groups.get(args.mode, [args.mode]):
         run(args.timeout, mode, args)

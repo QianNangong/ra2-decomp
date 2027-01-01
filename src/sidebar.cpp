@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "ftimer.h"
 #include "rect.h"
 #include "geometry.h"
@@ -327,6 +328,12 @@ void SidebarClass::Recalc_Side_Layout(void)
 namespace Unsorted { }
 extern HouseClass * ObserverHouse;
 
+bool SidebarClass::Show_Observer_Sidebar()
+{
+	// YR replaces both the build strip and the credits counter for observers.
+	return !Edition::IsRA2() && PlayerPtr == ObserverHouse;
+}
+
 inline HouseClass * Nth_Valid_House(int n)
 {
 	int found = 0;
@@ -621,6 +628,7 @@ void SidebarClass::Init_For_House(void)
 	SidebarBottomShape = (ShapeSet const *)FileSystem::LoadWholeFileEx("SIDE3.SHP", SidebarSIDE3ShapeAllocated);
 	SidebarADDONShape = FileSystem::LoadWholeFileEx("ADDON.SHP", SidebarADDONShapeAllocated);
 
+	if (Edition::IsRA2()) return;
 	PaletteClass observer = *Get_Observer_Palette();
 	if (ObserverSidebarDrawer) {
 		delete ObserverSidebarDrawer;
@@ -829,7 +837,7 @@ bool SidebarClass::Add(RTTIType type, int id)
 // FUNCTION: GAMEMD 0x006A6610
 void SidebarClass::UpdateScrollButtons(void)
 {
-	if (PlayerPtr != ObserverHouse) {
+	if (!Show_Observer_Sidebar()) {
 		int visible = GetVisibleCameoCount();
 		if (Column[ActiveTabIndex].BuildableCount > visible) {
 			if (!Upgrade.Is_Enabled()) {
@@ -1572,7 +1580,7 @@ bool SidebarClass::StripClass::Scroll(bool up, int amount)
 		Scroller -= amount;
 	} else {
 		int rows = Map.Max_Visible();
-		if (PlayerPtr == ObserverHouse) {
+		if (Show_Observer_Sidebar()) {
 			if (TopIndex + rows / 2 >= Map.DiplomacyNumHouses) {
 				return false;
 			}
@@ -1594,7 +1602,7 @@ bool SidebarClass::StripClass::Scroll(bool up)
 bool SidebarClass::StripClass::Page(bool up)
 {
 	int amount = Map.Max_Visible();
-	if (PlayerPtr == ObserverHouse) {
+	if (Show_Observer_Sidebar()) {
 		amount = 1;
 	}
 	return Scroll(up, amount);
@@ -1620,7 +1628,7 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 		int count = BuildableCount;
 		int columns = 2;
 		int visible = rows * 2;
-		if (PlayerPtr == ObserverHouse) {
+		if (Show_Observer_Sidebar()) {
 			count = Map.DiplomacyNumHouses;
 			rows /= 2;
 			columns = 1;
@@ -1754,7 +1762,7 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 			}
 		}
 	}
-	if (AllowedToDraw && PlayerPtr == ObserverHouse) {
+	if (AllowedToDraw && Show_Observer_Sidebar()) {
 		for (int index = 0; index < Map.DiplomacyNumHouses; index++) {
 			HouseClass * house = Map.DiplomacyHouses[index];
 			if (house) {
@@ -1878,7 +1886,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 
 			bool inproduction = false;
 			int scan = 0;
-			if (PlayerPtr == ObserverHouse) {
+			if (Show_Observer_Sidebar()) {
 				scan = BuildableCount;
 			}
 			for (; scan < BuildableCount; scan++) {
@@ -1892,7 +1900,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 			int columns = 2;
 			int row = 0;
 
-			if (PlayerPtr == ObserverHouse) {
+			if (Show_Observer_Sidebar()) {
 				row = rows;
 			}
 			for (; row < rows; row++) {
@@ -2082,7 +2090,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 				}
 			}
 
-			if (PlayerPtr == ObserverHouse) {
+			if (Show_Observer_Sidebar()) {
 				int count = rows / 2;
 				for (row = 0; row < count; row++) {
 					int index = row + TopIndex;

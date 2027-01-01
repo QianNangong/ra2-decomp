@@ -14,6 +14,29 @@
 #include "wstring.h"
 
 class BitFont;
+class MovieHandle;
+
+namespace OwnerDraw {
+	// The shell owns the title decoder. A page temporarily supplies its
+	// position and timer, including while its sidebar slides in and out.
+	class TitleMovie {
+	public:
+		TitleMovie() = default;
+		TitleMovie(const TitleMovie &) = delete;
+		TitleMovie &operator=(const TitleMovie &) = delete;
+		~TitleMovie();
+		void Attach(HWND dialog);
+		void Suspend();
+
+	private:
+		MovieHandle *current = nullptr;
+		Surface *target = nullptr;
+		bool compactMovie = false;
+		bool suspended = false;
+	};
+}
+
+int __fastcall Dialog_Box(int resource, DLGPROC proc, OwnerDraw::TitleMovie *title);
 
 namespace OwnerDraw {
 	int __fastcall Default_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);

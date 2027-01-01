@@ -47,6 +47,9 @@ enum MouseType {
 	MOUSE_GREPAIR,				// Engineer entering friendly building to heal it.
 	MOUSE_REPAIR,
 	MOUSE_NO_REPAIR,
+	// These cursors have no known action names. Identify them by their first frame.
+	MOUSE_UNNAMED_FRAME_191,
+	MOUSE_UNNAMED_FRAME_199,
 	MOUSE_IVAN_BOMB = 38,
 	MOUSE_PARA_DROP = 47,
 	MOUSE_LOOP_WAYPOINT_PATH = 49,

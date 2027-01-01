@@ -4,8 +4,11 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "resources/ra2_shell.h"
 #include "rect.h"
 #include "geometry.h"
+#include "savepath.h"
 
 // SYNTHETIC: GAMEMD 0x00552830 SYMBOL
 // _$E2
@@ -47,7 +50,7 @@
 #include "bsurface.h"
 #include "rgb.h"
 #include <string.h>
-#include "country.hh"
+#include "lobby_edition.h"
 #include "noticeid.hh"
 
 extern int VideoModeWidth;
@@ -110,16 +113,28 @@ LoadProgressMgr::LoadProgressMgr(void)
 }
 
 
+static bool Small_Load_Screen()
+{
+	return Edition::IsRA2() ? RA2Shell::Layout(VideoModeWidth, VideoModeHeight).Small() : VideoModeWidth == LowResWidth;
+}
+
+// Loading can start while the 640x400 menu is still active. Compose the
+// 640x480 artwork and its text at native size, then fit the complete image.
+static int Load_Surface_Height()
+{
+	return Edition::IsRA2() && VideoModeHeight < LowResHeight ? LowResHeight : VideoModeHeight;
+}
+
 // FUNCTION: GAMEMD 0x00552B10
 void LoadProgressMgr::Compute_Rects(void)
 {
 	int render_width = VideoModeWidth;
-	bool low_res = render_width == 640;
+	bool low_res = Small_Load_Screen();
 	int width = low_res ? LowResWidth : StandardResWidth;
 	if (Session.Type == GAME_NORMAL) {
 		int height = (low_res ? LowResHeight : StandardResHeight) - 80;
 		int x = (render_width - width) / 2;
-		int y = (VideoModeHeight - height - 80) / 2;
+		int y = (Load_Surface_Height() - height - 80) / 2;
 		TextBarRect.Width = PictureRect.Width = TitleBarRect.Width = width;
 		PictureRect.X = TitleBarRect.X = x;
 		TitleBarRect.Y = y;
@@ -133,7 +148,7 @@ void LoadProgressMgr::Compute_Rects(void)
 		TextBarRect.Height = 40;
 	} else {
 		int height = low_res ? LowResHeight : StandardResHeight;
-		PictureRect.Set((render_width - width) / 2, (VideoModeHeight - height) / 2, width, height);
+		PictureRect.Set((render_width - width) / 2, (Load_Surface_Height() - height) / 2, width, height);
 	}
 }
 
@@ -143,7 +158,7 @@ Point2D LoadProgressMgr::Text_Origin(void)
 	Point2D p;
 	if (Session.Type == GAME_NORMAL) {
 		p.X = TextBarRect.X;
-		if (VideoModeWidth == LowResWidth) {
+		if (Small_Load_Screen()) {
 			p.X += 0x54;
 		} else {
 			p.X += 0xa4;
@@ -151,7 +166,7 @@ Point2D LoadProgressMgr::Text_Origin(void)
 		p.Y = TextBarRect.Y + 7;
 	} else {
 		p = Rect_Top_Left(&PictureRect);
-		if (VideoModeWidth == LowResWidth) {
+		if (Small_Load_Screen()) {
 			p.X += 0xc;
 			p.Y += 0x100;
 		} else {
@@ -159,6 +174,7 @@ Point2D LoadProgressMgr::Text_Origin(void)
 			p.Y += 0x141;
 		}
 	}
+	if (Load_Surface_Height() != VideoModeHeight) p.Y = MulDiv(p.Y, VideoModeHeight, Load_Surface_Height());
 	return p;
 }
 
@@ -167,7 +183,7 @@ int LoadProgressMgr::Get_Row_Width(void)
 {
 	int result = -1;
 	if (Session.Type != GAME_NORMAL) {
-		result = 0x146 + ((VideoModeWidth != LowResWidth) ? 0x50 : 0);
+		result = 0x146 + ((!Small_Load_Screen()) ? 0x50 : 0);
 	}
 	return result;
 }
@@ -175,7 +191,7 @@ int LoadProgressMgr::Get_Row_Width(void)
 // FUNCTION: GAMEMD 0x00552CC0
 void LoadProgressMgr::Load_Mixes(void)
 {
-	if (LoadMDMix == NULL) {
+	if (!Edition::IsRA2() && LoadMDMix == NULL) {
 		DebugStringNoPrefix(" loadmd.MIX");
 		LoadMDMix = new MixFileClass("LOADMD.MIX", &FastKey);
 		if (LoadMDMix == NULL) {
@@ -190,7 +206,7 @@ void LoadProgressMgr::Load_Mixes(void)
 	}
 	if (Session.Type == GAME_NORMAL) {
 		Load_Loading_Screen_Palettes(Scen->PlayerSideIndex);
-	} else {
+	} else if (Session.Players.Count() && Session.Players[0]) {
 		Load_Multiplayer_Load_Screen_Palette(Session.Players[0]->Get_Country());
 	}
 }
@@ -238,6 +254,12 @@ void __fastcall Load_Coop_Load_Screen_Palette(char const * name);
 // FUNCTION: GAMEMD 0x00554100
 static inline void __fastcall Center_Area(Rect * rect)
 {
+	if (Edition::IsRA2()) {
+		const auto frame = RA2Shell::Layout(VideoModeWidth, Load_Surface_Height());
+		rect->X += frame.x;
+		rect->Y += frame.y;
+		return;
+	}
 	int width = VideoModeWidth;
 	int box_width = StandardResWidth;
 	if (width >= box_width) {
@@ -252,7 +274,7 @@ static inline void __fastcall Center_Area(Rect * rect)
 static inline Rect __fastcall Get_Loading_Text_Area(void)
 {
 	Rect rect;
-	if (VideoModeWidth == LowResWidth) {
+	if (Small_Load_Screen()) {
 		rect = Rect(0x10, 0xeb, 200, 20);
 	} else {
 		rect = Rect(0x14, 0x12c, 200, 20);
@@ -425,7 +447,7 @@ static wchar_t const * Country_Brief(int country)
 static Rect Coop_Brief_Rect(void)
 {
 	Rect rect;
-	if (VideoModeWidth == LowResWidth) {
+	if (Small_Load_Screen()) {
 		rect.X = 0x10;
 		rect.Y = 0x7e;
 		rect.Width = 0x13e;
@@ -452,7 +474,7 @@ static void Upper_Case(wchar_t * text)
 static Rect Brief_Rect(void)
 {
 	Rect rect;
-	if (VideoModeWidth == LowResWidth) {
+	if (Small_Load_Screen()) {
 		rect.X = 0x10;
 		rect.Y = 0x7e;
 		rect.Width = 0x13e;
@@ -472,15 +494,13 @@ static Rect Brief_Rect(void)
 // FUNCTION: GAMEMD 0x00552D60
 void LoadProgressMgr::Draw(void)
 {
-	bool low_res = (VideoModeWidth == LowResWidth);
-	ProgressSurface = new BSurface(VideoModeWidth, VideoModeHeight, sizeof(Pixel32));
+	bool low_res = Small_Load_Screen();
+	ProgressSurface = new BSurface(VideoModeWidth, Load_Surface_Height(), sizeof(Pixel32));
 	if (ProgressSurface == NULL) {
 		return;
 	}
 	int color = DSurface::Build_Hicolor_Pixel(BlackColor);
-	Rect rect(0, 0, 0, 0);
-	rect.Width = VideoModeWidth;
-	rect.Height = VideoModeHeight;
+	Rect rect = ProgressSurface->Get_Rect();
 	ProgressSurface->Fill_Rect(rect, rect, color);
 
 	if (Session.Type == GAME_NORMAL) {
@@ -493,7 +513,11 @@ void LoadProgressMgr::Draw(void)
 		if (*background == '\0') {
 			return;
 		}
-		Load_Side_Load_Screen_Palette(Scen->LS800BkgdPal);
+		// RA2 has a shared loading palette per side. Its mission entries
+		// do not contain the expansion's LS800BkgdPal override.
+		if (!Edition::IsRA2() && *Scen->LS800BkgdPal) {
+			Load_Side_Load_Screen_Palette(Scen->LS800BkgdPal);
+		}
 		LoadMessage = NULL;
 		if (*Scen->LSLoadMessage != '\0') {
 			LoadMessage = StringTable::LoadString(Scen->LSLoadMessage, NULL, "D:\\ra2mdpost\\LdPrgMgr.cpp", 0x297);
@@ -503,8 +527,8 @@ void LoadProgressMgr::Draw(void)
 			LoadBriefing = StringTable::LoadString(Scen->LSBrief, NULL, "D:\\ra2mdpost\\LdPrgMgr.cpp", 0x29b);
 		}
 		int side = Progress.Get_Side();
-		char const * titlebar = Get_Title_Bar_File(VideoModeWidth, VideoModeHeight, side);
-		char const * loadbar = Get_Load_Bar_File(VideoModeWidth, VideoModeHeight, side);
+		char const * titlebar = Get_Title_Bar_File(TitleBarRect.Width, TitleBarRect.Height, side);
+		char const * loadbar = Get_Load_Bar_File(TextBarRect.Width, TextBarRect.Height, side);
 		TitleBarShape = (SHPStruct *)FileSystem::LoadWholeFileEx(titlebar, TitleBarShapeLoaded);
 		TextBarShape = (SHPStruct *)FileSystem::LoadWholeFileEx(loadbar, TextBarShapeLoaded);
 		PictureShape = (SHPStruct *)FileSystem::LoadWholeFileEx(background, PictureShapeLoaded);
@@ -513,15 +537,17 @@ void LoadProgressMgr::Draw(void)
 		ConvertClass * loadbar_drawer = Get_Load_Bar_Converter();
 
 		Point2D pt(TitleBarRect.X, TitleBarRect.Y);
-		if (TitleBarShape != NULL) {
+		if (TitleBarShape && titlebar_drawer) {
 			Draw_Shape(*ProgressSurface, *titlebar_drawer, (ShapeSet *)TitleBarShape, 0, pt, rect, SHAPE_WIN_REL);
 		} else {
 			ProgressSurface->Fill_Rect(rect, TitleBarRect, color);
 		}
 		pt.Y = PictureRect.Y;
-		Draw_Shape(*ProgressSurface, *screen_drawer, (ShapeSet *)PictureShape, 0, pt, rect, SHAPE_WIN_REL);
+		if (PictureShape && screen_drawer) {
+			Draw_Shape(*ProgressSurface, *screen_drawer, (ShapeSet *)PictureShape, 0, pt, rect, SHAPE_WIN_REL);
+		}
 		pt.Y = TextBarRect.Y;
-		if (TextBarShape != NULL) {
+		if (TextBarShape && loadbar_drawer) {
 			Draw_Shape(*ProgressSurface, *loadbar_drawer, (ShapeSet *)TextBarShape, 0, pt, rect, SHAPE_WIN_REL);
 		} else {
 			ProgressSurface->Fill_Rect(rect, TextBarRect, color);
@@ -542,7 +568,7 @@ void LoadProgressMgr::Draw(void)
 				pt.Y = Scen->LS800BriefLocY + PictureRect.Y;
 			}
 			wchar_t buffer[2048];
-			wcscpy(buffer, LoadBriefing);
+			wcsncpy_s(buffer, LoadBriefing, _TRUNCATE);
 			RGBClass rgb = scheme->HSV;
 			int text_color = DSurface::Build_Hicolor_Pixel(rgb);
 			int width = 0;
@@ -555,14 +581,18 @@ void LoadProgressMgr::Draw(void)
 		}
 		return;
 	} else {
+		if (!Session.Players.Count() || !Session.Players[0]) return;
 		int country = Session.Players[0]->Get_Country();
-		char name[32];
+		// Observers have their own image and no national unit description.
+		if (!Is_Observer() && (country < COUNTRY_AMERICA || country > Lobby::LastCountry())) return;
+		char name[32] = {};
 		ConvertClass * drawer;
 		bool found = false;
-		if (Session.MPGameMode != NULL && Session.MPGameMode->IsCampaignMode()) {
+		if (!Edition::IsRA2() && Session.MPGameMode != NULL && Session.MPGameMode->IsCampaignMode()) {
 			CoopCampEntry * entry = NULL;
 			CoopCampaignList.Find_Campaign_By_Map(Session.ScenarioFileName, &entry);
-			if (entry->LoadScreenPalette.length() != 0 && entry->LoadScreenName.length() != 0) {
+			if (entry && entry->LoadScreenPalette.length() != 0 && entry->LoadScreenName.length() != 0 &&
+				entry->LoadScreenName.length() < sizeof(name)) {
 				Load_Coop_Load_Screen_Palette(entry->LoadScreenPalette.get());
 				drawer = Get_Coop_Load_Screen_Converter();
 				strcpy(name, entry->LoadScreenName.get());
@@ -571,7 +601,7 @@ void LoadProgressMgr::Draw(void)
 		}
 		if (found == false) {
 			char const * suffix;
-			if (VideoModeWidth == LowResWidth) {
+			if (Small_Load_Screen()) {
 				suffix = Suffix640;
 			} else {
 				suffix = Suffix800;
@@ -584,15 +614,6 @@ void LoadProgressMgr::Draw(void)
 			drawer = Get_Multiplayer_Load_Screen_Converter();
 		}
 		PictureShape = (SHPStruct *)FileSystem::LoadWholeFileEx(name, PictureShapeLoaded);
-		CCINIClass ini;
-		CCFileClass file(Session.ScenarioFileName);
-		ini.Load(file, true, false);
-		MapPreviewClass * preview = new MapPreviewClass;
-		if (Scen->IsRandom) {
-			preview->Read_PCX_Preview("RandMap.img");
-		} else {
-			preview->Read_INI_Preview(Session.ScenarioFileName);
-		}
 		Point2D origin = Rect_Top_Left(&PictureRect);
 		if (drawer != NULL && PictureShape != NULL) {
 			Draw_Shape(*ProgressSurface, *drawer, (ShapeSet *)PictureShape, 0, origin, rect, SHAPE_WIN_REL);
@@ -600,13 +621,27 @@ void LoadProgressMgr::Draw(void)
 		ColorScheme * scheme = Progress.Loading_Scheme();
 		RGBClass rgb = scheme->HSV;
 		int text_color = DSurface::Build_Hicolor_Pixel(rgb);
-		preview->DrawMap(*ProgressSurface);
-		delete preview;
+		// Only YR's load-screen art has a cutout for a map preview.
+		if (!Edition::IsRA2()) {
+			CCINIClass ini;
+			CCFileClass file(save::MapFile(Session.ScenarioFileName).c_str());
+			ini.Load(file, true, false);
+			MapPreviewClass * preview = new MapPreviewClass;
+			if (Scen->IsRandom) {
+				preview->Read_PCX_Preview("RandMap.img");
+			} else {
+				preview->Read_INI_Preview(Session.ScenarioFileName);
+			}
+			preview->DrawMap(*ProgressSurface);
+			delete preview;
+		}
 
 		wchar_t const * country_name = Country_Name(country);
 		Rect name_rect;
-		if (VideoModeWidth == LowResWidth) {
+		if (Small_Load_Screen()) {
 			name_rect.Set(0x181, 0x1b4, 200, 20);
+		} else if (Edition::IsRA2()) {
+			name_rect.Set(533, 545, 200, 20);
 		} else {
 			name_rect.Set(0x21c, 0x136, 200, 20);
 		}
@@ -618,10 +653,10 @@ void LoadProgressMgr::Draw(void)
 
 		if (!Is_Observer()) {
 			wchar_t unit_name[128];
-			wcscpy(unit_name, Country_Unit_Name(country));
+			wcsncpy_s(unit_name, Country_Unit_Name(country), _TRUNCATE);
 			Upper_Case(unit_name);
 			Rect unit_rect;
-			if (VideoModeWidth == LowResWidth) {
+			if (Small_Load_Screen()) {
 				unit_rect.Set(0x10, 0x48, 200, 20);
 			} else {
 				unit_rect.Set(0x14, 0x5a, 200, 20);
@@ -632,7 +667,7 @@ void LoadProgressMgr::Draw(void)
 			Draw_Area_Text(unit_name, ProgressSurface, &box, black, DT_LEFT);
 
 			wchar_t const * brief = Country_Brief(country);
-			if (Session.MPGameMode != NULL && Session.MPGameMode->IsCampaignMode()) {
+			if (!Edition::IsRA2() && Session.MPGameMode != NULL && Session.MPGameMode->IsCampaignMode()) {
 				box = Coop_Brief_Rect();
 			} else {
 				box = Brief_Rect();
@@ -655,7 +690,7 @@ void LoadProgressMgr::Draw(void)
 void LoadProgressMgr::Copy_Surface(Surface * target)
 {
 	if (ProgressSurface != NULL) {
-		target->Blit_From(*ProgressSurface, false, true);
+		target->Blit_From(target->Get_Rect(), *ProgressSurface, ProgressSurface->Get_Rect(), false, true);
 	}
 }
 

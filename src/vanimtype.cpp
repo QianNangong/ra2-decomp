@@ -146,7 +146,7 @@ bool VoxelAnimTypeClass::Read_INI(CCINIClass & ini)
 		ExpireAnim = TGet_Class(ini, IniName, "ExpireAnim", ExpireAnim);
 		TrailerAnim = TGet_Class(ini, IniName, "TrailerAnim", TrailerAnim);
 
-		Damage = ini.Get_Int(IniName, "Damage", Damage);
+		Damage = ini.Get_Gameplay_Int(IniName, "Damage", Damage);
 		DamageRadius = ini.Get_Int(IniName, "DamageRadius", DamageRadius);
 
 		Warhead = TGet_Class(ini, IniName, "Warhead", Warhead);

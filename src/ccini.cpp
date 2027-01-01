@@ -210,7 +210,7 @@ bool CCINIClass::Put_Cell(char const * section, char const * entry, Cell const &
 // FUNCTION: GAMEMD 0x00474810
 MPHType CCINIClass::Get_MPHType(char const * section, char const * entry, MPHType defvalue) const
 {
-	int val = Get_Int(section, entry, -1);
+	int val = Get_Gameplay_Int(section, entry, -1);
 	if (val == -1) {
 		return(defvalue);
 	}

@@ -683,6 +683,7 @@
 #define IDC_CAMPAIGN_SCORE1                      1929
 #define IDC_CAMPAIGN_SCORE2                      1930
 #define IDC_SCORE_TOTAL_LABEL                    1931
+#define IDC_RA2_SCORE_TOTAL_LABEL                1697
 #define IDC_DIFFICULTY_HARD                      1932
 #define IDC_DIFFICULTY_NORMAL                    1933
 #define IDC_DIFFICULTY_EASY                      1934

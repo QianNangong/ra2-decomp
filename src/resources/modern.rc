@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 ra2-decomp contributors
+
+// Keep all original RA2 IDs. Only non-identical YR dialogs need a second
+// ordinal, 10000 above the original (see edition_resources.h).
+#define YR_DIALOG(original, moved) moved
+#include "gamemd.rc"
+#include "ra2_dialogs.rc"

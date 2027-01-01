@@ -35,6 +35,7 @@
 #include "fog.h"
 #include "globals.h"
 #include "goptions.h"
+#include "options.h"
 #include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -102,6 +103,9 @@
 
 #include "savefields.h"
 #include "saveplans.h"
+#include "savesubzones.h"
+#include "astar.h"
+#include "_astar.h"
 #include "stringtable.h"
 #include "_rand.h"
 #include <optional>
@@ -203,6 +207,7 @@ extern double Arguments[CRATE_COUNT];
 extern bool Naval[CRATE_COUNT];
 }
 extern int ScenarioInputUnlockFrame;
+extern int SavedGameSpeed;
 extern HouseClass * ObserverHouse;
 
 unsigned int ExpectedGameVersion = save::Version;
@@ -222,7 +227,7 @@ public:
 
 	// Keep the two directions in one sequence. Factories install new instances
 	// into their native per-type vectors as each record is read.
-	bool Transfer()
+	bool Transfer(SaveVersionInfo *header = nullptr)
 	{
 		int savedNextID = 0;
 		std::optional<Random2Class> savedRandom;
@@ -232,8 +237,12 @@ public:
 		SAVE_STAGE("scenario");
 		if constexpr (Reading) {
 			Scen->Load(&archive);
-			if (FAILED(archive.Status()) || unsigned(Scen->Theater) >= THEATER_COUNT ||
+			if (FAILED(archive.Status()) || !Theater_Available(Scen->Theater) ||
 				Scen->PlayerSideIndex < -1 || Scen->PlayerSideIndex >= Sides.Count()) return false;
+			// The dialog used the header to select the campaign disk. Do not
+			// switch to a different campaign or mission while restoring the world.
+			if (header && (header->Get_Campaign_Number() != Scen->Campaign ||
+				header->Get_Scenario_Number() != Scen->Scenario)) return false;
 			// Constructors used to rebuild map cells, art and game objects can
 			// allocate IDs and consume randomness. Continue at the saved values.
 			savedNextID = Scen->UniqueID;
@@ -263,9 +272,11 @@ public:
 		}
 
 		if (!Objects(Tubes) || !Misc()) return false;
+		SAVE_STAGE("pathfinding subzones");
+		if (!save::Subzones<Reading>(archive, Map)) return false;
 		SAVE_STAGE("logic and tactical");
 		if constexpr (Reading) {
-			Map.Reset_All_Subzones();
+			Search.Reset();
 			if (FAILED(Logic.Load(&archive))) return false;
 			delete TacticalMap;
 			TacticalMap = nullptr;
@@ -299,7 +310,8 @@ public:
 		if (!Objects(AllBombObjects, TrackedRadSites)) return false;
 		SAVE_STAGE("options audio lighting");
 		if constexpr (Reading) {
-			if (Session.Type != GAME_NORMAL && !Session.Options.Load(&archive)) return false;
+			if (Session.Type != GAME_NORMAL && (!Session.Options.Load(&archive) ||
+				Session.Options.GameSpeed < 0 || Session.Options.GameSpeed >= OptionsClass::MAX_SPEED_SETTING)) return false;
 			if (FAILED(Static_Sounds_Load(&archive)) || FAILED(Speech_Load(&archive)) || FAILED(Theme.Load(&archive)))
 				return false;
 			if (!save::LoadLighting(&archive)) return false;
@@ -308,7 +320,14 @@ public:
 			Map.Flag_To_Redraw(GS_REDRAW_ALL);
 			if (Session.Type == GAME_NORMAL) ScenarioClass::WasGameSaved = true;
 		} else {
-			if (Session.Type != GAME_NORMAL && !Session.Options.Save(&archive)) return false;
+			if (Session.Type != GAME_NORMAL) {
+				// Changes in the game controls and network events update the live speed,
+				// which can differ from the lobby setting. It also controls animation timing.
+				auto settings = Session.Options;
+				settings.GameSpeed = Options.GameSpeed;
+				if (settings.GameSpeed < 0 || settings.GameSpeed >= OptionsClass::MAX_SPEED_SETTING ||
+					!settings.Save(&archive)) return false;
+			}
 			if (FAILED(Voc_Static_Save(&archive)) || FAILED(Speech_Save(&archive)) || FAILED(Theme.Save(&archive)))
 				return false;
 			if (!save::SaveLighting(&archive)) return false;
@@ -418,9 +437,10 @@ private:
 
 bool ValidInfo(SaveVersionInfo &info)
 {
+	const int campaign = info.Get_Campaign_Number();
 	return info.Get_Internal_Version() == save::Version &&
 		info.Get_Game_Type() >= GAME_NORMAL && info.Get_Game_Type() <= GAME_SERIAL_MODEM &&
-		info.Get_Campaign_Number() >= -1;
+		(campaign == CAMPAIGN_NONE || (campaign >= 0 && campaign < Campaigns.Count() && Campaigns[campaign]));
 }
 
 } // namespace
@@ -469,7 +489,7 @@ bool Save_Game(const char *file_name, const wchar_t *descr, bool)
 }
 
 namespace {
-bool RestoreGame(save::Archive &archive, GameType mode)
+bool RestoreGame(save::Archive &archive, GameType mode, SaveVersionInfo *header = nullptr)
 {
 	Swizzler.Discard();
 	ScenarioActive = false;
@@ -480,7 +500,7 @@ bool RestoreGame(save::Archive &archive, GameType mode)
 
 	try {
 		GameState<true> state(archive);
-		if (!state.Transfer() || !archive.Finished() || FAILED(Swizzler.Reset()) ||
+		if (!state.Transfer(header) || !archive.Finished() || FAILED(Swizzler.Reset()) ||
 			!PlayerPtr || !PlayerPtr->Class || !state.RestorePlans()) {
 #ifdef RA2_GAME_TESTS
 			save::TraceFailure("restore", archive.Status());
@@ -494,6 +514,7 @@ bool RestoreGame(save::Archive &archive, GameType mode)
 			if (!weapon || !weapon->Class || !weapon->House) return false;
 			weapon->UIName = weapon->Class->UIName ? weapon->Class->UIName : L"";
 		}
+		if (mode != GAME_NORMAL) Options.GameSpeed = Session.Options.GameSpeed;
 		Post_Load_Game();
 		Map.Init_IO();
 		Map.Activate(1);
@@ -527,6 +548,8 @@ bool Load_Game(const char *file_name)
 
 	const GameType oldMode = Session.Type;
 	const auto oldOptions = Session.Options;
+	const int oldSpeed = Options.GameSpeed;
+	const int oldSavedSpeed = SavedGameSpeed;
 	const bool inGame = Session.Is_In_Game();
 	const bool oldSaved = ScenarioClass::WasGameSaved;
 	const bool oldTactical = TacticalActive;
@@ -544,9 +567,8 @@ bool Load_Game(const char *file_name)
 		}
 	}
 
-	if (RestoreGame(archive, static_cast<GameType>(info.Get_Game_Type()))) return true;
+	if (RestoreGame(archive, static_cast<GameType>(info.Get_Game_Type()), &info)) return true;
 	Session.Type = oldMode;
-	Session.Options = oldOptions;
 	if (hadScenario && RestoreGame(backup, oldMode)) {
 #ifdef RA2_GAME_TESTS
 		DebugString("TEST recovered previous scenario after failed load\n");
@@ -554,6 +576,11 @@ bool Load_Game(const char *file_name)
 		TacticalActive = oldTactical;
 		if (inGame) Session.Resume();
 	}
+	// RestoreGame replaces the lobby selection, and Resume can adjust both
+	// speeds. A rejected load must preserve even a mid-game speed change.
+	Session.Options = oldOptions;
+	Options.GameSpeed = oldSpeed;
+	SavedGameSpeed = oldSavedSpeed;
 	ScenarioClass::WasGameSaved = oldSaved;
 	return false;
 }

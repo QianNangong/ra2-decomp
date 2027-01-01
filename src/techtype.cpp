@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "globals.h"
 #include "geometry.h"
 #include <math.h>
@@ -283,7 +284,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	DontScore(false),
 	DamageSelf(false),
 	IsTurretEquipped(false),
-	TurretRecoil(false),
+	TurretRecoil(Edition::IsRA2()),
 	TurretAnimData(2, 1, 1, 1),
 	BarrelAnimData(2, 1, 1, 1),
 	IsRepairable(true),
@@ -603,13 +604,52 @@ static inline int Read_Sound(CCINIClass const & ini, char const * section, char 
 	return fallback;
 }
 
-static inline int _Scale_To_256(int val)
+// Read ordinary expansion settings together. Type references stay in
+// Read_INI so the game's object registration order remains unchanged.
+void TechnoTypeClass::Read_Expansion_Rules(CCINIClass &ini)
 {
-	val = MIN(val, 100);
-	val = MAX(val, 0);
-	val = ((val * (MPH_LIGHT_SPEED + 1)) / 100);
-	val = MIN(val, MPH_LIGHT_SPEED);
-	return (val);
+	if (Edition::IsRA2()) return;
+	PoweredUnit = ini.Get_Bool(IniName, "PoweredUnit", PoweredUnit);
+	TiltCrashJumpjet = ini.Get_Bool(IniName, "TiltCrashJumpjet", TiltCrashJumpjet);
+	DontScore = ini.Get_Bool(IniName, "DontScore", DontScore);
+	DamageSelf = ini.Get_Bool(IniName, "DamageSelf", DamageSelf);
+	PipsDrawForAll = ini.Get_Bool(IniName, "PipsDrawForAll", PipsDrawForAll);
+	LeptonMindControlOffset = ini.Get_Int(IniName, "LeptonMindControlOffset", LeptonMindControlOffset);
+	PixelSelectionBracketDelta = ini.Get_Int(IniName, "PixelSelectionBracketDelta", PixelSelectionBracketDelta);
+	MindControlRingOffset = ini.Get_Int(IniName, "MindControlRingOffset", MindControlRingOffset);
+	BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
+	Drainable = ini.Get_Bool(IniName, "Drainable", Drainable);
+	OpenTopped = ini.Get_Bool(IniName, "OpenTopped", OpenTopped);
+	ResourceGatherer = ini.Get_Bool(IniName, "ResourceGatherer", ResourceGatherer);
+	ResourceDestination = ini.Get_Bool(IniName, "ResourceDestination", ResourceDestination);
+	RequiresStolenThirdTech = ini.Get_Bool(IniName, "RequiresStolenThirdTech", RequiresStolenThirdTech);
+	SecretHouses = ini.Get_Owners(IniName, "SecretHouses", SecretHouses);
+	DeployToLand = ini.Get_Bool(IniName, "DeployToLand", DeployToLand);
+	BerserkFriendly = ini.Get_Bool(IniName, "BerserkFriendly", BerserkFriendly);
+	SprayAttack = ini.Get_Bool(IniName, "SprayAttack", SprayAttack);
+	Pushy = ini.Get_Bool(IniName, "Pushy", Pushy);
+	Natural = ini.Get_Bool(IniName, "Natural", Natural);
+	Unnatural = ini.Get_Bool(IniName, "Unnatural", Unnatural);
+	CloseRange = ini.Get_Bool(IniName, "CloseRange", CloseRange);
+	OmniCrusher = ini.Get_Bool(IniName, "OmniCrusher", OmniCrusher);
+	OmniCrushResistant = ini.Get_Bool(IniName, "OmniCrushResistant", OmniCrushResistant);
+	BalloonHover = ini.Get_Bool(IniName, "BalloonHover", BalloonHover);
+	Bunkerable = ini.Get_Bool(IniName, "Bunkerable", Bunkerable);
+	ImmuneToPoison = ini.Get_Bool(IniName, "ImmuneToPoison", ImmuneToPoison);
+
+	IsGattling = ini.Get_Bool(IniName, "IsGattling", IsGattling);
+	WeaponStages = std::clamp(ini.Get_Int(IniName, "WeaponStages", WeaponStages), 0, int(ARRAY_SIZE(WeaponStage)));
+	RateUp = ini.Get_Int(IniName, "RateUp", RateUp);
+	RateDown = ini.Get_Int(IniName, "RateDown", RateDown);
+	if (IsGattling && WeaponStages > 0) {
+		for (int index = 0; index < WeaponStages; ++index) {
+			char key[8], elite_key[12];
+			sprintf_s(key, "Stage%d", index + 1);
+			sprintf_s(elite_key, "EliteStage%d", index + 1);
+			WeaponStage[index] = ini.Get_Int(IniName, key, WeaponStage[index]);
+			EliteStage[index] = ini.Get_Int(IniName, elite_key, EliteStage[index]);
+		}
+	}
 }
 
 // FUNCTION: GAMEMD 0x00712170
@@ -617,10 +657,13 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
 	if (BASECLASS::Read_INI(ini)) {
+		Read_Expansion_Rules(ini);
 		LandTargeting = ini.Get_Int(IniName, "LandTargeting", LandTargeting);
 		NavalTargeting = ini.Get_Int(IniName, "NavalTargeting", NavalTargeting);
 		Speed = ini.Get_SpeedType(IniName, "SpeedType", Speed);
-		CanBeHidden = ArtINI.Get_Bool(IniName, "CanBeHidden", CanBeHidden);
+		if (!Edition::IsRA2() || Fetch_RTTI() == RTTI_BUILDINGTYPE) {
+			CanBeHidden = ArtINI.Get_Bool(IniName, "CanBeHidden", CanBeHidden);
+		}
 		IsTypeImmune = ini.Get_Bool(IniName, "TypeImmune", IsTypeImmune);
 		WalkRate = ini.Get_Int(IniName, "WalkRate", WalkRate);
 		IdleRate = ini.Get_Int(IniName, "IdleRate", IdleRate);
@@ -693,8 +736,10 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 
 		VoiceMove = ini.Get_VocType_List(ini, IniName, "VoiceMove", VoiceMove);
 		VoiceSelect = ini.Get_VocType_List(ini, IniName, "VoiceSelect", VoiceSelect);
-		VoiceSelectEnslaved = ini.Get_VocType_List(ini, IniName, "VoiceSelectEnslaved", VoiceSelectEnslaved);
-		VoiceSelectDeactivated = ini.Get_VocType_List(ini, IniName, "VoiceSelectDeactivated", VoiceSelectDeactivated);
+		if (!Edition::IsRA2()) {
+			VoiceSelectEnslaved = ini.Get_VocType_List(ini, IniName, "VoiceSelectEnslaved", VoiceSelectEnslaved);
+			VoiceSelectDeactivated = ini.Get_VocType_List(ini, IniName, "VoiceSelectDeactivated", VoiceSelectDeactivated);
+		}
 		VoiceAttack = ini.Get_VocType_List(ini, IniName, "VoiceAttack", VoiceAttack);
 		VoiceSpecialAttack = ini.Get_VocType_List(ini, IniName, "VoiceSpecialAttack", VoiceSpecialAttack);
 		VoiceDie = ini.Get_VocType_List(ini, IniName, "VoiceDie", VoiceDie);
@@ -721,12 +766,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		Dock = TGet_TypeList<BuildingTypeClass>(ini, IniName, "Dock", Dock);
 		DeploysInto = TGet_Class(ini, IniName, "DeploysInto", DeploysInto);
 		UndeploysInto = TGet_Class(ini, IniName, "UndeploysInto", UndeploysInto);
-		PowersUnit = TGet_Class(ini, IniName, "PowersUnit", PowersUnit);
-		PoweredUnit = ini.Get_Bool(IniName, "PoweredUnit", PoweredUnit);
+		if (!Edition::IsRA2()) {
+			PowersUnit = TGet_Class(ini, IniName, "PowersUnit", PowersUnit);
+		}
 		IsLightningRod = ini.Get_Bool(IniName, "LightningRod", IsLightningRod);
 		IsManualReload = ini.Get_Bool(IniName, "ManualReload", IsManualReload);
 		TurretSpins = ini.Get_Bool(IniName, "TurretSpins", TurretSpins);
-		TiltCrashJumpjet = ini.Get_Bool(IniName, "TiltCrashJumpjet", TiltCrashJumpjet);
 		IsTurretEquipped = ini.Get_Bool(IniName, "Turret", IsTurretEquipped);
 		TurretRotateSound = Read_Sound(ini, IniName, "TurretRotateSound", TurretRotateSound);
 		EnterTransportSound = Read_Sound(ini, IniName, "EnterTransportSound", EnterTransportSound);
@@ -737,61 +782,49 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		UndeploySound = Read_Sound(ini, IniName, "UndeploySound", UndeploySound);
 		ChronoInSound = Read_Sound(ini, IniName, "ChronoInSound", ChronoInSound);
 		ChronoOutSound = Read_Sound(ini, IniName, "ChronoOutSound", ChronoOutSound);
-		VoiceHarvest = Read_Sound(ini, IniName, "VoiceHarvest", VoiceHarvest);
-		VoicePrimaryWeaponAttack = Read_Sound(ini, IniName, "VoicePrimaryWeaponAttack", VoicePrimaryWeaponAttack);
-		VoicePrimaryEliteWeaponAttack = Read_Sound(ini, IniName, "VoicePrimaryEliteWeaponAttack", VoicePrimaryEliteWeaponAttack);
-		VoiceSecondaryWeaponAttack = Read_Sound(ini, IniName, "VoiceSecondaryWeaponAttack", VoiceSecondaryWeaponAttack);
-		VoiceSecondaryEliteWeaponAttack = Read_Sound(ini, IniName, "VoiceSecondaryEliteWeaponAttack", VoiceSecondaryEliteWeaponAttack);
-		VoiceDeploy = Read_Sound(ini, IniName, "VoiceDeploy", VoiceDeploy);
-		VoiceUndeploy = Read_Sound(ini, IniName, "VoiceUndeploy", VoiceUndeploy);
-		EnterGrinderSound = Read_Sound(ini, IniName, "EnterGrinderSound", EnterGrinderSound);
-		LeaveGrinderSound = Read_Sound(ini, IniName, "LeaveGrinderSound", LeaveGrinderSound);
-		EnterBioReactorSound = Read_Sound(ini, IniName, "EnterBioReactorSound", EnterBioReactorSound);
-		LeaveBioReactorSound = Read_Sound(ini, IniName, "LeaveBioReactorSound", LeaveBioReactorSound);
-		ActivateSound = Read_Sound(ini, IniName, "ActivateSound", ActivateSound);
-		DeactivateSound = Read_Sound(ini, IniName, "DeactivateSound", DeactivateSound);
-		MindClearedSound = Read_Sound(ini, IniName, "MindClearedSound", MindClearedSound);
+		if (!Edition::IsRA2()) {
+			VoiceHarvest = Read_Sound(ini, IniName, "VoiceHarvest", VoiceHarvest);
+			VoicePrimaryWeaponAttack = Read_Sound(ini, IniName, "VoicePrimaryWeaponAttack", VoicePrimaryWeaponAttack);
+			VoicePrimaryEliteWeaponAttack = Read_Sound(ini, IniName, "VoicePrimaryEliteWeaponAttack", VoicePrimaryEliteWeaponAttack);
+			VoiceSecondaryWeaponAttack = Read_Sound(ini, IniName, "VoiceSecondaryWeaponAttack", VoiceSecondaryWeaponAttack);
+			VoiceSecondaryEliteWeaponAttack = Read_Sound(ini, IniName, "VoiceSecondaryEliteWeaponAttack", VoiceSecondaryEliteWeaponAttack);
+			VoiceDeploy = Read_Sound(ini, IniName, "VoiceDeploy", VoiceDeploy);
+			VoiceUndeploy = Read_Sound(ini, IniName, "VoiceUndeploy", VoiceUndeploy);
+			EnterGrinderSound = Read_Sound(ini, IniName, "EnterGrinderSound", EnterGrinderSound);
+			LeaveGrinderSound = Read_Sound(ini, IniName, "LeaveGrinderSound", LeaveGrinderSound);
+			EnterBioReactorSound = Read_Sound(ini, IniName, "EnterBioReactorSound", EnterBioReactorSound);
+			LeaveBioReactorSound = Read_Sound(ini, IniName, "LeaveBioReactorSound", LeaveBioReactorSound);
+			ActivateSound = Read_Sound(ini, IniName, "ActivateSound", ActivateSound);
+			DeactivateSound = Read_Sound(ini, IniName, "DeactivateSound", DeactivateSound);
+			MindClearedSound = Read_Sound(ini, IniName, "MindClearedSound", MindClearedSound);
+		}
 
 		Explosion = TGet_TypeList<AnimTypeClass>(ini, IniName, "Explosion", Explosion);
 		DestroyAnim = TGet_TypeList<AnimTypeClass>(ini, IniName, "DestroyAnim", DestroyAnim);
 		NaturalParticleSystem = TGet_Class(ini, IniName, "NaturalParticleSystem", NaturalParticleSystem);
-		RefinerySmokeParticleSystem = TGet_Class(ini, IniName, "RefinerySmokeParticleSystem", RefinerySmokeParticleSystem);
+		if (!Edition::IsRA2()) {
+			RefinerySmokeParticleSystem = TGet_Class(ini, IniName, "RefinerySmokeParticleSystem", RefinerySmokeParticleSystem);
+		}
 		NaturalParticleLocation = ini.Get_Offset(IniName, "NaturalParticleLocation", NaturalParticleLocation);
 		DamageParticleSystems = TGet_TypeList<ParticleSystemTypeClass>(ini, IniName, "DamageParticleSystems", DamageParticleSystems);
 		DestroyParticleSystems = TGet_TypeList<ParticleSystemTypeClass>(ini, IniName, "DestroyParticleSystems", DestroyParticleSystems);
 		DamageSmokeOffset = ini.Get_Offset(IniName, "DamageSmokeOffset", DamageSmokeOffset);
 		DamSmkOffScrnRel = ini.Get_Bool(IniName, "DamSmkOffScrnRel", DamSmkOffScrnRel);
 		DestroySmokeOffset = ini.Get_Offset(IniName, "DestroySmokeOffset", DestroySmokeOffset);
-		RefinerySmokeOffsetOne = ini.Get_Offset(IniName, "RefinerySmokeOffsetOne", RefinerySmokeOffsetOne);
-		RefinerySmokeOffsetTwo = ini.Get_Offset(IniName, "RefinerySmokeOffsetTwo", RefinerySmokeOffsetTwo);
-		RefinerySmokeOffsetThree = ini.Get_Offset(IniName, "RefinerySmokeOffsetThree", RefinerySmokeOffsetThree);
-		RefinerySmokeOffsetFour = ini.Get_Offset(IniName, "RefinerySmokeOffsetFour", RefinerySmokeOffsetFour);
+		RefinerySmokeOffsetOne = ini.Get_Offset(IniName, Edition::Select("RefnSmokeOffsetOne", "RefinerySmokeOffsetOne"), RefinerySmokeOffsetOne);
+		RefinerySmokeOffsetTwo = ini.Get_Offset(IniName, Edition::Select("RefnSmokeOffsetTwo", "RefinerySmokeOffsetTwo"), RefinerySmokeOffsetTwo);
+		if (!Edition::IsRA2()) {
+			RefinerySmokeOffsetThree = ini.Get_Offset(IniName, "RefinerySmokeOffsetThree", RefinerySmokeOffsetThree);
+			RefinerySmokeOffsetFour = ini.Get_Offset(IniName, "RefinerySmokeOffsetFour", RefinerySmokeOffsetFour);
+		}
 		IsNominal = ini.Get_Bool(IniName, "Nominal", IsNominal);
-		DontScore = ini.Get_Bool(IniName, "DontScore", DontScore);
-		DamageSelf = ini.Get_Bool(IniName, "DamageSelf", DamageSelf);
 		IsCloakable = ini.Get_Bool(IniName, "Cloakable", IsCloakable);
 		GapGenerator = ini.Get_Bool(IniName, "GapGenerator", GapGenerator);
 		GapRadiusInCells = static_cast<char>(ini.Get_Int(IniName, "GapRadiusInCells", GapRadiusInCells));
 		SuperGapRadiusInCells = static_cast<char>(ini.Get_Int(IniName, "SuperGapRadiusInCells", SuperGapRadiusInCells));
 		Teleporter = ini.Get_Bool(IniName, "Teleporter", Teleporter);
 		IsScanner = ini.Get_Bool(IniName, "Sensors", IsScanner);
-		IsGattling = ini.Get_Bool(IniName, "IsGattling", IsGattling);
-		WeaponStages = ini.Get_Int(IniName, "WeaponStages", WeaponStages);
-		RateUp = ini.Get_Int(IniName, "RateUp", RateUp);
-		RateDown = ini.Get_Int(IniName, "RateDown", RateDown);
-		if (IsGattling && WeaponStages > 1) {
-			for (int index = 0; index < WeaponStages; ++index) {
-				char key[8], elite_key[12];
-				sprintf(key, "Stage%d", index + 1);
-				sprintf(elite_key, "EliteStage%d", index + 1);
-				WeaponStage[index] = ini.Get_Int(IniName, key, WeaponStage[index]);
-				EliteStage[index] = ini.Get_Int(IniName, elite_key, EliteStage[index]);
-			}
-		}
 		PipScale = ini.Get_PipScaleType(IniName, "PipScale", PipScale);
-		PipsDrawForAll = ini.Get_Bool(IniName, "PipsDrawForAll", PipsDrawForAll);
-		LeptonMindControlOffset = ini.Get_Int(IniName, "LeptonMindControlOffset", LeptonMindControlOffset);
-		PixelSelectionBracketDelta = ini.Get_Int(IniName, "PixelSelectionBracketDelta", PixelSelectionBracketDelta);
 		PipWrap = ini.Get_Int(IniName, "PipWrap", PipWrap);
 		Prerequisite = ini.Get_BuildingType_List(ini, IniName, "Prerequisite", Prerequisite);
 		PrerequisiteOverride = ini.Get_BuildingType_List(ini, IniName, "PrerequisiteOverride", PrerequisiteOverride);
@@ -803,13 +836,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		DetectDisguiseRange = ini.Get_Int(IniName, "DetectDisguiseRange", DetectDisguiseRange);
 		BombSight = ini.Get_Int(IniName, "BombSight", BombSight);
 		LeadershipRating = ini.Get_Int(IniName, "LeadershipRating", LeadershipRating);
-		MindControlRingOffset = ini.Get_Int(IniName, "MindControlRingOffset", MindControlRingOffset);
-		BuildTimeMultiplier = ini.Get_Float(IniName, "BuildTimeMultiplier", BuildTimeMultiplier);
 		RevealToAll = ini.Get_Bool(IniName, "RevealToAll", RevealToAll);
-		Drainable = ini.Get_Bool(IniName, "Drainable", Drainable);
-		OpenTopped = ini.Get_Bool(IniName, "OpenTopped", OpenTopped);
-		ResourceGatherer = ini.Get_Bool(IniName, "ResourceGatherer", ResourceGatherer);
-		ResourceDestination = ini.Get_Bool(IniName, "ResourceDestination", ResourceDestination);
 		CanDisguise = ini.Get_Bool(IniName, "CanDisguise", CanDisguise);
 		PermaDisguise = ini.Get_Bool(IniName, "PermaDisguise", PermaDisguise);
 		DetectDisguise = ini.Get_Bool(IniName, "DetectDisguise", DetectDisguise);
@@ -818,27 +845,26 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		CanRetaliate = ini.Get_Bool(IniName, "CanRetaliate", CanRetaliate);
 		CanApproachTarget = ini.Get_Bool(IniName, "CanApproachTarget", CanApproachTarget);
 		CanRecalcApproachTarget = ini.Get_Bool(IniName, "CanRecalcApproachTarget", CanRecalcApproachTarget);
-		RequiresStolenThirdTech = ini.Get_Bool(IniName, "RequiresStolenThirdTech", RequiresStolenThirdTech);
 		RequiresStolenSovietTech = ini.Get_Bool(IniName, "RequiresStolenSovietTech", RequiresStolenSovietTech);
 		RequiresStolenAlliedTech = ini.Get_Bool(IniName, "RequiresStolenAlliedTech", RequiresStolenAlliedTech);
 		RequiredHouses = ini.Get_Owners(IniName, "RequiredHouses", RequiredHouses);
-		SecretHouses = ini.Get_Owners(IniName, "SecretHouses", SecretHouses);
 		ForbiddenHouses = ini.Get_Owners(IniName, "ForbiddenHouses", ForbiddenHouses);
 		Level = ini.Get_Int(IniName, "TechLevel", Level);
-		AirstrikeTeam = ini.Get_Int(IniName, "AirstrikeTeam", AirstrikeTeam);
-		EliteAirstrikeTeam = ini.Get_Int(IniName, "EliteAirstrikeTeam", AirstrikeTeam);
-		AirstrikeTeamType = TGet_Class(ini, IniName, "AirstrikeTeamType", AirstrikeTeamType);
-		EliteAirstrikeTeamType = TGet_Class(ini, IniName, "EliteAirstrikeTeamType", AirstrikeTeamType);
-		AirstrikeRechargeTime = ini.Get_Int(IniName, "AirstrikeRechargeTime", AirstrikeRechargeTime);
-		EliteAirstrikeRechargeTime = ini.Get_Int(IniName, "EliteAirstrikeRechargeTime", AirstrikeRechargeTime);
-		int maxspeed = ini.Get_Int(IniName, "Speed", -1);
-		if (maxspeed != -1) {
-			MaxSpeed = MPHType(_Scale_To_256(maxspeed));
+		if (!Edition::IsRA2()) {
+			AirstrikeTeam = ini.Get_Int(IniName, "AirstrikeTeam", AirstrikeTeam);
+			EliteAirstrikeTeam = ini.Get_Int(IniName, "EliteAirstrikeTeam", AirstrikeTeam);
+			AirstrikeTeamType = TGet_Class(ini, IniName, "AirstrikeTeamType", AirstrikeTeamType);
+			EliteAirstrikeTeamType = TGet_Class(ini, IniName, "EliteAirstrikeTeamType", AirstrikeTeamType);
+			AirstrikeRechargeTime = ini.Get_Int(IniName, "AirstrikeRechargeTime", AirstrikeRechargeTime);
+			EliteAirstrikeRechargeTime = ini.Get_Int(IniName, "EliteAirstrikeRechargeTime", AirstrikeRechargeTime);
 		}
+		MaxSpeed = ini.Get_MPHType(IniName, "Speed", MaxSpeed);
 		Cost = ini.Get_Int(IniName, "Cost", Cost);
 		Soylent = ini.Get_Int(IniName, "Soylent", Soylent);
 		UnloadingClass = TGet_Class(ini, IniName, "UnloadingClass", UnloadingClass);
-		DeployingAnim = TGet_Class(ini, IniName, "DeployingAnim", DeployingAnim);
+		if (!Edition::IsRA2()) {
+			DeployingAnim = TGet_Class(ini, IniName, "DeployingAnim", DeployingAnim);
+		}
 		InitialAmmo = ini.Get_Int(IniName, "InitialAmmo", InitialAmmo);
 		MaxAmmo = ini.Get_Int(IniName, "Ammo", MaxAmmo);
 		IFVMode = ini.Get_Int(IniName, "IFVMode", IFVMode);
@@ -846,7 +872,6 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		RadialFireSegments = ini.Get_Int(IniName, "RadialFireSegments", RadialFireSegments);
 		DeployFireWeapon = ini.Get_Int(IniName, "DeployFireWeapon", DeployFireWeapon);
 		DeployFire = ini.Get_Bool(IniName, "DeployFire", DeployFire);
-		DeployToLand = ini.Get_Bool(IniName, "DeployToLand", DeployToLand);
 		MobileFire = ini.Get_Bool(IniName, "MobileFire", MobileFire);
 		OpportunityFire = ini.Get_Bool(IniName, "OpportunityFire", OpportunityFire);
 		DistributedFire = ini.Get_Bool(IniName, "DistributedFire", DistributedFire);
@@ -855,12 +880,6 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		ReloadIncrement = ini.Get_Int(IniName, "ReloadIncrement", ReloadIncrement);
 		DamageReducesReadiness = ini.Get_Bool(IniName, "DamageReducesReadiness", DamageReducesReadiness);
 		ReadinessReductionMultiplier = ini.Get_Float(IniName, "ReadinessReductionMultiplier", ReadinessReductionMultiplier);
-		BerserkFriendly = ini.Get_Bool(IniName, "BerserkFriendly", BerserkFriendly);
-		SprayAttack = ini.Get_Bool(IniName, "SprayAttack", SprayAttack);
-		Pushy = ini.Get_Bool(IniName, "Pushy", Pushy);
-		Natural = ini.Get_Bool(IniName, "Natural", Natural);
-		Unnatural = ini.Get_Bool(IniName, "Unnatural", Unnatural);
-		CloseRange = ini.Get_Bool(IniName, "CloseRange", CloseRange);
 		PreventAttackMove = ini.Get_Bool(IniName, "PreventAttackMove", PreventAttackMove);
 		Reward = Points = ini.Get_Int(IniName, "Points", Points);
 		Risk = ini.Get_Int(IniName, "ThreatPosed", Risk);
@@ -889,19 +908,18 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		IsTargetLaser = ini.Get_Bool(IniName, "TargetLaser", IsTargetLaser);
 		IsHunterSeeker = ini.Get_Bool(IniName, "HunterSeeker", IsHunterSeeker);
 		IsCrusher = ini.Get_Bool(IniName, "Crusher", IsCrusher);
-		OmniCrusher = ini.Get_Bool(IniName, "OmniCrusher", OmniCrusher);
-		OmniCrushResistant = ini.Get_Bool(IniName, "OmniCrushResistant", OmniCrushResistant);
 		IsAutoCrush = ini.Get_Bool(IniName, "AutoCrush", IsAutoCrush);
 		ImmuneToRadiation = ini.Get_Bool(IniName, "ImmuneToRadiation", ImmuneToRadiation);
 		Underwater = ini.Get_Bool(IniName, "Underwater", Underwater);
-		BalloonHover = ini.Get_Bool(IniName, "BalloonHover", BalloonHover);
-		Slaved = ini.Get_Bool(IniName, "Slaved", Slaved);
-		Enslaves = TGet_Class(ini, IniName, "Enslaves", Enslaves);
-		SlaveRegenRate = ini.Get_Int(IniName, "SlaveRegenRate", SlaveRegenRate);
-		SlavesNumber = ini.Get_Int(IniName, "SlavesNumber", SlavesNumber);
-		SlaveReloadRate = ini.Get_Int(IniName, "SlaveReloadRate", SlaveReloadRate);
-		OpenTransportWeapon = ini.Get_Int(IniName, "OpenTransportWeapon", OpenTransportWeapon);
-		if (unsigned(OpenTransportWeapon) >= MAX_WEAPONS) OpenTransportWeapon = -1;
+		if (!Edition::IsRA2()) {
+			Slaved = ini.Get_Bool(IniName, "Slaved", Slaved);
+			Enslaves = TGet_Class(ini, IniName, "Enslaves", Enslaves);
+			SlaveRegenRate = ini.Get_Int(IniName, "SlaveRegenRate", SlaveRegenRate);
+			SlavesNumber = ini.Get_Int(IniName, "SlavesNumber", SlavesNumber);
+			SlaveReloadRate = ini.Get_Int(IniName, "SlaveReloadRate", SlaveReloadRate);
+			OpenTransportWeapon = ini.Get_Int(IniName, "OpenTransportWeapon", OpenTransportWeapon);
+			if (unsigned(OpenTransportWeapon) >= MAX_WEAPONS) OpenTransportWeapon = -1;
+		}
 		Spawned = ini.Get_Bool(IniName, "Spawned", Spawned);
 		Spawns = TGet_Class(ini, IniName, "Spawns", Spawns);
 		SpawnRegenRate = ini.Get_Int(IniName, "SpawnRegenRate", SpawnRegenRate);
@@ -912,15 +930,15 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		Warpable = ini.Get_Bool(IniName, "Warpable", Warpable);
 		Parasiteable = ini.Get_Bool(IniName, "Parasiteable", Parasiteable);
 		ImmuneToPsionics = ini.Get_Bool(IniName, "ImmuneToPsionics", ImmuneToPsionics);
-		ImmuneToPsionicWeapons = ini.Get_Bool(IniName, "ImmuneToPsionicWeapons", ImmuneToPsionicWeapons);
+		// GAME.EXE uses the same immunity for control and psychic damage.
+		ImmuneToPsionicWeapons = Edition::IsRA2() ? ImmuneToPsionics
+			: ini.Get_Bool(IniName, "ImmuneToPsionicWeapons", ImmuneToPsionicWeapons);
 		ConsideredAircraft = ini.Get_Bool(IniName, "ConsideredAircraft", ConsideredAircraft);
-		Bunkerable = ini.Get_Bool(IniName, "Bunkerable", Bunkerable);
 		Organic = ini.Get_Bool(IniName, "Organic", Organic);
-		ImmuneToPoison = ini.Get_Bool(IniName, "ImmuneToPoison", ImmuneToPoison);
 		SuppressionThreshold = ini.Get_Int(IniName, "SuppressionThreshold", SuppressionThreshold);
 		NoShadow = ini.Get_Bool(IniName, "NoShadow", NoShadow);
 		JumpjetTurnRate = ini.Get_Int(IniName, "JumpjetTurnRate", JumpjetTurnRate);
-		JumpjetSpeed = ini.Get_Int(IniName, "JumpjetSpeed", JumpjetSpeed);
+		JumpjetSpeed = ini.Get_Gameplay_Int(IniName, "JumpjetSpeed", JumpjetSpeed);
 		JumpjetClimb = ini.Get_Float(IniName, "JumpjetClimb", JumpjetClimb);
 		JumpjetCrash = ini.Get_Float(IniName, "JumpjetCrash", JumpjetCrash);
 		JumpjetHeight = ini.Get_Int(IniName, "JumpjetHeight", JumpjetHeight);
@@ -959,7 +977,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		TargetDistanceCoefficient = ini.Get_Float(IniName, "TargetDistanceCoefficient", TargetDistanceCoefficient == 0 ? Rule->TargetDistanceCoefficientDefault : TargetDistanceCoefficient);
 		SpecialThreatValue = ini.Get_Float(IniName, "SpecialThreatValue", SpecialThreatValue);
 		IsSelectableCombatant = ini.Get_Bool(IniName, "IsSelectableCombatant", IsSelectableCombatant);
-		UseBuffer = ArtINI.Get_Bool(IniName, "UseBuffer", UseBuffer);
+		if (!Edition::IsRA2()) {
+			UseBuffer = ArtINI.Get_Bool(IniName, "UseBuffer", UseBuffer);
+		}
 		IsLeader = false;
 		if (Weapons[0].Weapon != NULL && Weapons[0].Weapon->Attack > 0) {
 			IsLeader = true;
@@ -1045,7 +1065,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 			AlternativeFLH[index] = ArtINI.Get_Point(GraphicName, key, Weapons[0].FireFLH);
 		}
 		TurretNotExportedOnGround = ArtINI.Get_Bool(GraphicName, "TurretNotExportedOnGround", TurretNotExportedOnGround);
-		SecondSpawnOffset = ArtINI.Get_Point(GraphicName, "SecondSpawnOffset", SecondSpawnOffset);
+		if (!Edition::IsRA2()) {
+			SecondSpawnOffset = ArtINI.Get_Point(GraphicName, "SecondSpawnOffset", SecondSpawnOffset);
+		}
 		MZone = ini.Get_MZoneType(IniName, "MovementZone", MZone);
 		IsSubterranean = MZone == MZONE_SUBTERANNEAN;
 

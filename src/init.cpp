@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
+#include "resources/ra2_shell.h"
 #include "d2d_display.h"
 #include "display_viewport.h"
 #include "windlg.h"
@@ -189,23 +191,6 @@
 extern int VideoModeWidth;
 extern int VideoModeHeight;
 
-// FUNCTION: GAMEMD 0x0052B9B0
-void __fastcall Show_Title_Movie(HWND dialog)
-{
-	HWND control = GetDlgItem(dialog, IDC_TITLE_MOVIE);
-	if (control) {
-		int x = (VideoModeWidth <= 800) ? 0 : (VideoModeWidth - 800) / 2;
-		int y = (VideoModeHeight <= 600) ? 0 : (VideoModeHeight - 600) / 2;
-		SetWindowPos(control, NULL, x, y, -1, -1, SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW);
-		SendMessage(control, OD_LOOPMOVIE, TRUE, 0);
-		if (VideoModeWidth == 640) {
-			SendMessage(control, OD_PLAYMOVIE, 0, (LPARAM)"Ra2ts_s");
-		} else {
-			SendMessage(control, OD_PLAYMOVIE, 0, (LPARAM)"Ra2ts_l");
-		}
-	}
-}
-
 void __cdecl DebugString(char const * format, ...);
 extern unsigned char DAT_00A8E960;
 void __fastcall Darken_Surface(Surface * surface, bool update);
@@ -303,7 +288,7 @@ int Init_Game(int, char *[])
 		return -1;
 	}
 	DebugStringNoPrefix(" ...OK\n");
-	Play_Movie("EA_WWLOGO", THEME_NONE, true, true, true, false);
+	if (!Edition::IsRA2()) Play_Movie("EA_WWLOGO", THEME_NONE, true, true, true, false);
 	Draw_Loading_Screen();
 	DebugString("Init Campaigns\n");
 	Init_Campaigns();
@@ -325,43 +310,43 @@ int Init_Game(int, char *[])
 	}
 	LogicalSurface = HiddenSurface;
 
-	DebugString("Reading SOUNDMD.INI\n");
-	CCFileClass voc_file("SOUNDMD.INI");
+	DebugString("Reading SOUND definitions\n");
+	CCFileClass voc_file(Edition::Select("SOUND.INI", "SOUNDMD.INI"));
 	if (!voc_file.Require()) {
-		DebugString("Failed to find SOUNDMD.INI!\n");
+		DebugString("Failed to find SOUND definitions!\n");
 		return -1;
 	}
 	CCINIClass voc_ini;
 	if (!voc_ini.Load(voc_file, false, false)) {
-		DebugString("Failed to load SOUNDMD.INI!\n");
+		DebugString("Failed to load SOUND definitions!\n");
 		return -1;
 	}
 	Free_Vocs();
 	Init_Vocs(voc_ini);
 
-	DebugString("Reading EVAMD.INI\n");
-	CCFileClass eva_file("EVAMD.INI");
+	DebugString("Reading EVA definitions\n");
+	CCFileClass eva_file(Edition::Select("EVA.INI", "EVAMD.INI"));
 	if (!eva_file.Require()) {
-		DebugString("Failed to find EVAMD.INI!\n");
+		DebugString("Failed to find EVA definitions!\n");
 		return -1;
 	}
 	CCINIClass eva_ini;
 	if (!eva_ini.Load(eva_file, false, false)) {
-		DebugString("Failed to load EVAMD.INI!\n");
+		DebugString("Failed to load EVA definitions!\n");
 		return -1;
 	}
 	Speech_Free_All();
 	Init_Vox_List(eva_ini);
 
-	DebugString("Reading THEMEMD.INI\n");
-	CCFileClass theme_file("THEMEMD.INI");
+	DebugString("Reading THEME definitions\n");
+	CCFileClass theme_file(Edition::Select("THEME.INI", "THEMEMD.INI"));
 	if (!theme_file.Require()) {
-		DebugString("Failed to find THEMEMD.INI!\n");
+		DebugString("Failed to find THEME definitions!\n");
 		return -1;
 	}
 	CCINIClass theme_ini;
 	if (!theme_ini.Load(theme_file, false, false)) {
-		DebugString("Failed to load THEMEMD.INI!\n");
+		DebugString("Failed to load THEME definitions!\n");
 		return -1;
 	}
 	Theme.Free_Themes();
@@ -377,15 +362,17 @@ int Init_Game(int, char *[])
 		DebugString("Failed to initialize Rules!\n");
 		return -1;
 	}
-	Rule->Do_AnimTypes(*RuleINI);
-	for (int anim = 0; anim < AnimTypes.Count(); ++anim) {
-		AnimTypeClass *type = AnimTypes[anim];
-		type->Read_INI(ArtINI);
-	}
-	Rule->Do_BuildingTypes(*RuleINI);
-	for (int building = 0; building < BuildingTypes.Count(); ++building) {
-		BuildingTypeClass *type = BuildingTypes[building];
-		type->Read_INI(*RuleINI);
+	if (!Edition::IsRA2()) {
+		Rule->Do_AnimTypes(*RuleINI);
+		for (int anim = 0; anim < AnimTypes.Count(); ++anim) {
+			AnimTypeClass *type = AnimTypes[anim];
+			type->Read_INI(ArtINI);
+		}
+		Rule->Do_BuildingTypes(*RuleINI);
+		for (int building = 0; building < BuildingTypes.Count(); ++building) {
+			BuildingTypeClass *type = BuildingTypes[building];
+			type->Read_INI(*RuleINI);
+		}
 	}
 #ifndef RA2_GAME_TESTS
 	while (AudioGetTime() < TitlePageEndTime) Sleep(1);
@@ -420,12 +407,14 @@ int Init_Game(int, char *[])
 void Play_First_Run_Intro(void)
 {
 #ifdef RA2_GAME_TESTS
-	if (GameTest::FullMovies) {
+	const bool first_run = GameTest::FullMovies;
 #else
-	if (Special.IsFromInstall) {
+	const bool first_run = Special.IsFromInstall;
 #endif
-		Play_Movie("A00_F00E", THEME_NONE, true, true, true, false);
-	}
+	// Only the original game's first-run sequence can disable skipping.
+	const bool lock_intro = Edition::IsRA2() && first_run && !Special.IsEscapeMovies;
+	if (Edition::IsRA2()) Play_Movie("WESTLOGO", THEME_NONE, true, true, true, lock_intro);
+	if (first_run) Play_Movie("A00_F00E", THEME_NONE, !Edition::IsRA2(), true, true, lock_intro);
 	Darken_Surface(NULL, true);
 	Call_Back();
 }
@@ -440,20 +429,18 @@ void Init_Campaigns(void)
 {
 	bool found = false;
 	WIN32_FIND_DATA fd;
-	HANDLE handle = FindFirstFile("BATTLEMD*.INI", &fd);
+	HANDLE handle = FindFirstFile(Edition::Select("BATTLE*.INI", "BATTLEMD*.INI"), &fd);
 
 	while (handle != INVALID_HANDLE_VALUE) {
-		if ((fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_TEMPORARY)) == false) {
-			const char * name = &fd.cAlternateFileName[0];
-			if (strlen(name) == 0) {
-				name = &fd.cFileName[0];
-			}
-
+		const bool expansion = _strnicmp(fd.cFileName, "BATTLEMD", 8) == 0;
+		if ((!Edition::IsRA2() || !expansion) &&
+			!(fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY))) {
+			const char *name = fd.cFileName;
 			CCFileClass file(name);
 			CCINIClass * ini = new CCINIClass;
 			ini->Load(file, false, false);
 
-			if (stricmp(name, "BATTLEMD.INI") == 0) {
+			if (stricmp(name, Edition::Select("BATTLE.INI", "BATTLEMD.INI")) == 0) {
 				found = true;
 			}
 
@@ -471,7 +458,7 @@ void Init_Campaigns(void)
 	}
 
 	if (!found) {
-		CCFileClass file("BATTLEMD.INI");
+		CCFileClass file(Edition::Select("BATTLE.INI", "BATTLEMD.INI"));
 		CCINIClass * ini = new CCINIClass;
 
 		if (ini != NULL) {
@@ -491,20 +478,18 @@ bool Init_Rules(void)
 
 	bool found = false;
 	WIN32_FIND_DATA fd;
-	HANDLE handle = FindFirstFile("RULEMD*.INI", &fd);
+	HANDLE handle = FindFirstFile(Edition::Select("RULE*.INI", "RULEMD*.INI"), &fd);
 
 	while (handle != INVALID_HANDLE_VALUE) {
-		if ((fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
-			const char * name = &fd.cAlternateFileName[0];
-			if (*name == '\0') {
-				name = &fd.cFileName[0];
-			}
-
+		const bool expansion = _strnicmp(fd.cFileName, "RULEMD", 6) == 0 || _strnicmp(fd.cFileName, "RULESMD", 7) == 0;
+		if ((!Edition::IsRA2() || !expansion) &&
+			!(fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY))) {
+			const char *name = fd.cFileName;
 			CCFileClass file(name);
 			CCINIClass * rule = new CCINIClass;
 			rule->Load(file, false, false);
 
-			if (stricmp(name, "RULESMD.INI") == 0) {
+			if (stricmp(name, Edition::Select("RULES.INI", "RULESMD.INI")) == 0) {
 				found = true;
 				Rules.Add_Head(rule);
 			} else {
@@ -522,7 +507,7 @@ bool Init_Rules(void)
 	}
 
 	if (!found) {
-		CCFileClass file("RULESMD.INI");
+		CCFileClass file(Edition::Select("RULES.INI", "RULESMD.INI"));
 		if (!file.Require()) return false;
 		CCINIClass * rule = new CCINIClass;
 		if (!rule->Load(file, false, false)) {
@@ -536,9 +521,9 @@ bool Init_Rules(void)
 		return false;
 	}
 
-	CCFileClass art_file("ARTMD.INI");
+	CCFileClass art_file(Edition::Select("ART.INI", "ARTMD.INI"));
 	if (!art_file.Require() || !ArtINI.Load(art_file, false, false)) {
-		DebugString("Failed to load ARTMD.INI!\n");
+		DebugString("Failed to load ART definitions!\n");
 		return false;
 	}
 
@@ -592,7 +577,7 @@ bool Init_Rules(void)
 		}
 	}
 
-	CCFileClass ai_file("AIMD.INI");
+	CCFileClass ai_file(Edition::Select("AI.INI", "AIMD.INI"));
 	AIINI.Load(ai_file, true, false);
 
 	return true;
@@ -888,12 +873,11 @@ namespace OwnerDraw {
 }
 
 BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-int Main_Menu(unsigned int timeout);
+int Main_Menu(unsigned int timeout, OwnerDraw::TitleMovie &title);
 bool Start_Network_Session(void);
 int __fastcall Wonline_Main(bool returning);
 void Load_Side_Animation_Art(void);
 void Free_Side_Animation_Art(void);
-int __fastcall Dialog_Box(int resource, DLGPROC proc, bool focus);
 void __fastcall Set_Address_Protocol(int value);
 bool Skirmish_Mode_Dialog(void);
 void __fastcall Set_Chat_Auto_Reply(bool enabled, wchar_t const * text);
@@ -941,10 +925,11 @@ static CampaignType Choose_Campaign(void)
 			if (GetTickCount() - test_start > 650) {
 				GameTest::Capture(L"campaign-select.png");
 				if (UseCampaignList) {
-					SendDlgItemMessage(dialog, IDC_LIST, LB_SETCURSEL, GameTest::Soviet ? 1 : 0, 0);
+					SendDlgItemMessage(dialog, IDC_LIST, LB_SETCURSEL, GameTest::Tutorial ? 2 : GameTest::Soviet ? 1 : 0, 0);
 					GameTest::Click_Control(IDC_CAMPAIGN_LOAD);
 				} else {
-					GameTest::Click_Control(GameTest::Soviet ? IDC_CAMPAIGN_SOVIET : IDC_CAMPAIGN_ALLIED);
+					GameTest::Click_Control(GameTest::Tutorial ? IDC_CAMPAIGN_BOOT_CAMP :
+						GameTest::Soviet ? IDC_CAMPAIGN_SOVIET : IDC_CAMPAIGN_ALLIED);
 				}
 				if (!pick.Done) break;
 			}
@@ -970,6 +955,7 @@ static CampaignType Choose_Campaign(void)
 // FUNCTION: GAMEMD 0x0052D9A0
 bool Select_Game(bool )
 {
+	OwnerDraw::TitleMovie title;
 	bool gameloaded;
 	int selection;
 	bool process;
@@ -1050,7 +1036,7 @@ restart:
 			}
 
 			if (selection == SEL_NONE && !Debug_ForceScenario) {
-				selection = Main_Menu(ATTRACT_MODE_TIMEOUT);
+				selection = Main_Menu(ATTRACT_MODE_TIMEOUT, title);
 			}
 
 			if (Debug_ForceScenario) {
@@ -1061,6 +1047,9 @@ restart:
 				Theme.Play_Song(Theme.From_Name("INTRO"));
 			}
 
+			// These two submenus share the main screen's running movie.
+			// Other screens cover it and can stay open indefinitely.
+			if (selection != SEL_SINGLE_PLAYER && selection != SEL_EXTRAS) title.Suspend();
 			Call_Back();
 
 			switch (selection) {
@@ -1084,7 +1073,7 @@ restart:
 
 				case SEL_SINGLE_PLAYER:
 					Game::ObserverMode = false;
-					selection = Dialog_Box(IDD_SINGLE_PLAYER, Single_Player_Dialog_Proc, true);
+					selection = Dialog_Box(IDD_SINGLE_PLAYER, Single_Player_Dialog_Proc, &title);
 					break;
 
 				case SEL_INTERNET:
@@ -1100,7 +1089,7 @@ restart:
 					break;
 
 				case SEL_EXTRAS:
-					selection = Dialog_Box(IDD_MOVIES_AND_CREDITS, Extras_Dialog_Proc, true);
+					selection = Dialog_Box(IDD_MOVIES_AND_CREDITS, Extras_Dialog_Proc, &title);
 					break;
 
 				case SEL_OPTIONS:
@@ -1110,13 +1099,13 @@ restart:
 
 				case SEL_CONFIRM_EXIT: {
 					wchar_t const * text = StringTable::LoadString("GUI:ExitAreYouSure", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C6);
-					wchar_t const * ok = StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C7);
+					wchar_t const * ok = StringTable::LoadString(Edition::Select("GUI:Ok", "TXT_OK"), NULL, __FILE__, __LINE__);
 					wchar_t const * cancel = StringTable::LoadString("GUI:Cancel", NULL, "D:\\ra2mdpost\\Init.CPP", 0x9C8);
 					if (WWMessageBox().Process(text, ok, cancel, NULL) == 0) {
 						selection = SEL_EXIT;
 						Options.Save_Settings();
 					} else {
-						Darken_Surface(NULL, false);
+						Darken_Surface(NULL, Edition::IsRA2());
 						selection = SEL_NONE;
 					}
 					break;
@@ -1124,12 +1113,12 @@ restart:
 
 				case SEL_SNEAK_PEEKS:
 					selection = SEL_EXTRAS;
-					Play_Movie("RENEGADE.BIK", THEME_NONE, true, true, true, false);
+					Play_Movie(Edition::Select("EMPRTRLR.BIK", "RENEGADE.BIK"), THEME_NONE, true, true, true, false);
 					Darken_Surface(NULL, true);
 					break;
 
 				case SEL_PLAY_MOVIES: {
-					MovieUnlockableInfo * movie = (MovieUnlockableInfo *)Dialog_Box(IDD_MOVIE_LIST, Movie_List_Dialog_Proc, true);
+					MovieUnlockableInfo * movie = (MovieUnlockableInfo *)Dialog_Box(IDD_MOVIE_LIST, Movie_List_Dialog_Proc, nullptr);
 					if (movie != (MovieUnlockableInfo *)-1 && movie != NULL) {
 						if (CD().Force_Available((DiskID)movie->DiskRequired)) {
 							Play_Movie(movie->Filename, THEME_NONE, true, true, true, false);
@@ -1398,7 +1387,7 @@ restart:
 	}
 
 #ifdef RA2_LAN_TESTS
-	if (Session.Type != GAME_SKIRMISH || !GameTest::Prepare_Lan()) return false;
+	if (!GameTest::Prepare_Lan()) return false;
 #endif
 	if (Session.Type == GAME_INTERNET) {
 		Set_Chat_Auto_Reply(true, StringTable::LoadString("TXT_AWAY_LOADING", NULL, "D:\\ra2mdpost\\Init.CPP", 0xBB1));
@@ -1786,7 +1775,7 @@ bool Start_Network_Session(void)
 		Session.RotatePortBase = false;
 	}
 
-	RawFileClass file("RA2MD.INI");
+	RawFileClass file(Edition::ConfigFile());
 	ConfigINI.Put_Int("MultiPlayer", "PortBase", Session.PortBase, 0);
 	ConfigINI.Put_Int("MultiPlayer", "PortPool", FirewallHelper.Port, 0);
 	ConfigINI.Save(file, false);
@@ -1834,6 +1823,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 			continue;
 		}
 		char * string = strupr(argv[index]);
+		if (!strcmp(string, "-RA2") || !strcmp(string, "-YR")) continue;
 
 		if (stricmp("-jabber", string) == 0) {
 			Set_Jabber_Option(1);
@@ -2054,7 +2044,8 @@ bool Init_Expansion_Files(void)
 
 	handle = FindFirstFile("ECACHE*.MIX", &ff);
 	while (handle != INVALID_HANDLE_VALUE) {
-		if ((ff.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
+		if ((!Edition::IsRA2() || _strnicmp(ff.cFileName, "ECACHEMD", 8)) &&
+			(ff.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
 			ptr = new MFCD(ff.cFileName, &FastKey);
 			if (ptr != NULL) {
 				ExpandMix.Add(ptr);
@@ -2071,7 +2062,8 @@ bool Init_Expansion_Files(void)
 
 	handle = FindFirstFile("ELOCAL*.MIX", &ff);
 	while (handle != INVALID_HANDLE_VALUE) {
-		if ((ff.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
+		if ((!Edition::IsRA2() || _strnicmp(ff.cFileName, "ELOCALMD", 8)) &&
+			(ff.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY)) == 0) {
 			ptr = new MFCD(ff.cFileName, &FastKey);
 			if (ptr != NULL) {
 				ExpandMix.Add(ptr);
@@ -2106,7 +2098,7 @@ bool Init_Bootstrap_Mixfiles(void)
 	CD::Set_Required_Disk(DISK_LOCAL);
 
 	for (index = 99; index >= 0; index--) {
-		sprintf(name, "EXPANDMD%02d.MIX", index);
+		sprintf(name, Edition::Select("EXPAND%02d.MIX", "EXPANDMD%02d.MIX"), index);
 		if (RawFileClass(name).Is_Available()) {
 			expand = new MFCD(name, &FastKey);
 			if (expand != NULL) {
@@ -2116,9 +2108,11 @@ bool Init_Bootstrap_Mixfiles(void)
 		}
 	}
 
-	GameMDMix = MFCD::Open_Required("RA2MD.MIX", &FastKey);
-	if (GameMDMix == NULL) {
-		return(false);
+	if (!Edition::IsRA2()) {
+		GameMDMix = MFCD::Open_Required("RA2MD.MIX", &FastKey);
+		if (GameMDMix == NULL) {
+			return(false);
+		}
 	}
 	GameMix = MFCD::Open_Required("RA2.MIX", &FastKey);
 	if (GameMix == NULL) {
@@ -2126,11 +2120,12 @@ bool Init_Bootstrap_Mixfiles(void)
 	}
 
 	DebugStringNoPrefix(" CACHE.MIX");
-	CacheMDMix = MFCD::Open_Required("CACHEMD.MIX", &FastKey);
-	if ((CacheMDMix == NULL) || (MFCD::Cache("CACHEMD.MIX") == false)) {
-		return(false);
+	if (!Edition::IsRA2()) {
+		CacheMDMix = MFCD::Open_Required("CACHEMD.MIX", &FastKey);
+		if ((CacheMDMix == NULL) || (MFCD::Cache("CACHEMD.MIX") == false)) {
+			return(false);
+		}
 	}
-
 	DebugStringNoPrefix(" CACHE.MIX");
 	CacheMix = MFCD::Open_Required("CACHE.MIX", &FastKey);
 	if ((CacheMix == NULL) || (MFCD::Cache("CACHE.MIX") == false)) {
@@ -2138,9 +2133,11 @@ bool Init_Bootstrap_Mixfiles(void)
 	}
 
 	DebugStringNoPrefix(" CACHE.MIX");
-	LocalMDMix = MFCD::Open_Required("LOCALMD.MIX", &FastKey);
-	if (LocalMDMix == NULL) {
-		return(false);
+	if (!Edition::IsRA2()) {
+		LocalMDMix = MFCD::Open_Required("LOCALMD.MIX", &FastKey);
+		if (LocalMDMix == NULL) {
+			return(false);
+		}
 	}
 	LocalMix = MFCD::Open_Required("LOCAL.MIX", &FastKey);
 	if (LocalMix == NULL) {
@@ -2163,7 +2160,7 @@ extern MFCD * IsoGenericMix;
 extern MFCD * MapsMDMix;
 extern MFCD * MapsMix;
 extern MFCD * MultiMDMix;
-extern MFCD * DAT_0087E738;
+extern MFCD * MultiMix;
 extern MFCD * MoviesMix;
 extern DynamicVectorClass<MFCD *> ExpandMapsMix;
 extern DynamicVectorClass<MFCD *> MoviesMixLocal;
@@ -2176,12 +2173,18 @@ ConvertClass * FileSystem::GRFXTXT_Convert;
 
 // A wildcard is only for discovery. Keep the actual path so archives
 // in MIXFILES or on an explicitly configured media path can be reopened.
-static void Open_Archive_Set(char const *pattern, MFCD *&first, DynamicVectorClass<MFCD *> &more)
+static void Open_Archive_Set(char const *pattern, MFCD *&first, DynamicVectorClass<MFCD *> &more,
+	char const *exclude_prefix = nullptr)
 {
 	char path[MAX_PATH];
 	strcpy_s(path, pattern);
 	if (!CDFileClass::Find_First_File(path)) return;
 	do {
+		if (exclude_prefix) {
+			char stem[_MAX_FNAME];
+			if (_splitpath_s(path, nullptr, 0, nullptr, 0, stem, sizeof(stem), nullptr, 0) ||
+				_strnicmp(stem, exclude_prefix, strlen(exclude_prefix)) == 0) continue;
+		}
 		auto *archive = new MFCD(path, &FastKey);
 		if (!archive->Is_Valid_Archive()) delete archive;
 		else if (!first) first = archive;
@@ -2196,65 +2199,73 @@ bool Init_Secondary_Mixfiles(void)
 	char name[_MAX_PATH];
 	int cd;
 
-	ConquerMDMix = MFCD::Open_Required("CONQMD.MIX", &FastKey);
-	DebugStringNoPrefix(" CONQMD.MIX");
-	if (ConquerMDMix == NULL) return false;
+	if (!Edition::IsRA2()) {
+		ConquerMDMix = MFCD::Open_Required("CONQMD.MIX", &FastKey);
+		DebugStringNoPrefix(" CONQMD.MIX");
+		if (ConquerMDMix == NULL) return false;
 
-	if (GenericMDMix != NULL) {
-		delete GenericMDMix;
+		if (GenericMDMix != NULL) {
+			delete GenericMDMix;
+		}
+		MFCD * mix = new MFCD("GENERMD.MIX", &FastKey);
+		GenericMDMix = mix;
+		mix->Cache();
+		if (GenericMix != NULL) {
+			delete GenericMix;
+		}
+		GenericMix = new MFCD("GENERIC.MIX", &FastKey);
+		GenericMix->Cache();
+		if (IsoGenericMDMix != NULL) {
+			delete IsoGenericMDMix;
+		}
+		IsoGenericMDMix = new MFCD("ISOGENMD.MIX", &FastKey);
+		if (IsoGenericMix != NULL) {
+			delete IsoGenericMix;
+		}
+		IsoGenericMix = new MFCD("ISOGEN.MIX", &FastKey);
 	}
-	MFCD * mix = new MFCD("GENERMD.MIX", &FastKey);
-	GenericMDMix = mix;
-	mix->Cache();
-	if (GenericMix != NULL) {
-		delete GenericMix;
-	}
-	GenericMix = new MFCD("GENERIC.MIX", &FastKey);
-	GenericMix->Cache();
-	if (IsoGenericMDMix != NULL) {
-		delete IsoGenericMDMix;
-	}
-	IsoGenericMDMix = new MFCD("ISOGENMD.MIX", &FastKey);
-	if (IsoGenericMix != NULL) {
-		delete IsoGenericMix;
-	}
-	IsoGenericMix = new MFCD("ISOGEN.MIX", &FastKey);
-
 	ConquerMix = MFCD::Open_Required("CONQUER.MIX", &FastKey);
 	DebugStringNoPrefix(" CONQUER.MIX");
 	if (ConquerMix == NULL) return false;
-	CameoMDMix = MFCD::Open_Required("CAMEOMD.MIX", &FastKey);
-	DebugStringNoPrefix(" CAMEOMD.MIX");
-	if (CameoMDMix == NULL) return false;
+	if (!Edition::IsRA2()) {
+		CameoMDMix = MFCD::Open_Required("CAMEOMD.MIX", &FastKey);
+		DebugStringNoPrefix(" CAMEOMD.MIX");
+		if (CameoMDMix == NULL) return false;
+	}
 	CameoMix = MFCD::Open_Required("CAMEO.MIX", &FastKey);
 	DebugStringNoPrefix(" CAMEO.MIX");
 	if (CameoMix == NULL) return false;
 
 	cd = CD::Is_Override_Swap() ? 0 : CD::Get_Current_Disk(TIMER_SECOND) + 1;
-	if (CD::Is_Override_Swap() == true) {
-		Open_Archive_Set("MAPSMD*.MIX", MapsMDMix, ExpandMapsMix);
-		if (!MapsMDMix) Open_Archive_Set("MIXFILES\\MAPSMD*.MIX", MapsMDMix, ExpandMapsMix);
-		Open_Archive_Set("MAPS??.MIX", MapsMix, ExpandMapsMix);
+	if (CD::Is_Override_Swap()) {
+		if (!Edition::IsRA2()) {
+			Open_Archive_Set("MAPSMD*.MIX", MapsMDMix, ExpandMapsMix);
+			if (!MapsMDMix) Open_Archive_Set("MIXFILES\\MAPSMD*.MIX", MapsMDMix, ExpandMapsMix);
+		}
+		// MAPS*.MIX also matches the expansion's campaign archive.
+		Open_Archive_Set("MAPS*.MIX", MapsMix, ExpandMapsMix, "MAPSMD");
+		if (!MapsMix) Open_Archive_Set("MIXFILES\\MAPS*.MIX", MapsMix, ExpandMapsMix, "MAPSMD");
 	} else {
-		sprintf(name, "MAPSMD%02d.MIX", cd);
-		if (CCFileClass(name).Is_Available()) {
-			MapsMDMix = new MFCD(name, &FastKey);
+		if (!Edition::IsRA2()) {
+			sprintf(name, "MAPSMD%02d.MIX", cd);
+			if (CCFileClass(name).Is_Available()) MapsMDMix = new MFCD(name, &FastKey);
 		}
-		DebugStringNoPrefix(" %s", name);
 		sprintf(name, "MAPS%02d.MIX", cd);
-		if (CCFileClass(name).Is_Available()) {
-			MapsMix = new MFCD(name, &FastKey);
-		}
-		DebugStringNoPrefix(" %s", name);
+		if (CCFileClass(name).Is_Available()) MapsMix = new MFCD(name, &FastKey);
 	}
-	if (!MapsMDMix) MapsMDMix = MFCD::Open_Required("MAPSMD03.MIX", &FastKey);
-	if (!MapsMDMix) return false;
+	if (Edition::IsRA2()) {
+		if (!MapsMix) MapsMix = MFCD::Open_Required("MAPS01.MIX", &FastKey);
+		if (!MapsMix) return false;
+		MultiMix = MFCD::Open_Required("MULTI.MIX", &FastKey);
+		if (!MultiMix) return false;
+	} else {
+		if (!MapsMDMix) MapsMDMix = MFCD::Open_Required("MAPSMD03.MIX", &FastKey);
+		if (!MapsMDMix) return false;
+		MultiMDMix = MFCD::Open_Required("MULTIMD.MIX", &FastKey);
+		if (!MultiMDMix) return false;
+	}
 
-	MultiMDMix = MFCD::Open_Required("MULTIMD.MIX", &FastKey);
-	DebugStringNoPrefix(" MULTIMD.MIX");
-	if (MultiMDMix == NULL) return false;
-
-	if (CCFileClass("THEMEMD.MIX").Is_Available()) {
+	if (!Edition::IsRA2() && CCFileClass("THEMEMD.MIX").Is_Available()) {
 		DebugString("     Initializing ThemesMD.MIX\n");
 		ScoresMix = new MFCD("THEMEMD.MIX", &FastKey);
 	} else if (CCFileClass("THEME.MIX").Is_Available()) {
@@ -2266,13 +2277,15 @@ bool Init_Secondary_Mixfiles(void)
 	Theme.Scan();
 
 	if (CD::Is_Override_Swap() == true) {
-		Open_Archive_Set("MOVMD*.MIX", MoviesMix, MoviesMixLocal);
-		if (!MoviesMix) Open_Archive_Set("MIXFILES\\MOVMD*.MIX", MoviesMix, MoviesMixLocal);
+		if (!Edition::IsRA2()) {
+			Open_Archive_Set("MOVMD*.MIX", MoviesMix, MoviesMixLocal);
+			if (!MoviesMix) Open_Archive_Set("MIXFILES\\MOVMD*.MIX", MoviesMix, MoviesMixLocal);
+		}
 		Open_Archive_Set("MOVIES*.MIX", MoviesMix, MoviesMixLocal);
 		if (!MoviesMix) Open_Archive_Set("MIXFILES\\MOVIES*.MIX", MoviesMix, MoviesMixLocal);
 	} else {
 		sprintf(name, "MOVMD%02d.MIX", cd);
-		if (CCFileClass(name).Is_Available()) {
+		if (!Edition::IsRA2() && CCFileClass(name).Is_Available()) {
 			MoviesMix = new MFCD(name, &FastKey);
 		} else {
 			sprintf(name, "MOVIES%02d.MIX", cd);
@@ -2333,13 +2346,13 @@ static bool Init_One_Time_Systems(void)
 
 static ShapeSet const * Load_Mouse_Shapes(bool & allocated)
 {
-	return static_cast<ShapeSet const *>(FileSystem::LoadWholeFileEx("MOUSE.SHA", allocated));
+	return static_cast<ShapeSet const *>(FileSystem::LoadWholeFileEx(Edition::Select("MOUSE.SHP", "MOUSE.SHA"), allocated));
 }
 
 // FUNCTION: GAMEMD 0x005312A0
 void Draw_Loading_Screen(void)
 {
-	CCFileClass file("GLSMD.PAL");
+	CCFileClass file(Edition::Select("GLS.PAL", "GLSMD.PAL"));
 	PaletteClass * pal = NULL;
 	SHPStruct * shp = NULL;
 	ConvertClass * convert = NULL;
@@ -2356,7 +2369,7 @@ void Draw_Loading_Screen(void)
 			}
 			convert = new ConvertClass(*pal, GamePalette, *VisibleSurface, 1, false);
 			if (convert != NULL) {
-				shp = (SHPStruct *)FileSystem::LoadFile(VideoModeWidth == 640 ? "GLSSMD.SHP" : "GLSLMD.SHP", false);
+				shp = (SHPStruct *)FileSystem::LoadFile((Edition::IsRA2() ? RA2Shell::Layout(VideoModeWidth, VideoModeHeight).Small() : VideoModeWidth == 640) ? Edition::Select("GLSS.SHP", "GLSSMD.SHP") : Edition::Select("GLSL.SHP", "GLSLMD.SHP"), false);
 			}
 		}
 	}
@@ -2371,15 +2384,15 @@ void Draw_Loading_Screen(void)
 	wchar_t const * text = StringTable::LoadString("TXT_COPYRIGHT", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1342);
 	BitFont * font = Font_From_TPF(TPF_TEXT);
 	textpt.X = 0;
-	textpt.Y = bounds.Height - 40;
+	textpt.Y = bounds.Height - (Edition::IsRA2() ? 60 : 40);
 	if (font) {
-		textpt.X = bounds.Width - font->String_Pixel_Width(text, 0) - 10;
+		textpt.X = bounds.Width - font->String_Pixel_Width(text, 0) - (Edition::IsRA2() ? 50 : 10);
 	}
 	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
 
 	text = StringTable::LoadString("GUI:WWBrand", NULL, "D:\\ra2mdpost\\Init.CPP", 0x134D);
 	if (font) {
-		textpt.X = bounds.Width - font->String_Pixel_Width(text, 0) - 10;
+		textpt.X = bounds.Width - font->String_Pixel_Width(text, 0) - (Edition::IsRA2() ? 50 : 10);
 		textpt.Y = textpt.Y + (font ? font->LineHeight : 0) + 3;
 	}
 	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
@@ -2389,15 +2402,17 @@ void Draw_Loading_Screen(void)
 	textpt.Y = 10;
 	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
 
-	text = StringTable::LoadString("GUI:TradeMarkTop", NULL, "D:\\ra2mdpost\\Init.CPP", 0x135E);
-	textpt.X = 10;
-	textpt.Y = bounds.Height - 40;
-	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
+	if (!Edition::IsRA2()) {
+		text = StringTable::LoadString("GUI:TradeMarkTop", NULL, "D:\\ra2mdpost\\Init.CPP", 0x135E);
+		textpt.X = 10;
+		textpt.Y = bounds.Height - 40;
+		Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
 
-	text = StringTable::LoadString("GUI:TradeMarkBottom", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1365);
-	textpt.X = 10;
-	textpt.Y = textpt.Y + (font ? font->LineHeight : 0) + 3;
-	Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
+		text = StringTable::LoadString("GUI:TradeMarkBottom", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1365);
+		textpt.X = 10;
+		textpt.Y = textpt.Y + (font ? font->LineHeight : 0) + 3;
+		Fancy_Text_Print_Wide(text, HiddenSurface, &bounds, &textpt, 0xFFFFFF, TBLACK, TPF_TEXT);
+	}
 
 	Update_Visible_Surface(true, HiddenSurface);
 	TitlePageEndTime = AudioGetTime() + 5000;
@@ -2410,13 +2425,13 @@ void Draw_Loading_Screen(void)
 // FUNCTION: GAMEMD 0x00531680
 bool Init_Bulk_Data(void)
 {
-	if (ConquerMDMix == NULL || !ConquerMDMix->Cache()) {
+	if (!Edition::IsRA2() && (ConquerMDMix == NULL || !ConquerMDMix->Cache())) {
 		return(false);
 	}
 	if (ConquerMix == NULL || !ConquerMix->Cache()) {
 		return(false);
 	}
-	if (CameoMDMix == NULL || !CameoMDMix->Cache()) {
+	if (!Edition::IsRA2() && (CameoMDMix == NULL || !CameoMDMix->Cache())) {
 		return(false);
 	}
 	if (CameoMix == NULL || !CameoMix->Cache()) {
@@ -2551,7 +2566,6 @@ void Version_Dialog(void)
 }
 
 char CheatInputBuffer[32];
-void __fastcall Show_Title_Movie(HWND dialog);
 
 static bool Cheat_Key_Process(char chr)
 {
@@ -2585,7 +2599,7 @@ static bool Cheat_Key_Process(char chr)
 BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 // FUNCTION: GAMEMD 0x00531CC0
-int Main_Menu(unsigned int timeout)
+int Main_Menu(unsigned int timeout, OwnerDraw::TitleMovie &title)
 {
 	HWND dialog;
 	int retval = SEL_NONE;
@@ -2597,7 +2611,7 @@ int Main_Menu(unsigned int timeout)
 	if (dialog != NULL) {
 		SetWindowLong(dialog, DWL_USER, (LONG)&retval);
 		Center_Window_Within_Window(dialog, MainWindow);
-		Show_Title_Movie(dialog);
+		title.Attach(dialog);
 		OwnerDraw::Display_Dialog(dialog);
 		SetFocus(MainWindow);
 #ifdef RA2_GAME_TESTS
@@ -2620,12 +2634,22 @@ int Main_Menu(unsigned int timeout)
 			}
 #ifdef RA2_GAME_TESTS
 			if (GetTickCount() - test_start >= (GameTest::Selected ? 100u : 2400u)) {
+				// Let both title clips reach their natural loop in the extended
+				// campaign menu checks. Other runs start navigating immediately.
+				if (GameTest::Menus && GameTest::Extended && !GameTest::Skirmish && !GameTest::DeleteSave &&
+					!GameTest::TitleLooped && GetTickCount() - test_start < 60000) continue;
 				DebugString("TEST main menu ready\n");
+				if (GameTest::Menus && !GameTest::Check_Version_Text(dialog)) break;
 				if (GameTest::Menus && GameTest::Begin_Shell_Check()) continue;
 				retval = SEL_EXIT;
 				if (!GameTest::Selected) {
 					GameTest::Capture(L"menu.png");
 					GameTest::Selected = true;
+#ifdef RA2_LAN_TESTS
+					if (GameTest::LanLobby) {
+						if (!GameTest::Open_Lan_Lobby() || retval != SEL_NETWORK) retval = SEL_EXIT;
+					} else
+#endif
 					if (GameTest::Click_Control(IDC_SINGLE_PLAYER) && retval == SEL_SINGLE_PLAYER)
 						DebugString("TEST main menu button activated\n");
 					else retval = SEL_EXIT;
@@ -2663,7 +2687,7 @@ BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 		case OD_SUBCLASSED: {
 			HWND control = GetDlgItem(window, IDC_VERSION_TEXT);
 			wchar_t text[128];
-			swprintf(text, L"%s %s", StringTable::LoadString("GUI:Version", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1757), Narrow_To_Wide(VerNum.Version_Name()));
+			swprintf_s(text, _countof(text), L"%ls %ls RE", StringTable::LoadString("GUI:Version", NULL, __FILE__, __LINE__), Narrow_To_Wide(VerNum.Version_Name()));
 			SendMessage(control, OD_SETTEXTW, 0, (LPARAM)text);
 		}
 		break;
@@ -3609,54 +3633,30 @@ class CenterREventCommandClass : public CommandClass
 		}
 };
 
-class SidebarUpCommandClass : public CommandClass
+// The original keyboard editor also exposed the individual columns and
+// page commands. Keep their unique names so KEYBOARD.INI bindings resolve.
+class SidebarNavigationCommand final : public CommandClass
 {
-	public:
-		virtual char const * Get_Unique_Name(void) const
-		{
-			return "SidebarUp";
-		}
-		virtual wchar_t const * Get_Display_Name(void) const
-		{
-			return StringTable::LoadString("TXT_SIDEBAR_UP", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1C51);
-		}
-		virtual wchar_t const * Get_Category(void) const
-		{
-			return StringTable::LoadString("TXT_INTERFACE", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1C53);
-		}
-		virtual wchar_t const * Get_Description(void) const
-		{
-			return StringTable::LoadString("TXT_SIDEBAR_UP_DESC", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1C55);
-		}
-		virtual void Execute(int key) const
-		{
-			Map.Scroll(true, -1);
-		}
-};
+	const char *name;
+	const char *label;
+	const char *description;
+	int column;
+	bool up;
+	bool page;
+public:
+	SidebarNavigationCommand(const char *name, const char *label, const char *description,
+		int column, bool up, bool page) :
+		name(name), label(label), description(description), column(column), up(up), page(page) {}
 
-class SidebarDownCommandClass : public CommandClass
-{
-	public:
-		virtual char const * Get_Unique_Name(void) const
-		{
-			return "SidebarDown";
-		}
-		virtual wchar_t const * Get_Display_Name(void) const
-		{
-			return StringTable::LoadString("TXT_SIDEBAR_DOWN", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1CDD);
-		}
-		virtual wchar_t const * Get_Category(void) const
-		{
-			return StringTable::LoadString("TXT_INTERFACE", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1CDF);
-		}
-		virtual wchar_t const * Get_Description(void) const
-		{
-			return StringTable::LoadString("TXT_SIDEBAR_DOWN_DESC", NULL, "D:\\ra2mdpost\\Init.CPP", 0x1CE1);
-		}
-		virtual void Execute(int key) const
-		{
-			Map.Scroll(false, -1);
-		}
+	const char *Get_Unique_Name() const override { return name; }
+	const wchar_t *Get_Display_Name() const override { return StringTable::LoadString(label, nullptr, __FILE__, __LINE__); }
+	const wchar_t *Get_Category() const override { return StringTable::LoadString("TXT_INTERFACE", nullptr, __FILE__, __LINE__); }
+	const wchar_t *Get_Description() const override { return StringTable::LoadString(description, nullptr, __FILE__, __LINE__); }
+	void Execute(int) const override
+	{
+		if (page) Map.Page(up, column);
+		else Map.Scroll(up, column);
+	}
 };
 
 class OptionsCommandClass : public CommandClass
@@ -4138,8 +4138,22 @@ void Init_Commands(void)
 	const CommandClass * optcmd = new OptionsCommandClass;
 	AllCommands.Add(optcmd);
 
-	AllCommands.Add(new SidebarUpCommandClass);
-	AllCommands.Add(new SidebarDownCommandClass);
+	AllCommands.Add(new SidebarNavigationCommand("SidebarUp", "TXT_SIDEBAR_UP", "TXT_SIDEBAR_UP_DESC", -1, true, false));
+	if (Edition::IsRA2()) {
+		AllCommands.Add(new SidebarNavigationCommand("LeftSidebarUp", "TXT_LSIDEBAR_UP", "TXT_LSIDEBAR_UP_DESC", 0, true, false));
+		AllCommands.Add(new SidebarNavigationCommand("RightSidebarUp", "TXT_RSIDEBAR_UP", "TXT_RSIDEBAR_UP_DESC", 1, true, false));
+	}
+	AllCommands.Add(new SidebarNavigationCommand("SidebarDown", "TXT_SIDEBAR_DOWN", "TXT_SIDEBAR_DOWN_DESC", -1, false, false));
+	if (Edition::IsRA2()) {
+		AllCommands.Add(new SidebarNavigationCommand("LeftSidebarDown", "TXT_LSIDEBAR_DOWN", "TXT_LSIDEBAR_DOWN_DESC", 0, false, false));
+		AllCommands.Add(new SidebarNavigationCommand("RightSidebarDown", "TXT_RSIDEBAR_DOWN", "TXT_RSIDEBAR_DOWN_DESC", 1, false, false));
+		AllCommands.Add(new SidebarNavigationCommand("SidebarPageUp", "TXT_SIDEBAR_PGUP", "TXT_SIDEBAR_PGUP_DESC", -1, true, true));
+		AllCommands.Add(new SidebarNavigationCommand("LeftSidebarPageUp", "TXT_LSIDEBAR_PGUP", "TXT_LSIDEBAR_PGUP_DESC", 0, true, true));
+		AllCommands.Add(new SidebarNavigationCommand("RightSidebarPageUp", "TXT_RSIDEBAR_PGUP", "TXT_RSIDEBAR_PGUP_DESC", 1, true, true));
+		AllCommands.Add(new SidebarNavigationCommand("SidebarPageDown", "TXT_SIDEBAR_PGDN", "TXT_SIDEBAR_PGDN_DESC", -1, false, true));
+		AllCommands.Add(new SidebarNavigationCommand("LeftSidebarPageDown", "TXT_LSIDEBAR_PGDN", "TXT_LSIDEBAR_PGDN_DESC", 0, false, true));
+		AllCommands.Add(new SidebarNavigationCommand("RightSidebarPageDown", "TXT_RSIDEBAR_PGDN", "TXT_RSIDEBAR_PGDN_DESC", 1, false, true));
+	}
 
 	const CommandClass * reventcmd = new CenterREventCommandClass;
 	AllCommands.Add(reventcmd);
@@ -4249,7 +4263,7 @@ void Init_Commands(void)
 bool Init_Hotkeys(void)
 {
 	CCINIClass ini;
-	CCFileClass file("KEYBOARDMD.INI");
+	CCFileClass file(Edition::KeyboardFile());
 
 	if (ini.Load(file, false)) {
 
@@ -4515,12 +4529,18 @@ void __fastcall Init_Theater(TheaterType theater)
 	Scen->Theater = theater;
 	Session.Update_Progress(8);
 
+	if (Edition::IsRA2() && theater != THEATER_SNOW && (LastTheater == THEATER_SNOW || LastTheater == THEATER_NONE)) {
+		delete GenericMix;
+		GenericMix = new MFCD("GENERIC.MIX", &FastKey);
+		GenericMix->Cache();
+	}
+
 	if (Scen->Theater != LastTheater) {
 		if (TheaterMDData != NULL) {
 			delete TheaterMDData;
 		}
 		TheaterMDData = NULL;
-		if (Scen->Theater == THEATER_SNOW) {
+		if (!Edition::IsRA2() && Scen->Theater == THEATER_SNOW) {
 			TheaterMDData = new MFCD(n.rootmd, &FastKey);
 			TheaterMDData->Cache((Buffer const *)NULL);
 		}
@@ -4542,12 +4562,16 @@ void __fastcall Init_Theater(TheaterType theater)
 		if (IsometricTheaterMDData != NULL) {
 			delete IsometricTheaterMDData;
 		}
-		IsometricTheaterMDData = new MFCD(n.palmd, &FastKey);
+		IsometricTheaterMDData = Edition::IsRA2() ? nullptr : new MFCD(n.palmd, &FastKey);
 
 		if (IsometricTheaterData != NULL) {
 			delete IsometricTheaterData;
 		}
 		IsometricTheaterData = new MFCD(n.isofullname, &FastKey);
+		if (Edition::IsRA2()) {
+			delete IsoGenericMix;
+			IsoGenericMix = new MFCD("ISOGEN.MIX", &FastKey);
+		}
 
 		Session.Update_Progress(12);
 
@@ -4586,7 +4610,7 @@ void __fastcall Init_Theater(TheaterType theater)
 		}
 
 		int last_percent = 12;
-		int prog_step = ColorSchemes.Count() / (25 - 12);
+		int prog_step = max(1, ColorSchemes.Count() / (25 - 12));
 		for (int s = 0; s < ColorSchemes.Count(); s++) {
 			ColorSchemes[s]->Build_Light_Converters(SchemePalette, GamePalette);
 			int percent = (min(12 + (s / prog_step), 25));
@@ -4628,9 +4652,11 @@ bool Load_Neutral_Mix(void)
 	bool ready = NeutralMix == NULL || Release_Neutral_Mix();
 	ready = ready && (NeutralMDMix == NULL || Release_Neutral_Mix());
 	if (!ready) return(false);
-	NeutralMDMix = new MFCD("NTRLMD.MIX", &FastKey);
-	if (NeutralMDMix == NULL) return false;
-	DebugStringNoPrefix("LOADED NTRLMD.MIX");
+	if (!Edition::IsRA2()) {
+		NeutralMDMix = new MFCD("NTRLMD.MIX", &FastKey);
+		if (NeutralMDMix == NULL) return false;
+		DebugStringNoPrefix("LOADED NTRLMD.MIX");
+	}
 	NeutralMix = new MFCD("NEUTRAL.MIX", &FastKey);
 	if (NeutralMix == NULL) return false;
 	DebugStringNoPrefix("LOADED NEUTRAL.MIX");
@@ -4692,14 +4718,15 @@ bool __fastcall Prep_For_Side(int side)
 		SideNCMix = NULL;
 	}
 
-	sprintf(name, "SIDEC%02dMD.MIX", disk + 1);
-	DebugString("     Initilizing %s\n", name);
-	// Some sides have only the base art, with no expansion override.
-	if (CCFileClass(name).Is_Available()) {
-		SideCMDMix = new MFCD(name, &FastKey);
-		if (!SideCMDMix->Is_Valid_Archive() || !SideCMDMix->Cache()) return false;
+	if (!Edition::IsRA2()) {
+		sprintf(name, "SIDEC%02dMD.MIX", disk + 1);
+		DebugString("     Initilizing %s\n", name);
+		// Some sides have only the base art, with no expansion override.
+		if (CCFileClass(name).Is_Available()) {
+			SideCMDMix = new MFCD(name, &FastKey);
+			if (!SideCMDMix->Is_Valid_Archive() || !SideCMDMix->Cache()) return false;
+		}
 	}
-
 	sprintf(name, "SIDEC%02d.MIX", disk + 1);
 	SideCMix = MFCD::Open_Required(name, &FastKey);
 	if (!SideCMix || !SideCMix->Cache()) return false;
@@ -4713,13 +4740,13 @@ bool __fastcall Prep_For_Side(int side)
 	Reload_Sidebar_Art();
 	Select_Tooltip_Color(disk);
 
-	CCFileClass uimd("UIMD.INI");
+	CCFileClass uimd(Edition::Select("UI.INI", "UIMD.INI"));
 	if (uimd.Require() && UIMDINI.Load(uimd, false, false)) {
 		Rule->Read_AdvancedCommandBar(UIMDINI, Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
 		Map.TabClass::Init_For_House();
 		return(true);
 	}
-	DebugString("Failed to load UIMD.INI!\n");
+	DebugString("Failed to load UI definitions!\n");
 	return(false);
 }
 

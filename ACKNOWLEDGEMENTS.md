@@ -99,6 +99,8 @@ the work of the people below. Thank you.
 
 ## Windows port
 
+- Red Alert 2 mode uses the 1.006 source export and dialog layouts from [RobinDigitalPro/ra2-1006-decomp at f978f4e](https://github.com/RobinDigitalPro/ra2-1006-decomp/tree/f978f4eff2bba0fdb1ca53b79eedcae26879ee19). The [source and credit notes](https://github.com/RobinDigitalPro/ra2-1006-decomp/blob/f978f4eff2bba0fdb1ca53b79eedcae26879ee19/docs/SOURCES_CREDITS.md) identify [meastes/redalert2-decomp at 669d1bc](https://github.com/meastes/redalert2-decomp/tree/669d1bcdb89e93c22f0800e9716acfae07bff8b6), [mischa85/RedAlert2](https://github.com/mischa85/RedAlert2) and OpenTS. The game code is GPL-3.0-or-later, with the additional terms for derived EA material in COPYING.md. The public build provides replacement artwork. Original icons and cursors are read only from files supplied locally by the player.
+
 - [The original ra2-decomp contributors](https://github.com/gibbo101/ra2-decomp/tree/0a083716e9b68eeb72e203baa6ed2f28aae4c87f) reconstructed the 1.001 executable and documented its behaviour. The Windows port builds on that work.
 - [Antares](https://github.com/Phobos-developers/Antares/tree/9ae89e3296ac726b48863c634ea331e19eccf405), [Phobos](https://github.com/Phobos-developers/Phobos/tree/34989b89e98b7f20b80d896488457899657335cf) and the Ares community documented and diagnosed gameplay, interface and persistence bugs. See [the port notes](PORT-FIXES.md) for selected fixes and test coverage.
 - Joe L. Bostic wrote the Westwood Blowfish engine. The in-process MIX reader adapts the [Phobos version](https://github.com/Phobos-developers/Phobos/tree/34989b89e98b7f20b80d896488457899657335cf/src/Blowfish). Source notices and EA's additional terms are retained.

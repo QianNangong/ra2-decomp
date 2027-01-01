@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "d2d_display.h"
 #include "windlg.h"
 
@@ -316,6 +317,16 @@ static int Populate_Display_Modes(HWND list, int *&modes, bool combo, int width,
 	return initial;
 }
 
+bool Test_Display_Mode_Dialog(int width, int height);
+
+static BOOL CALLBACK Discard_Control_Background(HWND window, LPARAM)
+{
+	// The control may have cached part of a modal dialog while it was
+	// exposed at its new coordinates. Rebuild it from the page artwork.
+	On_WM_NCDESTROY(window);
+	return TRUE;
+}
+
 // FUNCTION: GAMEMD 0x0055FDB0
 BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
@@ -353,8 +364,33 @@ BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 								TempOptions.ScreenWidth = _video_modes[2 * index];
 								TempOptions.ScreenHeight = _video_modes[2 * index + 1];
 								if (TempOptions.ScreenWidth != Options.ScreenWidth || TempOptions.ScreenHeight != Options.ScreenHeight) {
-									Options.ScreenWidth = TempOptions.ScreenWidth;
-									Options.ScreenHeight = TempOptions.ScreenHeight;
+									const bool shared = Edition::IsRA2() && !Debug_IngameModeChange;
+									if (Edition::IsRA2() && (!Mode_Prompt_Dialog() ||
+										(shared && !Test_Display_Mode_Dialog(TempOptions.ScreenWidth, TempOptions.ScreenHeight)))) {
+										for (int i = 0; i < ComboBox_GetCount(list); ++i) {
+											const int mode = ComboBox_GetItemData(list, i);
+											if (mode >= 0 && _video_modes[2 * mode] == Options.ScreenWidth &&
+												_video_modes[2 * mode + 1] == Options.ScreenHeight) {
+												ComboBox_SetCurSel(list, i);
+												break;
+											}
+										}
+										TempOptions.ScreenWidth = Options.ScreenWidth;
+										TempOptions.ScreenHeight = Options.ScreenHeight;
+									} else {
+										Options.ScreenWidth = TempOptions.ScreenWidth;
+										Options.ScreenHeight = TempOptions.ScreenHeight;
+										if (shared) {
+											Options.ShellWidth = Options.ScreenWidth;
+											Options.ShellHeight = Options.ScreenHeight;
+										}
+									}
+									// The trial dialog painted into the game surface. Once it
+									// closes, repaint the entire page even on cancel or timeout.
+									if (Edition::IsRA2()) {
+										EnumChildWindows(window, Discard_Control_Background, 0);
+										Title_Screen_Restore(true);
+									}
 								}
 							}
 						}
@@ -580,7 +616,7 @@ BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 						Session.PortNumberOverride = port;
 						FirewallHelper.Clear();
 
-						RawFileClass file("RA2MD.INI");
+						RawFileClass file(Edition::ConfigFile());
 						ConfigINI.Put_Bool("MultiPlayer", "SendDelay", Session.SendDelay);
 						ConfigINI.Put_Int("MultiPlayer", "PortNumberOverride", Session.PortNumberOverride, 0);
 						ConfigINI.Save(file, false);
@@ -625,7 +661,7 @@ bool Change_Display_Mode(int width, int height)
 
 	Point2D oldsize(VideoModeWidth, VideoModeHeight);
 
-	if (!Display::ValidMode(width, height)) return false;
+	if (!Display::ValidCanvas(width, height)) return false;
 	Hide_Mouse();
 	Wait_Blit();
 

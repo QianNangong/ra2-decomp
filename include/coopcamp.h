@@ -31,8 +31,7 @@ class CoopCampaignClass
 		bool Get_Player1(int * house, int * color);
 		bool Get_Player2(int * house, int * color);
 		bool Load_Campaign(int index);
-		bool Has_Saved_Campaign(void);
-		bool Saved_Map_Is_Undefined(char * out);
+		bool Has_Saved_Campaign(char *currentMap = nullptr);
 		bool Send_Campaign_Options(void);
 
 		char Name[0x14];
@@ -57,6 +56,7 @@ typedef DynamicVectorClass<char *> CoopCampNameList;
 
 struct CoopCampEntry
 {
+	int Map_Variant(int stage, const char *name) const;
 	int Index;
 	wchar_t * Title;
 	char MapCount;

@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "globals.h"
 #include "combat.h"
 #include "geometry.h"
@@ -151,7 +152,7 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
 	if (ini.Is_Present(IniName)) {
-		AmbientDamage = ini.Get_Int(IniName, "AmbientDamage", AmbientDamage);
+		AmbientDamage = ini.Get_Gameplay_Int(IniName, "AmbientDamage", AmbientDamage);
 		IsSonic = ini.Get_Bool(IniName, "IsSonic", IsSonic);
 		Spawner = ini.Get_Bool(IniName, "Spawner", Spawner);
 		LimboLaunch = ini.Get_Bool(IniName, "LimboLaunch", LimboLaunch);
@@ -162,33 +163,39 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 		RevealOnFire = ini.Get_Bool(IniName, "RevealOnFire", RevealOnFire);
 		TerrainFire = ini.Get_Bool(IniName, "TerrainFire", TerrainFire);
 		SabotageCursor = ini.Get_Bool(IniName, "SabotageCursor", SabotageCursor);
-		MigAttackCursor = ini.Get_Bool(IniName, "MigAttackCursor", MigAttackCursor);
+		if (!Edition::IsRA2()) MigAttackCursor = ini.Get_Bool(IniName, "MigAttackCursor", MigAttackCursor);
 		DisguiseFireOnly = ini.Get_Bool(IniName, "DisguiseFireOnly", DisguiseFireOnly);
-		InfiniteMindControl = ini.Get_Bool(IniName, "InfiniteMindControl", InfiniteMindControl);
-		FireWhileMoving = ini.Get_Bool(IniName, "FireWhileMoving", FireWhileMoving);
-		DrainWeapon = ini.Get_Bool(IniName, "DrainWeapon", DrainWeapon);
-		FireInTransport = ini.Get_Bool(IniName, "FireInTransport", FireInTransport);
+		if (!Edition::IsRA2()) {
+			InfiniteMindControl = ini.Get_Bool(IniName, "InfiniteMindControl", InfiniteMindControl);
+			FireWhileMoving = ini.Get_Bool(IniName, "FireWhileMoving", FireWhileMoving);
+			DrainWeapon = ini.Get_Bool(IniName, "DrainWeapon", DrainWeapon);
+			FireInTransport = ini.Get_Bool(IniName, "FireInTransport", FireInTransport);
+		}
 		DisguiseFakeBlinkTime = ini.Get_Int(IniName, "DisguiseFakeBlinkTime", DisguiseFakeBlinkTime);
 		Suicide = ini.Get_Bool(IniName, "Suicide", Suicide);
 		IsSupressed = ini.Get_Bool(IniName, "Supress", IsSupressed);
 		Burst = (std::max)(1, ini.Get_Int(IniName, "Burst", Burst));
-		Attack = ini.Get_Int(IniName, "Damage", Attack);
+		Attack = ini.Get_Gameplay_Int(IniName, "Damage", Attack);
 		MaxSpeed = ini.Get_MPHType(IniName, "Speed", MaxSpeed);
 		ROF = ini.Get_Int(IniName, "ROF", ROF);
 		Range = ini.Get_Lepton(IniName, "Range", Range);
 		MinimumRange = ini.Get_Lepton(IniName, "MinimumRange", MinimumRange);
 
 		Sound = ini.Get_VocType_List(ini, IniName, "Report", Sound);
-		DownReport = ini.Get_VocType_List(ini, IniName, "DownReport", DownReport);
+		if (!Edition::IsRA2()) DownReport = ini.Get_VocType_List(ini, IniName, "DownReport", DownReport);
 		Anim = TGet_TypeList<AnimTypeClass>(ini, IniName, "Anim", Anim);
 		AssaultAnim = TGet_Class(ini, IniName, "AssaultAnim", AssaultAnim);
-		OccupantAnim = TGet_Class(ini, IniName, "OccupantAnim", OccupantAnim);
-		OpenToppedAnim = TGet_Class(ini, IniName, "OpenToppedAnim", OpenToppedAnim);
+		if (!Edition::IsRA2()) {
+			OccupantAnim = TGet_Class(ini, IniName, "OccupantAnim", OccupantAnim);
+			OpenToppedAnim = TGet_Class(ini, IniName, "OpenToppedAnim", OpenToppedAnim);
+		}
 
 		IsCamera = ini.Get_Bool(IniName, "Camera", IsCamera);
 		IsLaser = ini.Get_Bool(IniName, "IsLaser", IsLaser);
-		DiskLaser = ini.Get_Bool(IniName, "DiskLaser", DiskLaser);
-		IsLine = ini.Get_Bool(IniName, "IsLine", IsLine);
+		if (!Edition::IsRA2()) {
+			DiskLaser = ini.Get_Bool(IniName, "DiskLaser", DiskLaser);
+			IsLine = ini.Get_Bool(IniName, "IsLine", IsLine);
+		}
 		IsHouseColor = ini.Get_Bool(IniName, "IsHouseColor", IsHouseColor);
 		IsElectric = ini.Get_Bool(IniName, "Charges", IsElectric);
 		IsTurboBoosted = ini.Get_Bool(IniName, "TurboBoost", IsTurboBoosted);
@@ -215,7 +222,7 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 		IsRadBeam = ini.Get_Bool(IniName, "IsRadBeam", IsRadBeam);
 		IsRadEruption = ini.Get_Bool(IniName, "IsRadEruption", IsRadEruption);
 		RadLevel = ini.Get_Int(IniName, "RadLevel", RadLevel);
-		IsMagBeam = ini.Get_Bool(IniName, "IsMagBeam", IsMagBeam);
+		if (!Edition::IsRA2()) IsMagBeam = ini.Get_Bool(IniName, "IsMagBeam", IsMagBeam);
 
 		char buffer[20];
 		buffer[0] = '\0';

@@ -5,7 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "display_viewport.h"
+#include "d2d_display.h"
 #include "rect.h"
 #include "geometry.h"
 #include "_alpha.h"
@@ -523,6 +525,10 @@ static void Read_Setup_Options(RawFileClass *config_file)
 	ConfigINI.Get_String("Video", "ScreenWidth", "", width, sizeof(width));
 	ConfigINI.Get_String("Video", "ScreenHeight", "", height, sizeof(height));
 	Display::ReadMode(Options.ScreenWidth, Options.ScreenHeight, width, height);
+	if (Edition::IsRA2()) {
+		Options.ShellWidth = Debug_IngameModeChange ? 640 : Options.ScreenWidth;
+		Options.ShellHeight = Debug_IngameModeChange ? 400 : Options.ScreenHeight;
+	}
 	WindowedMode = WindowedMode || ConfigINI.Get_Bool("Video", "Windowed", false);
 	Options.Socket = lan::Socket_Setting(ConfigINI.Get_Int("Network", "Socket", 0xffff));
 	Options.Setup_Dest_Net();
@@ -552,6 +558,10 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	// quoted search paths and the old fixed array discarded long command lines.
 	const int argc = __argc;
 	char **argv = __argv;
+	wchar_t module_path[MAX_PATH];
+	const DWORD length = GetModuleFileNameW(instance, module_path, MAX_PATH);
+	if (!length || length >= MAX_PATH) return EXIT_FAILURE;
+	Edition::Initialize(module_path, argc, argv);
 	char path_to_exe[MAX_PATH];
 	wchar_t buffer[512];
 #ifdef RA2_GAME_TESTS
@@ -622,7 +632,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		return(EXIT_SUCCESS);
 	}
 #endif
-#ifdef RA2_LAN_TESTS
+#ifdef RA2_GAME_TESTS
 	// The two test desktops must not share the single-instance mutex.
 	Unsorted::AppMutex = ::CreateMutex(NULL, FALSE, NULL);
 	if (!Unsorted::AppMutex) return EXIT_FAILURE;
@@ -631,7 +641,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	Unsorted::AppMutex = ::CreateMutex(NULL, FALSE, APP_GUID);
 #endif
 	if (::GetLastError() == ERROR_ALREADY_EXISTS) {
-		HWND main_wnd = ::FindWindow(APP_GUID, NULL);
+		HWND main_wnd = ::FindWindow(Edition::WindowName(), NULL);
 		if (main_wnd != NULL) {
 			::SetForegroundWindow(main_wnd);
 			::ShowWindow(main_wnd, SW_RESTORE);
@@ -681,7 +691,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	SetCurrentDirectory(path);
 	int retval = EXIT_FAILURE;
 	if (Parse_Command_Line(argc, argv)) {
-		RawFileClass *cfile = new RawFileClass("RA2MD.INI");
+		RawFileClass *cfile = new RawFileClass(Edition::ConfigFile());
 		Read_Setup_Options(cfile);
 		Keyboard = new KeyboardClass();
 		if (Disk_Space_Available() < INIT_FREE_DISK_SPACE) {
@@ -700,17 +710,26 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		DiskID cur_cd = CD::Get_Required_Disk();
 		CD::Set_Required_Disk(DISK_LOCAL);
 		DebugString("Open language archives\n");
-		LanguageMDMix = MixFileClass::Open_Required("LANGMD.MIX", &FastKey);
-		if (!LanguageMDMix) return EXIT_FAILURE;
+		if (!Edition::IsRA2()) {
+			LanguageMDMix = MixFileClass::Open_Required("LANGMD.MIX", &FastKey);
+			if (!LanguageMDMix) return EXIT_FAILURE;
+		}
 		LanguageMix = MixFileClass::Open_Required("LANGUAGE.MIX", &FastKey);
 		if (!LanguageMix) return EXIT_FAILURE;
 		CD::Set_Required_Disk(cur_cd);
 		atexit(Prog_End);
 		Start_Mouse_Thread();
 		DebugString("Load string table\n");
-		if (!StringTable::LoadFile("ra2md.str")) {
-			MessageBoxA(NULL, "Unable to initialize 'ra2.csf', please reinstall Red Alert.\nKeine Initialisierung von 'ra2.csf' m\xf6glich. Bitte installieren Sie Red Alert erneut.\nInitialisation de 'ra2.csf' impossible. Veuillez r\xe9installer Red Alert.", "Red Alert 2", MB_ICONERROR);
-			return(EXIT_SUCCESS);
+		while (!StringTable::LoadFile(Edition::Select("ra2.str", "ra2md.str"))) {
+			char message[512];
+			const char *name = Edition::Select("ra2.csf", "ra2md.csf");
+			sprintf_s(message,
+				"Unable to initialize '%s'. Restore the file or its language archive and retry.\n"
+				"Keine Initialisierung von '%s' m\xf6glich. Bitte installieren Sie das Sprachpaket erneut.\n"
+				"Initialisation de '%s' impossible. Veuillez r\xe9installer les fichiers de langue.",
+				name, name, name);
+			if (MessageBoxA(NULL, message, Edition::WindowName(), MB_RETRYCANCEL | MB_ICONERROR) != IDRETRY)
+				return EXIT_FAILURE;
 		}
 		if (!Init_Language_Resources(true)) {
 			return(EXIT_SUCCESS);
@@ -726,10 +745,16 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		}
 		RegisterActiveObject((IUnknown *)&Map, CLSID_TiberianSun, ACTIVEOBJECT_WEAK, &dwRegisterMap);
 		const int width = Options.ShellWidth;
-		const int height = Options.ShellHeight;
+		int height = Options.ShellHeight;
 		DebugString("Create main window\n");
 		Create_Main_Window(instance, command_show, width, height);
-		if (!Set_Video_Mode(MainWindow, width, height, 32)) {
+		bool videoReady = Set_Video_Mode(MainWindow, width, height, 32);
+		if (!videoReady && Edition::IsRA2() && height == 400) {
+			Options.ShellHeight = height = 480;
+			videoReady = Set_Video_Mode(MainWindow, width, height, 32);
+			if (videoReady && WindowedMode) Display::SizeWindow(MainWindow, width, height);
+		}
+		if (!videoReady) {
 			Reset_Video_Mode();
 			Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7), START_TEXT("TXT_SHORT_TITLE", 0x8a8), MB_ICONWARNING);
 			exit(EXIT_FAILURE);
@@ -793,10 +818,13 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		CDFileClass::Set_CD_Drive(CDList.Get_First_CD_Drive());
 #endif
 		Get_Performance_Profile();
-		Special.IsFromInstall = ConfigINI.Get_Bool("Intro", "Play", true);
+		// The 1.006 installer can request the first-run movie explicitly.
+		if (!Edition::IsRA2() || !Special.IsFromInstall) {
+			Special.IsFromInstall = ConfigINI.Get_Bool("Intro", "Play", true);
+		}
 		WOLOptionsClass wolopt;
 		if (!wolopt.IsAutoLoginAllowed() && !wolopt.IsRunRegAppAllowed() && !wolopt.IsStoreLoginAllowed()) {
-			Special.Bit3 = true;
+			Special.IsEscapeMovies = true;
 		}
 		if (Special.IsFromInstall == true) {
 			ConfigINI.Put_Bool("Intro", "Play", false);

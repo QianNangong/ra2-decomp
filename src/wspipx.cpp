@@ -15,6 +15,10 @@
 #include "goptions.h"
 #include "random.h"
 #include "savearchive.h"
+#include "savepath.h"
+#ifdef RA2_LAN_TESTS
+#include "../tests/game_lan.h"
+#endif
 #include <iphlpapi.h>
 #include <cstdio>
 #include <cstring>
@@ -44,7 +48,15 @@ IPXInterfaceClass::IPXInterfaceClass()
 
 bool IPXInterfaceClass::Select_Network(int card, Network &result) const
 {
+#ifdef RA2_LAN_TESTS
+	// A co-op rematch creates a new transport. Keep every test socket on loopback.
+	const bool host = GameTest::Lan_Host();
+	result = {htonl(host ? 0x7f000001 : 0x7f000002), htonl(0xff000000),
+		htonl(host ? 0x7f000002 : 0x7f000001)};
+	return true;
+#else
 	return Adapter(card, result);
+#endif
 }
 
 bool IPXInterfaceClass::Adapter(int card, Network &result)
@@ -176,7 +188,8 @@ void IPXInterfaceClass::Send_Datagram(const void *data, int size, unsigned long 
 	Build_Packet_CRC(&packet);
 
 	Datagram wire;
-	wire.header = {htonl(lan::Magic), htonl(lan::Revision), htonl(save::Version), htonl(size), htonl(packet.CRC)};
+	wire.header = {htonl(lan::Magic), htonl(lan::Revision), htonl(save::Version),
+		htonl(save::EditionID()), htonl(size), htonl(packet.CRC)};
 	std::memcpy(wire.data, data, size);
 	sockaddr_in peer{};
 	peer.sin_family = AF_INET;
@@ -228,7 +241,8 @@ int IPXInterfaceClass::Read(void *buffer, int &length, void *address, int &addre
 		const int size = received - int(sizeof(wire.header));
 		if (size < int(sizeof(CommHeaderType)) || size >= WS_INTERNET_BUFFER_LEN || size > length ||
 			ntohl(wire.header.magic) != lan::Magic || ntohl(wire.header.revision) != lan::Revision ||
-			ntohl(wire.header.game) != save::Version || ntohl(wire.header.size) != unsigned(size)) continue;
+			ntohl(wire.header.game) != save::Version || ntohl(wire.header.edition) != save::EditionID() ||
+			ntohl(wire.header.size) != unsigned(size)) continue;
 		WinsockBufferType packet{};
 		packet.BufferLen = size;
 		packet.CRC = ntohl(wire.header.checksum);

@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "savefields.h"
 #include "vector.h"
 #include "geometry.h"
@@ -501,7 +502,7 @@ void BuildingTypeClass::Fetch_Z_Data(void)
 	if (BuildingZShape) return;
 	// The z gradient needs a one-time bias adjustment. Do not modify the
 	// shared bytes that a later scenario may request by the same name.
-	CCFileClass file("BUILDNGZ.SHA");
+	CCFileClass file(Edition::Select("BUILDNGZ.SHP", "BUILDNGZ.SHA"));
 	auto *shape = SHPStruct::Load_Allocated(file);
 	if (!shape) return;
 	const auto bounds = shape->Get_Rect(0);
@@ -1085,7 +1086,9 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		IsUnsellable = ini.Get_Bool(IniName, "Unsellable", IsUnsellable);
 		ClickRepairable = ini.Get_Bool(IniName, "ClickRepairable", ClickRepairable);
 		CanBeOccupied = ini.Get_Bool(IniName, "CanBeOccupied", CanBeOccupied);
-		CanOccupyFire = ini.Get_Bool(IniName, "CanOccupyFire", CanOccupyFire);
+		// 1.006 fires the building's weapons. CanOccupyFire in YR instead
+		// selects the occupying infantry's weapon and range below.
+		CanOccupyFire = !Edition::IsRA2() && ini.Get_Bool(IniName, "CanOccupyFire", CanOccupyFire);
 		ShowOccupantPips = ini.Get_Bool(IniName, "ShowOccupantPips", ShowOccupantPips);
 		MaxNumberOccupants = std::clamp(ini.Get_Int(IniName, "MaxNumberOccupants", MaxNumberOccupants), 0, MaxOccupantSlots);
 		NumberImpassableRows = ini.Get_Int(IniName, "NumberImpassableRows", NumberImpassableRows);
@@ -1164,6 +1167,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		IsConstructionYard = ini.Get_Bool(IniName, "ConstructionYard", IsConstructionYard);
 		IsNukeSilo = ini.Get_Bool(IniName, "NukeSilo", IsNukeSilo);
 		IsRefinery = ini.Get_Bool(IniName, "Refinery", IsRefinery);
+		if (Edition::IsRA2()) ResourceDestination = IsRefinery;
 		IsWeaponsFactory = ini.Get_Bool(IniName, "WeaponsFactory", IsWeaponsFactory);
 		IsLaserFencePost = ini.Get_Bool(IniName, "LaserFencePost", IsLaserFencePost);
 		IsLaserFence = ini.Get_Bool(IniName, "LaserFence", IsLaserFence);
@@ -1272,6 +1276,11 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		NormalZAdjust = ArtINI.Get_Int(GraphicName, "NormalZAdjust", NormalZAdjust);
 		ZShapePointMove = ArtINI.Get_Point(GraphicName, "ZShapePointMove", ZShapePointMove);
 		ExtraLight = ArtINI.Get_Int(GraphicName, "ExtraLight", ExtraLight);
+		if (Edition::IsRA2()) {
+			IsDemandLoad = ArtINI.Get_Bool(GraphicName, "DemandLoad", IsDemandLoad);
+			IsDemandLoadBuildup = ArtINI.Get_Bool(GraphicName, "DemandLoadBuildup", IsDemandLoadBuildup);
+			IsFreeBuildup = ArtINI.Get_Bool(GraphicName, "FreeBuildup", IsFreeBuildup);
+		}
 		CanHideThings = ArtINI.Get_Bool(IniName, "CanHideThings", CanHideThings);
 		for (index = 0; index < ARRAY_SIZE(RemoveOccupy); index++) {
 			wsprintfA(key, "AddOccupy%d", index + 1);
@@ -1855,6 +1864,23 @@ void BuildingTypeClass::Free_Under_Roof_Door_Anim(void)
 // FUNCTION: GAMEMD 0x00465CB0
 void BuildingTypeClass::Calculate_Base_Defense_Values(void)
 {
+	// In 1.006 the rules contain no per-building defense ratings. Evaluate
+	// the primary only after projectile and warhead rules have been read.
+	if (!Edition::IsRA2()) return;
+	AntiAirValue = AntiArmorValue = AntiInfantryValue = 0;
+	if (!IsBaseDefense) return;
+	const auto *weapon = Get_Weapon(0)->Weapon;
+	if (!weapon || !weapon->Bullet || !weapon->WarheadPtr || weapon->ROF <= 0) return;
+	const int rate = int(weapon->Attack / (weapon->ROF * 0.025));
+	auto rating = [weapon, rate](int armor) {
+		const double damage = rate * weapon->WarheadPtr->Modifier[armor];
+		return damage > Rule->MaximumBaseDefenseValue ? Rule->MaximumBaseDefenseValue : int(damage);
+	};
+	if (weapon->Bullet->IsAntiAircraft) AntiAirValue = rating(ARMOR_LIGHT);
+	if (weapon->Bullet->IsAntiGround) {
+		AntiArmorValue = rating(ARMOR_MEDIUM);
+		AntiInfantryValue = rating(ARMOR_NONE);
+	}
 }
 
 // FUNCTION: GAMEMD 0x00465CC0

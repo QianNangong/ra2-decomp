@@ -1,21 +1,50 @@
-ra2-decomp · Win32
+ra2-decomp · Red Alert 2 1.006 / Yuri's Revenge 1.001 · Win32
 非官方修改版 / Unofficial modified build
 
-请使用自己安装的《尤里的复仇》游戏资源。
-1. 新建一个可写目录，将本压缩包解压到该目录。
-2. 从游戏安装目录复制 BINKW32.dll、RA2.TLB、全部 *.mix 文件和地图到此目录。
-   地图包括 *.mmx、*.yro、*.mpr 和 *.yrm。若有单独的 *.csf 语言文件也请复制。
-   保留原安装和存档。不要复制第三方图形、网络包装 DLL 或旧存档。
-3. 运行 gamemd-modern.exe。窗口模式可运行 gamemd-modern.exe -win。
-   联机双方请使用相同版本、资源和地图。原版存档不兼容。
+中文
 
-Use your own installed copy of Yuri's Revenge.
-1. Extract this ZIP to a new writable folder.
-2. Copy BINKW32.dll, RA2.TLB, all *.mix files and maps from your installation.
-   Include *.mmx, *.yro, *.mpr, *.yrm and any loose *.csf language files.
-   Keep your original installation and saves separate. Leave out third-party
-   graphics and network wrappers.
-3. Run gamemd-modern.exe. Add -win for windowed play. LAN peers need the
-   same build, assets and maps. Original saves are incompatible.
+1. 将 ZIP 解压到新的可写目录。请保留原安装、原程序及旧存档。
+2. 从自己的安装目录复制 BINKW32.dll、RA2.TLB、所有 *.mix、地图包 *.mmx 和地图 *.mpr。
+   尤里的复仇还需要资料片数据，包括 *.yro 和 *.yrm。若有单独的 *.csf 语言文件也请复制。
+   不要复制旧的图形或网络包装 DLL。仅有基础版时请用 -RA2。
+3. 在本目录运行以下任一命令。去掉 -win 使用默认无边框全屏。
+
+   gamemd-modern.exe -RA2 -win
+   gamemd-modern.exe -YR -win
+
+模式参数不区分大小写，首个生效。未指定时，只有文件名 ra2.exe 或 game.exe
+进入红色警戒 2，其他名称均进入尤里的复仇。模式固定到退出，缺文件不会自动换版。
+配置分别为 RA2.INI 和 RA2MD.INI。两版存档与进度分别放在 Saves\RA2 和 Saves\YR。
+旧存档不兼容，也不会自动迁移。联机请使用同一模式、同一构建及相同资源和地图。
+
+EXE 使用三阵营图标，窗口和任务栏图标随游戏模式切换。以下步骤可导入原版窗口图标和光标。
+导入后 EXE 的三阵营图标保持不变。在 Windows 上使用 Python 3.11 或更新版，
+在此目录执行下方命令，将示例路径换成自己的游戏目录。脚本从 game.exe 和/或 gamemd.exe
+读取资源，新建 gamemd-modern-local.exe。保留该程序名时同样可以使用 -RA2 或 -YR。
+
+   python import_artwork.py --game-dir "D:\SteamLibrary\steamapps\common\Command & Conquer Red Alert II"
+
+English
+
+1. Extract the ZIP to a new writable folder. Keep your installation and old saves intact.
+2. Copy BINKW32.dll, RA2.TLB, all *.mix files, *.mmx map packs and *.mpr maps from your installation.
+   Yuri's Revenge also requires the expansion data, including *.yro and *.yrm files. Include any loose
+   *.csf language files. Leave out third-party graphics and network wrappers. Use -RA2 for a base-only install.
+3. Run one of these commands. Omit -win for the default borderless mode.
+
+   gamemd-modern.exe -RA2 -win
+   gamemd-modern.exe -YR -win
+
+Mode switches are case-insensitive. The first wins. With neither switch, an executable named ra2.exe
+or game.exe selects RA2 and all other names select YR. The game never switches modes on missing data.
+RA2 uses RA2.INI and Saves\RA2. YR uses RA2MD.INI and Saves\YR. Older saves are incompatible and
+are left in place. LAN players need the same mode, build, data and maps.
+
+The EXE keeps the three-faction icon. Window and taskbar icons follow the selected game.
+To import original window icons and cursors, run the optional command below with Python 3.11 or later
+on Windows. Use your own installation path. The tool reads game.exe and/or gamemd.exe as resources
+and creates gamemd-modern-local.exe. Both -RA2 and -YR work with the new copy.
+
+   python import_artwork.py --game-dir "D:\SteamLibrary\steamapps\common\Command & Conquer Red Alert II"
 
 See COPYING.md, LICENSE and ACKNOWLEDGEMENTS.md for notices and credits.

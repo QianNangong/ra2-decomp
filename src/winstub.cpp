@@ -30,6 +30,7 @@
 #include "ownrdraw.h"
 #include "pcx.h"
 #include "resource.h"
+#include "resources/edition_resources.h"
 #include "theme.h"
 #include "webbrowser.h"
 #include "win.h"
@@ -44,9 +45,6 @@
 #include <commctrl.h>
 #include <math.h>
 #include "geometry.h"
-
-// Class name and title of the game window.
-#define WINDOW_NAME	"Yuri's Revenge"
 
 HINSTANCE ProgramInstance;
 
@@ -100,7 +98,7 @@ ThemeType OldTheme = THEME_NONE;
 void Focus_Loss(void)
 {
 	DebugString("Focus_Loss()\n");
-	Pause_On_Focus_Loss();
+	Clear_Scroll_Keys();
 	if (GameActive && TacticalActive && GetCapture() == MainWindow) Map.Abort_Drag_Select();
 	Pause_Ingame_Movie(true);
 	Audio_Focus_Lose();
@@ -412,8 +410,12 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 	SetProcessDPIAware();
 	InitCommonControls();
 
-	ProgramIcon = LoadIcon(instance, MAKEINTRESOURCE(IDI_SUN));
-	ProgramCursor = LoadCursor(ProgramInstance, MAKEINTRESOURCE(IDC_CURSOR1));
+	const char *windowName = Edition::WindowName();
+	LPCSTR icon = MAKEINTRESOURCE(EditionResources::Icon(IDI_SUN));
+	ProgramIcon = LoadIcon(instance, icon);
+	HICON smallIcon = static_cast<HICON>(LoadImageA(instance, icon, IMAGE_ICON,
+		GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+	ProgramCursor = LoadCursor(ProgramInstance, MAKEINTRESOURCE(EditionResources::Cursor(IDC_CURSOR1)));
 
 	WNDCLASS wndclass;
 	wndclass.style = CS_HREDRAW | CS_VREDRAW;
@@ -425,18 +427,20 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 	wndclass.hCursor = ProgramCursor;
 	wndclass.hbrBackground = NULL;
 	wndclass.lpszMenuName = NULL;
-	wndclass.lpszClassName = WINDOW_NAME;
+	wndclass.lpszClassName = windowName;
 
 	RegisterClass(&wndclass);
 
 	if (WindowedMode) {
-		MainWindow = CreateWindowEx(0, WINDOW_NAME, WINDOW_NAME, WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX, 0, 0, 0, 0, NULL, NULL, instance, NULL);
+		MainWindow = CreateWindowEx(0, windowName, windowName, WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX, 0, 0, 0, 0, NULL, NULL, instance, NULL);
 
 		Display::SizeWindow(MainWindow, width, height);
 	} else {
-		MainWindow = CreateWindowEx(0, WINDOW_NAME, WINDOW_NAME, WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);
+		MainWindow = CreateWindowEx(0, windowName, windowName, WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);
 	}
 
+	SendMessage(MainWindow, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(ProgramIcon));
+	SendMessage(MainWindow, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon ? smallIcon : ProgramIcon));
 	Game::hIMC = ImmGetContext(MainWindow);
 	ImmAssociateContext(MainWindow, NULL);
 
@@ -447,7 +451,7 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 
 	RegisterHotKey(MainWindow, 1, MOD_ALT|MOD_CONTROL|MOD_SHIFT, VK_M);
 
-	SetCursor(LoadCursor(ProgramInstance, MAKEINTRESOURCE(IDC_CURSOR1)));
+	SetCursor(ProgramCursor);
 }
 
 // FUNCTION: GAMEMD 0x00777E00

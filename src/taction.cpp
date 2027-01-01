@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "globals.h"
 #include "taction.h"
@@ -264,7 +265,9 @@ void TActionClass::Build_INI_Entry(std::string &ptr) const
 	}
 
 	if (!str || !*str) str = "-1";
-	if (type == PARAM_CODE_NUMBER_AND_SUPER) {
+	if (Edition::IsRA2() && type == PARAM_CODE_NUMBER_AND_TECHNO) {
+		IniText::Append(ptr, "%d,%d,%d,%d,%d,%d,%d,%d", Action, type, Data.Value, TriggerRect.X, TriggerRect.Y, TriggerRect.Width, TriggerRect.Height, Value2);
+	} else if (type == PARAM_CODE_NUMBER_AND_SUPER) {
 		IniText::Append(ptr, "%d,%d,%d,%d,%d,%d,%d,%d", Action, type, super, TriggerRect.X, TriggerRect.Y, TriggerRect.Width, TriggerRect.Height, amount);
 	} else if (type == PARAM_CODE_BUILDING_AND_LOCATION) {
 		IniText::Append(ptr, "%d,%d,%s,%d,%d,%d,%d,%s", Action, type, str, TriggerRect.X, TriggerRect.Y, TriggerRect.Width, TriggerRect.Height, Waypoint_To_Name(EffectLocation));
@@ -288,6 +291,15 @@ bool TActionClass::Read_INI(IniText::Tokens &fields)
 		!fields.Integer(TriggerRect.Width) || !fields.Integer(TriggerRect.Height)) return false;
 	char *temp = fields.Next();
 	Action = static_cast<TActionType>(action);
+	if (Edition::IsRA2() && code == PARAM_CODE_NUMBER_AND_TECHNO) {
+		// GAME.EXE parameter 9 is an index and a level / flash duration.
+		// A YR name must not silently turn into an index of zero.
+		int index, amount;
+		if (!temp || !IniText::Tokens(text).Integer(index) || !IniText::Tokens(temp).Integer(amount)) return false;
+		Data.Value = index;
+		Value2 = amount;
+		return true;
+	}
 	const int val = atoi(text);
 
 	switch (code) {
@@ -356,9 +368,7 @@ bool TActionClass::Read_INI(IniText::Tokens &fields)
 	}
 
 	if (temp != NULL) {
-		if (code == PARAM_CODE_TEAM_AND_TIME) {
-			Data.Value = atoi(temp);
-		} else if (code == PARAM_CODE_NUMBER_AND_TECHNO) {
+		if (code == PARAM_CODE_TEAM_AND_TIME || code == PARAM_CODE_NUMBER_AND_TECHNO) {
 			Data.Value = atoi(temp);
 		} else if (code == PARAM_CODE_NUMBER_AND_SUPER) {
 			Value2 = atoi(temp);
@@ -372,6 +382,25 @@ bool TActionClass::Read_INI(IniText::Tokens &fields)
 // FUNCTION: GAMEMD 0x006DD8B0
 bool TActionClass::operator() (HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell)
 {
+	// The last 1.006 action is 117. Its dispatcher ignores unknown actions.
+	if (Edition::IsRA2()) {
+		if (Action > TACTION_PLAY_INGAME_MOVIE_PAUSE) return true;
+		// These commands accept the empty house as a successful no-op.
+		// The return value determines whether the enclosing trigger fires.
+		if (Data.House == HOUSE_NONE) {
+			switch (Action) {
+				case TACTION_MAKE_ALLY:
+				case TACTION_MAKE_ENEMY:
+				case TACTION_BEGIN_PRODUCTION:
+				case TACTION_FIRE_SALE:
+				case TACTION_AUTOCREATE:
+				case TACTION_BEGIN_AI_TRIGGERS:
+				case TACTION_STOP_AI_TRIGGERS:
+				case TACTION_CHEER:
+					return true;
+			}
+		}
+	}
 	bool success = true;
 
 	if (object != NULL && !object->IsActive) {
@@ -847,14 +876,15 @@ bool TActionClass::TAction_ALL_CHANGE_HOUSE(HouseClass * house, ObjectClass * , 
 
 	for (int index = 0; index < Technos.Count(); index++) {
 		TechnoClass * techno = Technos[index];
-		if (techno->House == house) {
+		if (techno && techno->House == house) {
 			BuildingClass * building = (BuildingClass *)techno;
-			if (techno == NULL || techno->RTTI != RTTI_BUILDING || building->Class == NULL || (!building->Class->IsPowered && !building->Class->PoweredSpecial)) {
+			if (Edition::IsRA2() || techno->RTTI != RTTI_BUILDING || building->Class == NULL || (!building->Class->IsPowered && !building->Class->PoweredSpecial)) {
 				Technos[index]->Captured(hptr, false);
 				retval = true;
 			}
 		}
 	}
+	if (Edition::IsRA2()) return retval;
 
 	for (int index2 = 0; index2 < Technos.Count(); index2++) {
 		TechnoClass * techno = Technos[index2];
@@ -1448,6 +1478,7 @@ bool TActionClass::TAction_RESIZE_PLAYER_VIEW(HouseClass * , ObjectClass * , Tri
 	for (int i = Buildings.Count() - 1; i >= 0; i--) {
 		Buildings[i]->Update_Radar_Position(true);
 	}
+	if (Edition::IsRA2()) VoxClass::Play("EVA_NewTerrainDiscovered", -1, -1);
 
 	return(true);
 }
@@ -1464,7 +1495,7 @@ bool TActionClass::TAction_PLAY_ANIM(HouseClass *house, ObjectClass * , TriggerC
 		coord.Z += BRIDGE_LEPTON_HEIGHT;
 	}
 	AnimClass * anim = new AnimClass(AnimTypes[Data.Anim], coord);
-	anim->Set_Owner_House(house);
+	if (!Edition::IsRA2()) anim->Set_Owner_House(house);
 	anim->IsInert = true;
 	return(true);
 }
@@ -1625,7 +1656,8 @@ bool TActionClass::TAction_ZOOM_OUT(HouseClass * , ObjectClass * , TriggerClass 
 // FUNCTION: GAMEMD 0x006E2950
 bool TActionClass::TAction_RESHROUD(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
-	Map.Reset_Shroud_All(house);
+	if (Edition::IsRA2()) Map.Shroud_The_Map(PlayerPtr);
+	else Map.Reset_Shroud_All(house);
 	return(true);
 }
 
@@ -2035,16 +2067,23 @@ bool TActionClass::TAction_IRON_CURTAIN(HouseClass *, ObjectClass *, TriggerClas
 		if (!Map.Is_Valid(cell)) continue;
 		ObjectClass * object = Map[cell].Cell_Occupier();
 		while (object != NULL) {
+			ObjectClass *next = object->Next;
 			object->IronCurtain(Rule->IronCurtainDuration, NULL, false);
-			object = object->Next;
+			object = next;
 		}
 	}
 	return(true);
 }
 
 // FUNCTION: GAMEMD 0x006E37F0
-bool TActionClass::TAction_SET_TECH_LEVEL(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
+bool TActionClass::TAction_SET_TECH_LEVEL(HouseClass *house, ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Edition::IsRA2()) {
+		if (unsigned(Data.Value) >= unsigned(TechnoTypes.Count())) return false;
+		TechnoTypes[Data.Value]->Level = Value2;
+		if (house) house->IsRecalcNeeded = true;
+		return true;
+	}
 	for (int index = TechnoTypes.Count() - 1; index >= 0; index--) {
 		TechnoTypeClass * type = TechnoTypes[index];
 		if (TechnoID == type->IniName) {
@@ -2383,6 +2422,11 @@ bool TActionClass::TAction_SWITCH_TAB(HouseClass * , ObjectClass * , TriggerClas
 // FUNCTION: GAMEMD 0x006E4150
 bool TActionClass::TAction_FlashCameo(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Edition::IsRA2()) {
+		if (unsigned(Data.Value) >= unsigned(TechnoTypes.Count())) return false;
+		Map.Flash_Cameo(TechnoTypes[Data.Value], Value2);
+		return true;
+	}
 	int found = -1;
 	for (int index = TechnoTypes.Count() - 1; index >= 0; index--) {
 		if (TechnoID == TechnoTypes[index]->IniName) {
@@ -2554,6 +2598,9 @@ bool TActionClass::TAction_FlashBuildingsOfType(HouseClass * house, ObjectClass 
 // FUNCTION: GAMEMD 0x006E45E0
 HouseClass * TActionClass::FindHouseByIndex(TriggerClass * trig, int index) const
 {
+	// 1.006 names a country directly. Player slots and the last entering
+	// house are extensions understood by GAMEMD.
+	if (Edition::IsRA2()) return HouseClass::House_From_HousesType(index);
 	if (trig == NULL) {
 		return(NULL);
 	}

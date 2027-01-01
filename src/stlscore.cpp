@@ -61,7 +61,6 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 void __fastcall Load_Side_Score_Screen_Art(int side);
 void Free_Side_Score_Screen_Art(void);
 void __fastcall Draw_Side_Score_Screen(Surface * surface, Rect const * rect);
-int __fastcall Dialog_Box(int resource, DLGPROC proc, bool focus);
 int CALLBACK Score_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 namespace OwnerDraw { int __fastcall Default_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam); }
 
@@ -87,7 +86,7 @@ void STLScoreScreen::Present(void)
 	Rect rect(0, 0, VideoModeWidth, VideoModeHeight);
 	Draw_Side_Score_Screen(HiddenSurface, &rect);
 	Update_Visible_Surface(true, HiddenSurface, false);
-	Dialog_Box(IDD_SINGLE_PLAYER_SCORE, Score_Dialog_Proc, false);
+	Dialog_Box(IDD_SINGLE_PLAYER_SCORE, Score_Dialog_Proc, nullptr);
 	Draw_Side_Score_Screen(HiddenSurface, &rect);
 	Update_Visible_Surface(true, HiddenSurface, false);
 	Free_Side_Score_Screen_Art();

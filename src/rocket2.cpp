@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "game_edition.h"
 #include "geometry.h"
 #include "rect.h"
 #include "vector.h"
@@ -30,7 +31,6 @@ enum {
 	TALK_PORT_BLITZ = 6
 };
 
-static char PacketRouterProgram[] = "mphmd.exe";
 
 // SYNTHETIC: GAMEMD 0x006635F0 SYMBOL
 // _$E2
@@ -225,6 +225,7 @@ bool OwnerTalkClass::Start_Router(unsigned char * ip)
 	STARTUPINFO startup;
 	PROCESS_INFORMATION process;
 	char command[256];
+	const char *router = Edition::Select("mph.exe", "mphmd.exe");
 	char buffer[1024];
 	int length;
 	unsigned short product_id;
@@ -237,21 +238,21 @@ bool OwnerTalkClass::Start_Router(unsigned char * ip)
 	if (ip == NULL) {
 		if (Session.Players.Count() == 0) {
 			unsigned char * local = PacketTransport->Get_Local_Address(0);
-			sprintf(command, "mphmd.exe %d.%d.%d.%d", local[0], local[1], local[2], local[3]);
+			sprintf_s(command, "%s %d.%d.%d.%d", router, local[0], local[1], local[2], local[3]);
 		} else {
 			IPXAddressClass * player = &Session.Players[0]->Address;
 			if (player != NULL) {
 				NetNumType net;
 				NetNodeType node;
 				player->Get_Address(net, node);
-				sprintf(command, "mphmd.exe %d.%d.%d.%d", node[0], node[1], node[2], node[3]);
+				sprintf_s(command, "%s %d.%d.%d.%d", router, node[0], node[1], node[2], node[3]);
 				Session.PacketRouterAddressTranslate = *player;
 				Session.PacketRouterPort = 0;
 				DebugString("Session.PacketRouterAddressTranslate = %s\n", Session.PacketRouterAddressTranslate.As_String(NULL));
 			}
 		}
 	} else {
-		sprintf(command, "mphmd.exe %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+		sprintf_s(command, "%s %d.%d.%d.%d", router, ip[0], ip[1], ip[2], ip[3]);
 		IPXAddressClass * player = &Session.Players[0]->Address;
 		if (player != NULL) {
 			NetNumType net;
@@ -268,7 +269,7 @@ bool OwnerTalkClass::Start_Router(unsigned char * ip)
 			DebugString("Session.PacketRouterAddressTranslate = %s\n", Session.PacketRouterAddressTranslate.As_String(NULL));
 		}
 	}
-	int result = CreateProcess(PacketRouterProgram, command, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP, NULL, NULL, &startup, &process);
+	int result = CreateProcess(router, command, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP, NULL, NULL, &startup, &process);
 	if (!result) {
 		DebugString("CreateProcess failed with error %d, %s\n", GetLastError(), result);
 	} else {

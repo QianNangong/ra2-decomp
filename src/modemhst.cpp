@@ -8,6 +8,7 @@
 
 int Channel_Version(void);
 #include "geometry.h"
+#include "savepath.h"
 #include "modemhst.h"
 #include "_rules.h"
 #include "_timer.h"
@@ -485,7 +486,7 @@ void ModemHost::InitDialog(void)
 
 	Session.NetOpen = 1;
 
-	if (CCFileClass(Session.ScenarioFileName).Is_Available()) {
+	if (CCFileClass(save::MapFile(Session.ScenarioFileName).c_str()).Is_Available()) {
 		MultiplayerMapPreview = new MapPreviewClass;
 		MultiplayerMapPreview->Read_INI_Preview(Session.ScenarioFileName);
 		PostMessage(_Dialog, WM_PAINT, 0, 0);
@@ -983,8 +984,8 @@ void ModemHost::SelectRandomMap(void)
 	IsRandomMap = false;
 
 	if (Do_Random_Map_Dialog(ModemHostCallback) == IDOK) {
+		if (!RandomMapGen.SeedData.Save(RANDOM_MAP_FILE_NAME)) return;
 		IsRandomMap = true;
-		RandomMapGen.SeedData.Save(RANDOM_MAP_FILE_NAME);
 
 		if (MultiplayerMapPreview != NULL) {
 			delete MultiplayerMapPreview;
@@ -1017,7 +1018,7 @@ void ModemHost::SelectRandomMap(void)
 			Session.Options.ScenarioIndex = index;
 			strcpy(Session.ScenarioFileName, RANDOM_MAP_FILE_NAME);
 			strcpy(Scen->ScenarioName, Session.ScenarioFileName);
-			if (CCFileClass(Session.ScenarioFileName).Is_Available()) {
+			if (CCFileClass(save::MapFile(Session.ScenarioFileName).c_str()).Is_Available()) {
 				MultiplayerMapPreview = new MapPreviewClass;
 				MultiplayerMapPreview->Read_PCX_Preview("RandMap.img");
 				PostMessage(_Dialog, WM_PAINT, 0, 0);
@@ -1246,7 +1247,7 @@ void ModemHost::SendGameOptions(void)
 	sendpacket.ScenarioInfo.UnitCount = Session.Options.UnitCount;
 
 	wcsncpy_s(sendpacket.ScenarioInfo.Scenario, Session.Scenarios[Session.Options.ScenarioIndex]->Description(), _TRUNCATE);
-	CCFileClass file(Session.Scenarios[Session.Options.ScenarioIndex]->Get_Filename());
+	CCFileClass file(save::MapFile(Session.Scenarios[Session.Options.ScenarioIndex]->Get_Filename()).c_str());
 
 	sendpacket.ScenarioInfo.FileLength = file.Size();
 

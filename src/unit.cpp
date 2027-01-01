@@ -5,6 +5,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "rule_math.h"
+#include "game_edition.h"
 #include "placement.h"
 #include "deploy.h"
 #include "ftimer.h"
@@ -53,6 +55,7 @@
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
+#include "psystype.h"
 #include "revent.h"
 #include "rules.h"
 #include "scheme.h"
@@ -228,10 +231,11 @@ UnitClass::~UnitClass(void)
 // FUNCTION: GAMEMD 0x007359F0
 void UnitClass::Tunnel_AI(void)
 {
-	bool finished = Tubes[CurrentTube]->Dirs[CurrentTubeDir] == FACING_NONE;
+	auto *tube = Tubes[CurrentTube];
+	bool finished = CurrentTubeDir < 0 || CurrentTubeDir >= tube->Get_Count() ||
+		CurrentTubeDir >= int(ARRAY_SIZE(tube->Dirs)) - 1 || tube->Dirs[CurrentTubeDir] == FACING_NONE;
 	if (!finished) {
 		int distance = Distance(LastTubeCoord);
-		TubeClass * tube = Tubes[CurrentTube];
 		Get_Coord();
 
 		DirType direction = Direction(LastTubeCoord);
@@ -421,7 +425,7 @@ void UnitClass::AI(void)
 			int rx = Random_Pick(-170, 170);
 			int ry = Random_Pick(-170, 170);
 			coord = PositionCoord + Coord(ry, rx, -Get_Height_AGL());
-			new AnimClass(Rule->Wake, coord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
+			if (Rule->Wake) new AnimClass(Rule->Wake, coord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0, false);
 		}
 	}
 
@@ -515,7 +519,9 @@ void UnitClass::Rotation_AI(void)
 	}
 
 	if (Class->TurretSpins) {
-		SecondaryFacing.Set_Desired((Dir256)(SecondaryFacing.Current().As_Dir256() + DIR_STEP_32));
+		const DirType next((Dir256)(SecondaryFacing.Current().As_Dir256() + DIR_STEP_32));
+		if (Edition::IsRA2()) SecondaryFacing.Set(next);
+		else SecondaryFacing.Set_Desired(next);
 	} else {
 		IsRotating = false;
 		if (Class->IsTurretEquipped) {
@@ -524,17 +530,13 @@ void UnitClass::Rotation_AI(void)
 					IsRotating = SecondaryFacing.Is_Rotating();
 				}
 			} else if (TarCom == NULL) {
-				bool ready = true;
-				if (Frame - LastFireBulletFrame < Rule->GuardAreaTargetingDelay + 5) {
-					ready = false;
-				}
-				if (BunkerLinkedItem != NULL) {
-					ready = false;
-				}
-				if (!(Class->IsSimpleDeployer && Deployed) && ready) {
+				// RA2 returns an idle turret to the hull or travel direction as
+				// soon as its current turn ends, even just after firing.
+				if (Edition::IsRA2() || (!(Class->IsSimpleDeployer && Deployed) &&
+					BunkerLinkedItem == NULL && Frame - LastFireBulletFrame >= Rule->GuardAreaTargetingDelay + 5)) {
 					WeaponDataStruct const * weapon = GetTurretWeapon();
 					bool locked = Is_Weapon_Valid(weapon) && ((YRWeaponDataStruct const *)weapon)->TurretLocked;
-					if (NavCom != NULL && !locked && !Is_Using_Jumpjet()) {
+					if (NavCom != NULL && !locked && (Edition::IsRA2() || !Is_Using_Jumpjet())) {
 						if (!IsAttackedByLocomotor) {
 							SecondaryFacing.Set_Desired(Direction(NavCom));
 						}
@@ -999,11 +1001,14 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			Stun();
 		} else {
 			Death_Announcement(source);
-			if (water_level && IsToExplode && Map[Get_Coord()].Land_Type() == LAND_WATER) {
-				if (Rule->Wake) new AnimClass(Rule->Wake, PositionCoord);
-				if (Rule->SplashList.Count()) new AnimClass(Rule->SplashList[Rule->SplashList.Count() - 1], PositionCoord + Coord(0, 0, 5));
-			} else {
-				Explode();
+			if (!Firestorm_Death(warhead)) {
+				const bool splash = Edition::IsRA2() ? HeightAGL <= 10 : water_level;
+				if (splash && IsToExplode && Map[Get_Coord()].Land_Type() == LAND_WATER) {
+					if (Rule->Wake) new AnimClass(Rule->Wake, PositionCoord);
+					if (Rule->SplashList.Count()) new AnimClass(Rule->SplashList[Rule->SplashList.Count() - 1], PositionCoord + Coord(0, 0, 5));
+				} else {
+					Explode();
+				}
 			}
 		}
 
@@ -1498,7 +1503,8 @@ bool UnitClass::Try_To_Deploy(void)
 							Cell center = building->PositionCoord.As_Cell();
 							House->Set_Base_Spawn_Cell(center);
 							House->Begin_Construction();
-							House->Base.Nodes[0].CellID = center;
+							// Custom rules may leave the AI without any eligible build nodes.
+							if (House->Base.Nodes.Count()) House->Base.Nodes[0].CellID = center;
 							House->Base.PlacementCenter = center;
 							House->IsStarted = true;
 							House->IsAITriggersOn = true;
@@ -2281,7 +2287,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 {
 	VoxelDataStruct * voxl;
 	ShapeSet const * shapefile = (ShapeSet const *)Get_Image_Data();
-	if (!shapefile) return;
+	if (!shapefile || shapefile->Get_Count() <= 0) return;
 	bool barrel_above_turret = true;
 	int shapenum;
 
@@ -2307,6 +2313,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	} else {
 		shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames + TotalFramesWalked % MAX(Class->WalkFrames, 1);
 	}
+	if (shapenum < 0 || shapenum >= shapefile->Get_Count()) shapenum = 0;
 
 	if (Class->IsTurretEquipped) {
 
@@ -2315,7 +2322,10 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			drawpoint.Y -= 14;
 		}
 
-		Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
+		const int shadow = shapenum + shapefile->Get_Count() / 2;
+		if (shadow < shapefile->Get_Count()) {
+			Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shadow, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
+		}
 
 		Surface * old_surface = LogicalSurface;
 		LogicalSurface = EightBitSurface;
@@ -2562,6 +2572,26 @@ int UnitClass::Deploy_Fire_Weapon(AbstractClass *target) const
 	return Is_Weapon_Valid(Get_Class_Weapon_Data(0)) ? 0 : -1;
 }
 
+// A 1.006 refinery picks each stack's smoke from its damage systems in
+// reverse INI order. Do not draw from the scenario RNG for an active stack.
+static void Start_Refinery_Smoke(BuildingClass &refinery)
+{
+	const auto &systems = refinery.Class->DamageParticleSystems;
+	DynamicVectorClass<ParticleSystemTypeClass const *> smoke;
+	for (int i = systems.Count() - 1; i >= 0; --i) {
+		if (systems[i] && systems[i]->BehavesLike == PSYS_BEHAVIOR_SMOKE) smoke.Add(systems[i]);
+	}
+	if (smoke.Count() == 0) return;
+	auto start = [&](int slot, Coord offset) {
+		if (refinery.ParticleSystems[slot]) return;
+		const auto *effect = smoke[Scen->RandomNumber(0, smoke.Count() - 1)];
+		refinery.ParticleSystems[slot] = new ParticleSystemClass(effect,
+			refinery.Get_Coord() + offset, nullptr, &refinery, COORD_NONE, nullptr);
+	};
+	start(5, refinery.Class->RefinerySmokeOffsetOne);
+	start(6, refinery.Class->RefinerySmokeOffsetTwo);
+}
+
 // FUNCTION: GAMEMD 0x0073D630
 int UnitClass::Do_MISSION_UNLOAD(void)
 {
@@ -2769,11 +2799,16 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 				return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 			} else {
 				if (Fetch_Stage() >= Rule->HarvesterDumpRate * TICKS_PER_MINUTE) {
-					building->UpdateRefinerySmokeSystems();
+					if (Edition::IsRA2()) {
+						if (Get_Height_AGL() > -10) Start_Refinery_Smoke(*building);
+					} else {
+						building->UpdateRefinerySmokeSystems();
+					}
 					if (!building->Anim_Active(BANIM_SPECIAL_ONE)) building->Begin_Anim(BANIM_SPECIAL_ONE, building->HealthRatio <= Rule->ConditionYellow, false, 0);
 					int slot = Storage.First_Used_Slot();
 					HouseClass * owner = building->Owner_HouseClass();
 					int purifiers = owner->NumOrePurifiers;
+					if (Edition::IsRA2() && owner->Power_Fraction() < 1.0) purifiers = 0;
 					if (!owner->IsHuman && Session.Type != GAME_NORMAL) purifiers += Rule->AIVirtualPurifiers[owner->Difficulty];
 					float amount = slot != -1 ? Storage.Get_Amount(slot) : 0.0f;
 					float bonus = (float)purifiers * Rule->PurifierBonus * amount;
@@ -2987,7 +3022,10 @@ int UnitClass::Do_MISSION_HARVEST(void)
 
 		case GOINGTOIDLE:
 			if (IsUseless) {
-				if (TryNearestDockBuilding((TypeList<BuildingTypeClass *> *)&Rule->RepairBay, 0, 1) != NULL) {
+				const bool repair = Edition::IsRA2()
+					? (Rule->RepairBay.Count() && Rule->RepairBay[0] && House->BQuantity.Value(Rule->RepairBay[0]->HeapID) > 0)
+					: TryNearestDockBuilding((TypeList<BuildingTypeClass *> *)&Rule->RepairBay, 0, 1) != NULL;
+				if (repair) {
 					QueueMission(MISSION_REPAIR, false);
 				} else {
 					QueueMission(MISSION_HUNT, false);
@@ -3721,6 +3759,11 @@ bool UnitClass::Flag_Remove(void)
 // FUNCTION: GAMEMD 0x00740E50
 int UnitClass::Pip_Count(void) const
 {
+	if (Edition::IsRA2() && Class->PipScale == PIPSCALE_TIBERIUM) {
+		if (Class->Capacity <= 0) return 0;
+		const double fraction = Storage.Get_Total_Amount() / Class->Capacity;
+		return int(Class->Max_Pips() * fraction + 0.5);
+	}
 	return(BASECLASS::Pip_Count());
 }
 
@@ -3816,7 +3859,7 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which, bool check_
 			return(FIRE_MOVING);
 		}
 
-		if (!weapon->FireWhileMoving) {
+		if (!Edition::IsRA2() && !weapon->FireWhileMoving) {
 			if (!Class->BalloonHover && NavCom != NULL) {
 				return(FIRE_MOVING);
 			}
@@ -3867,7 +3910,7 @@ BulletClass * UnitClass::Fire_At(AbstractClass * target, int which)
 	WeaponTypeClass const * weap = data->Weapon;
 
 	bool sync = false;
-	if (which == 0 && weap->Burst > 0) {
+	if (which == 0 && weap->Burst > 0 && BurstIndex >= 0) {
 		int burst = BurstIndex % weap->Burst;
 		int frame = burst < 2 ? Class->FiringSyncFrame[burst] : -1;
 		sync = FiringSyncDelay != -1 && frame != -1;
@@ -5125,7 +5168,7 @@ bool UnitClass::Handle_Notification(DWORD message, DWORD extra)
 	}
 	if (IsAttackedByLocomotor) {
 		int strength = Rule->CurrentStrengthDamage ? Strength : Class->MaxStrength;
-		int damage = (int)(strength * Rule->FallingDamageMultiplier);
+		int damage = RuleMath::ToInt(strength * Rule->FallingDamageMultiplier);
 		if (damage < 0) damage = 0;
 
 		TechnoClass * payback = this;

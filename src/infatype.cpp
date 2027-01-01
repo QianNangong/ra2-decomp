@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "savefields.h"
 #include "_rules.h"
 #include "swizzle.h"
@@ -165,13 +166,11 @@ InfantryTypeClass::InfantryTypeClass(char const * ininame) :
 	ConsideredAircraft = false;
 	Bunkerable = false;
 
-	DoControls = new DoInfoStruct[SEQUENCE_COUNT];
+	// Saves and CRCs include the entire array, even the sound entries and
+	// extra YR sequences that have no counterparts in the original art.
+	DoControls = new DoInfoStruct[SEQUENCE_COUNT]{};
 	for (InfantrySequence i = SEQUENCE_READY; i < SEQUENCE_COUNT; i++) {
-		DoControls[i].Frame = 0;
-		DoControls[i].Count = 0;
-		DoControls[i].Jump = 0;
 		DoControls[i].Facing = FACING_NONE;
-		DoControls[i].SoundCount = 0;
 	}
 }
 
@@ -255,14 +254,17 @@ void InfantryTypeClass::Read_Sequence_INI(void)
 	if (ArtINI.Get_String(Graphic_Name(), "Sequence", "", seqname, sizeof(seqname)) > 0) {
 		DoInfoStruct * control = DoControls;
 
-		for (int i = 0; i < SEQUENCE_COUNT; i++) {
+		// Original ART.INI ends with Panic. The shared type still reserves
+		// the four extra slots for YR and for the modern save format.
+		const int count = Edition::IsRA2() ? SEQUENCE_SHOVEL : SEQUENCE_COUNT;
+		for (int i = 0; i < count; i++) {
 			char dostring[32];
 			char facing[10] = {""};
 
 			if (ArtINI.Get_String(seqname, SequenceName[i], "", dostring, sizeof(dostring)) > 0) {
 				DoInfoStruct * doinfo = &control[i];
 
-				sscanf(dostring, "%d,%d,%d,%s", &doinfo->Frame, &doinfo->Count, &doinfo->Jump, facing);
+				sscanf(dostring, "%d,%d,%d,%9s", &doinfo->Frame, &doinfo->Count, &doinfo->Jump, facing);
 				if (strcmp("N", facing) == 0) {
 					doinfo->Facing = FACING_N;
 				} else if (strcmp("NE", facing) == 0) {
@@ -282,6 +284,7 @@ void InfantryTypeClass::Read_Sequence_INI(void)
 				}
 			}
 
+			if (Edition::IsRA2()) continue;
 			char soundkey[200];
 			sprintf(soundkey, "%sSounds", SequenceName[i]);
 			if (ArtINI.Get_String(seqname, soundkey, "", dostring, sizeof(dostring)) > 0) {
@@ -314,7 +317,9 @@ bool InfantryTypeClass::Read_INI(CCINIClass & ini)
 
 	if (BASECLASS::Read_INI(ini)) {
 		Pip = ini.Get_PipEnum(IniName, "Pip", Pip);
-		OccupyPip = ini.Get_PipEnum(IniName, "OccupyPip", OccupyPip);
+		if (!Edition::IsRA2()) {
+			OccupyPip = ini.Get_PipEnum(IniName, "OccupyPip", OccupyPip);
+		}
 		OccupyWeapon.Weapon = TGet_Class(ini, IniName, "OccupyWeapon", OccupyWeapon.Weapon);
 		EliteOccupyWeapon.Weapon = TGet_Class(ini, IniName, "EliteOccupyWeapon", EliteOccupyWeapon.Weapon);
 		VoiceComment = ini.Get_VocType_List(ini, IniName, "VoiceComment", VoiceComment);
@@ -332,7 +337,9 @@ bool InfantryTypeClass::Read_INI(CCINIClass & ini)
 		Occupier = ini.Get_Bool(IniName, "Occupier", Occupier);
 		Assaulter = ini.Get_Bool(IniName, "Assaulter", Assaulter);
 		DirectionDistance = ini.Get_Int(IniName, "DetectionDistance", DirectionDistance);
-		HarvestRate = ini.Get_Int(IniName, "HarvestRate", HarvestRate);
+		if (!Edition::IsRA2()) {
+			HarvestRate = ini.Get_Int(IniName, "HarvestRate", HarvestRate);
+		}
 		IsBomber = ini.Get_Bool(IniName, "C4", IsBomber);
 		IsCivilian = ini.Get_Bool(IniName, "Civilian", IsCivilian);
 		IsEngineer = ini.Get_Bool(IniName, "Engineer", IsEngineer);
@@ -342,9 +349,11 @@ bool InfantryTypeClass::Read_INI(CCINIClass & ini)
 		IsVehicleThief = ini.Get_Bool(IniName, "VehicleThief", IsVehicleThief);
 		IsDoggie = ini.Get_Bool(IniName, "Doggie", IsDoggie);
 		Deployer = ini.Get_Bool(IniName, "Deployer", Deployer);
-		DeployedCrushable = ini.Get_Bool(IniName, "DeployedCrushable", DeployedCrushable);
-		UseOwnName = ini.Get_Bool(IniName, "UseOwnName", UseOwnName);
-		JumpJetTurn = ini.Get_Bool(IniName, "JumpJetTurn", JumpJetTurn);
+		if (!Edition::IsRA2()) {
+			DeployedCrushable = ini.Get_Bool(IniName, "DeployedCrushable", DeployedCrushable);
+			UseOwnName = ini.Get_Bool(IniName, "UseOwnName", UseOwnName);
+			JumpJetTurn = ini.Get_Bool(IniName, "JumpJetTurn", JumpJetTurn);
+		}
 		if (IsBomber) IsCapture = true;
 		if (IsEngineer) IsCapture = true;
 		if (IsAgent) IsCapture = true;

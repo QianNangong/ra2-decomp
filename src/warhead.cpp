@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "game_edition.h"
 #include "animtype.h"
 #include "warhead.h"
 #include "globals.h"
@@ -168,13 +169,13 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		IsConventional = ini.Get_Bool(Name(), "Conventional", IsConventional);
 		IsWallDestroyer = ini.Get_Bool(Name(), "Wall", IsWallDestroyer);
 		WallAbsoluteDestroyer = ini.Get_Bool(Name(), "WallAbsoluteDestroyer", WallAbsoluteDestroyer);
-		PenetratesBunker = ini.Get_Bool(Name(), "PenetratesBunker", PenetratesBunker);
+		if (!Edition::IsRA2()) PenetratesBunker = ini.Get_Bool(Name(), "PenetratesBunker", PenetratesBunker);
 		IsWoodDestroyer = ini.Get_Bool(Name(), "Wood", IsWoodDestroyer);
 		IsTiberiumDestroyer = ini.Get_Bool(Name(), "Tiberium", IsTiberiumDestroyer);
 		IsSparky = ini.Get_Bool(Name(), "Sparky", IsSparky);
 		Sonic = ini.Get_Bool(Name(), "Sonic", Sonic);
 		IsRocker = ini.Get_Bool(Name(), "Rocker", IsRocker);
-		DirectRocker = ini.Get_Bool(Name(), "DirectRocker", DirectRocker);
+		if (!Edition::IsRA2()) DirectRocker = ini.Get_Bool(Name(), "DirectRocker", DirectRocker);
 		IsFire = ini.Get_Bool(Name(), "Fire", IsFire);
 		IsBright = ini.Get_Bool(Name(), "Bright", IsBright);
 		CLDisableRed = ini.Get_Bool(Name(), "CLDisableRed", CLDisableRed);
@@ -190,15 +191,17 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 
 		IsEMEffect = ini.Get_Bool(Name(), "EMEffect", IsEMEffect);
 		MindControl = ini.Get_Bool(Name(), "MindControl", MindControl);
-		Poison = ini.Get_Bool(Name(), "Poison", Poison);
+		if (!Edition::IsRA2()) Poison = ini.Get_Bool(Name(), "Poison", Poison);
 		IvanBomb = ini.Get_Bool(Name(), "IvanBomb", IvanBomb);
 		ElectricAssault = ini.Get_Bool(Name(), "ElectricAssault", ElectricAssault);
 		Parasite = ini.Get_Bool(Name(), "Parasite", Parasite);
 		Temporal = ini.Get_Bool(Name(), "Temporal", Temporal);
-		IsLocomotor = ini.Get_Bool(Name(), "IsLocomotor", IsLocomotor);
-		Locomotor = ini.Get_CLSID(Name(), "Locomotor", Locomotor);
-		Airstrike = ini.Get_Bool(Name(), "Airstrike", Airstrike);
-		Psychedelic = ini.Get_Bool(Name(), "Psychedelic", Psychedelic);
+		if (!Edition::IsRA2()) {
+			IsLocomotor = ini.Get_Bool(Name(), "IsLocomotor", IsLocomotor);
+			Locomotor = ini.Get_CLSID(Name(), "Locomotor", Locomotor);
+			Airstrike = ini.Get_Bool(Name(), "Airstrike", Airstrike);
+			Psychedelic = ini.Get_Bool(Name(), "Psychedelic", Psychedelic);
+		}
 		BombDisarm = ini.Get_Bool(Name(), "BombDisarm", BombDisarm);
 		Paralyzes = ini.Get_Int(Name(), "Paralyzes", Paralyzes);
 		Culling = ini.Get_Bool(Name(), "Culling", Culling);
@@ -208,7 +211,7 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		ProneDamage = ini.Get_Float(Name(), "ProneDamage", ProneDamage);
 		Radiation = ini.Get_Bool(Name(), "Radiation", Radiation);
 		PsychicDamage = ini.Get_Bool(Name(), "PsychicDamage", PsychicDamage);
-		AffectsAllies = ini.Get_Bool(Name(), "AffectsAllies", AffectsAllies);
+		if (!Edition::IsRA2()) AffectsAllies = ini.Get_Bool(Name(), "AffectsAllies", AffectsAllies);
 		Bullets = ini.Get_Bool(Name(), "Bullets", Bullets);
 		IsVeinhole = ini.Get_Bool(Name(), "Veinhole", IsVeinhole);
 
@@ -217,24 +220,31 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 		ShakeYlo = ini.Get_Int(Name(), "ShakeYlo", ShakeYlo);
 		ShakeYhi = ini.Get_Int(Name(), "ShakeYhi", ShakeYhi);
 
-		MaxDebris = ini.Get_Int(Name(), "MaxDebris", MaxDebris);
-		MinDebris = ini.Get_Int(Name(), "MinDebris", MinDebris);
-		if (MinDebris < 0) {
-			MinDebris = 0;
-		}
-		if (MaxDebris < MinDebris) {
-			MaxDebris = MinDebris;
-		}
+		if (!Edition::IsRA2()) {
+			MaxDebris = ini.Get_Int(Name(), "MaxDebris", MaxDebris);
+			MinDebris = ini.Get_Int(Name(), "MinDebris", MinDebris);
+			if (MinDebris < 0) {
+				MinDebris = 0;
+			}
+			if (MaxDebris < MinDebris) {
+				MaxDebris = MinDebris;
+			}
 
-		DebrisTypes = TGet_TypeList<VoxelAnimTypeClass>(ini, Name(), "DebrisTypes", DebrisTypes);
-		DebrisMaximums = ini.Get_IntList(IniName, "DebrisMaximums", DebrisMaximums);
+			DebrisTypes = TGet_TypeList<VoxelAnimTypeClass>(ini, Name(), "DebrisTypes", DebrisTypes);
+			DebrisMaximums = ini.Get_IntList(IniName, "DebrisMaximums", DebrisMaximums);
+		}
 
 		char buffer[128];
 		if (ini.Get_String(Name(), "Verses", "100%%,100%%,100%%,100%%,100%%,100%%,100%%,100%%,100%%,100%%,100%%", buffer, sizeof(buffer))) {
-			char * aval = strtok(buffer, ",");
-			for (ArmorType armor = ARMOR_FIRST; armor < ARMOR_COUNT; armor++) {
-				Modifier[armor] = _Parse_Percentage(aval);
-				aval = strtok(NULL, ",");
+			// A map may override only part of the list. Missing entries must not
+			// shift the following armor classes or discard their base values.
+			char *entry = buffer;
+			for (ArmorType armor = ARMOR_FIRST; entry && armor < ARMOR_COUNT; armor++) {
+				char *next = strchr(entry, ',');
+				if (next) *next++ = '\0';
+				entry += strspn(entry, " \t");
+				if (*entry) Modifier[armor] = _Parse_Percentage(entry);
+				entry = next;
 			}
 		}
 
