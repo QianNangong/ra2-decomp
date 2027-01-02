@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
+#include "d2d_display.h"
 #include "mainloop.h"
 #include "_bench.h"
 #include "_command.h"
@@ -455,6 +457,7 @@ bool Main_Loop(void)
 		if (!local) break;
 	}
 
+	FrameTiming::FrameLog timing(Frame);
 	if (Frame >= Session.TrapFrame) {
 		Session.Trap_Object();
 	}
@@ -539,8 +542,14 @@ bool Main_Loop(void)
 
 	if (!Session.Play) {
 		if (SpecialDialog == SDLG_NONE && GameInFocus) {
-			Map.Input(input, x, y);
-			Keyboard_Process(input);
+			// Input dispatch may consume a queued software cursor update.
+			// Present it with the map drawn immediately afterwards.
+			Display::FrameBatch frame;
+			{
+				FrameTiming::Scope measure(FrameTiming::Input);
+				Map.Input(input, x, y);
+				Keyboard_Process(input);
+			}
 			if (Session.EnableMultiplayerDebug) {
 				Multiplayer_Debug_Print(false);
 			}
@@ -575,7 +584,10 @@ bool Main_Loop(void)
 		if (!Save_Game(name, description, false)) Report_Save_Failure();
 	}
 
-	Logic.AI();
+	{
+		FrameTiming::Scope measure(FrameTiming::Logic);
+		Logic.AI();
+	}
 
 	int scroll = ScrollSpeed;
 	if (Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2)) {
@@ -612,7 +624,10 @@ bool Main_Loop(void)
 	Session.ProcessFrames++;
 
 	PendingLanSave = false;
-	Queue_AI();
+	{
+		FrameTiming::Scope measure(FrameTiming::Queue);
+		Queue_AI();
+	}
 	Planning_Free_Nodes();
 	Call_Back();
 
@@ -622,8 +637,11 @@ bool Main_Loop(void)
 			Unlock_Scenario_Input();
 			ScenarioInputUnlockFrame = 0;
 		}
-		Sync_Delay();
-		Process_Deferred_Deletion();
+		{
+			FrameTiming::Scope measure(FrameTiming::Timer);
+			Sync_Delay();
+			Process_Deferred_Deletion();
+		}
 		Planning_Update();
 		if (PendingLanSave && GameActive && Session.Type == GAME_IPX) {
 			const auto *title = StringTable::LoadString("TXT_MULTIPLAYER_GAME", NULL, __FILE__, __LINE__);
@@ -633,6 +651,7 @@ bool Main_Loop(void)
 		return !GameActive;
 	}
 
+	timing.Ending();
 	InMainLoop = false;
 	return true;
 }
@@ -700,6 +719,7 @@ void Sync_Delay(void)
 				KeyNumType input = KN_NONE;
 				int x, y;
 				if (NetFrameTimer > 10) {
+					Display::FrameBatch frame;
 					Map.Input(input, x, y);
 					Keyboard_Process(input);
 					TacticalMap->AI();

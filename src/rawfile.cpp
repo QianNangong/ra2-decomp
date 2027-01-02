@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
 #include "rawfile.h"
 #include <climits>
 #include <cstddef>
@@ -74,6 +75,7 @@ int RawFileClass::Open(char const * filename, int rights)
 // FUNCTION: GAMEMD 0x0065CB50
 int RawFileClass::Open(int rights)
 {
+	FrameTiming::Scope measure(FrameTiming::OpenFile);
 	Close();
 
 	if (Filename == NULL) {
@@ -175,6 +177,7 @@ void RawFileClass::Close(void)
 // FUNCTION: GAMEMD 0x0065CCE0
 int RawFileClass::Read(void * buffer, int size)
 {
+	FrameTiming::Scope measure(FrameTiming::ReadFileData);
 	int	bytesread = 0;
 	int	opened = false;
 

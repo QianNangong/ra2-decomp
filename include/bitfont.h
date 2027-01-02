@@ -72,7 +72,7 @@ class BitFont
 		void * MissingChar;
 		Pixel32 * pGraphBuffer;
 		int PitchPixels;
-		int Unknown_14;
+		Surface *Target = nullptr;
 		int Stride;
 		int LineHeight;
 		int TabOrigin;

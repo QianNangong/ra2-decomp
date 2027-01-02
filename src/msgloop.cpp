@@ -41,16 +41,31 @@ int __fastcall Peek_Windows_Message(MSG *msg, HWND window, unsigned int filter_m
 int __fastcall Get_Windows_Message(MSG *msg, HWND window, unsigned int filter_min, unsigned int filter_max);
 extern int MessageLoopCount;
 
-// FUNCTION: GAMEMD 0x005D4D50
-void Windows_Message_Handler(void)
+// Score text uses many independent timers. On a busy machine later ticks
+// may arrive faster than the previous paints can drain. Return after one
+// short batch so the current numbers reach Direct2D and audio can run.
+static void Pump_Messages(const int *dialogResult)
 {
 	if (MainWindow == 0) return;
 
 	MSG msg;
 
 	MessageLoopCount++;
-	while (Peek_Windows_Message(&msg, NULL, 0, 0, PM_NOREMOVE)) {
-		if (!Get_Windows_Message(&msg, NULL, 0, 0)) {
+	LARGE_INTEGER deadline;
+	if (dialogResult) {
+		LARGE_INTEGER frequency;
+		QueryPerformanceFrequency(&frequency);
+		QueryPerformanceCounter(&deadline);
+		deadline.QuadPart += frequency.QuadPart / 120;
+	}
+	for (;;) {
+		if (dialogResult) {
+			LARGE_INTEGER now;
+			QueryPerformanceCounter(&now);
+			if (*dialogResult || now.QuadPart >= deadline.QuadPart) return;
+			if (!Peek_Windows_Message(&msg, NULL, 0, 0, PM_REMOVE) || msg.message == WM_QUIT) return;
+		} else if (!Peek_Windows_Message(&msg, NULL, 0, 0, PM_NOREMOVE) ||
+				!Get_Windows_Message(&msg, NULL, 0, 0)) {
 			return;
 		}
 #if RA2_REQUIRE_LAUNCHER
@@ -86,6 +101,17 @@ void Windows_Message_Handler(void)
 		TranslateMessage(&msg);
 		DispatchMessage(&msg);
 	}
+}
+
+// FUNCTION: GAMEMD 0x005D4D50
+void Windows_Message_Handler(void)
+{
+	Pump_Messages(nullptr);
+}
+
+void Score_Message_Handler(const int &result)
+{
+	Pump_Messages(&result);
 }
 
 // FUNCTION: GAMEMD 0x005D4E70

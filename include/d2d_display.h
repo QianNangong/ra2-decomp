@@ -13,11 +13,25 @@ namespace Display {
 	bool SizeWindow(HWND window, int width, int height);
 	void FitPosition(int &x, int &y, int width, int height, const RECT &work);
 	void Shutdown();
+	// Collect related writes on the window thread. The cursor can still
+	// signal from its worker, and explicit animation presents still work.
+	class FrameBatch {
+		bool active;
+	public:
+		explicit FrameBatch(bool enable = true);
+		~FrameBatch();
+		FrameBatch(const FrameBatch &) = delete;
+		FrameBatch &operator=(const FrameBatch &) = delete;
+	};
 	void FrameChanged();
+	void Repaint();
 	bool Flush();
 	void FlushPending();
 	void OnPresentMessage();
-	bool Present(const Pixel32 *pixels, int width, int height, int stride);
+	class Damage;
+	struct Scroll;
+	bool Present(const Pixel32 *pixels, int width, int height, int stride, const Damage *changes = nullptr,
+		const Scroll *scroll = nullptr);
 
 	Viewport GetViewport(HWND window);
 	bool FromScreen(HWND window, int &x, int &y);

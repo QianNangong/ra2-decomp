@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
 #include "ftimer.h"
 #include "win.h"
 #include "rect.h"
@@ -56,6 +57,7 @@ extern bool Debug_Map;
 #include "surface.h"
 #include "tactical.h"
 #include "dsurface.h"
+#include "d2d_display.h"
 #include "bench.hh"
 
 // SYNTHETIC: GAMEMD 0x004F4010 SYMBOL
@@ -201,6 +203,8 @@ extern void Multiplayer_Debug_Print(bool);
 // FUNCTION: GAMEMD 0x004F4480
 void GScreenClass::Render(void)
 {
+	// Sidebar, command bar, cursor and battlefield belong to one frame.
+	Display::FrameBatch frame;
 	Surface * oldpage = LogicalSurface;
 	LogicalSurface = CompositeSurface;
 
@@ -211,9 +215,13 @@ void GScreenClass::Render(void)
 	DrawFlags = GS_REDRAW_DIRTY;
 
 	if (!ChronoScreenEffect::Is_Running()) {
+		FrameTiming::Scope stage(FrameTiming::Pan);
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_PAN);
+		stage.Next(FrameTiming::Background);
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_BACKGROUND);
+		stage.Next(FrameTiming::UI);
 		Draw_It(complete);
+		stage.Next(FrameTiming::Foreground);
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_FOREGROUND);
 	}
 
@@ -235,7 +243,10 @@ void GScreenClass::Render(void)
 	}
 
 	MouseCursor->Draw_Mouse(CompositeSurface);
-	Blit_Display();
+	{
+		FrameTiming::Scope measure(FrameTiming::Composite);
+		Blit_Display();
+	}
 	LogicalSurface = oldpage;
 }
 
@@ -326,6 +337,14 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		}
 	}
 
+	// Shift the retained view before clearing its newly exposed edges.
+	// The original blit also leaves part of the bottom bar untouched.
+	const bool copied = surface == CompositeSurface && TacticalActive && CommandBarRect && !flip_mouse &&
+		(!TacticalMap || TacticalMap->ZoomFactor == 1.0) &&
+		src_rect.Width == dest_rect.Width && src_rect.Height == dest_rect.Height &&
+		dest_rect.X - src_rect.X == Map.ScreenX && dest_rect.Y - src_rect.Y == Map.ScreenY &&
+		static_cast<DSurface *>(VisibleSurface)->Copy_Battlefield(*CompositeSurface, dest_rect,
+			Map.ScreenX, Map.ScreenY, surface->Get_Height() - CommandBarRect->Height);
 	if (Map.ScreenX != 0) {
 		Rect fill_rect(0, 0, abs(Map.ScreenX), surface->Get_Height() - CommandBarRect->Height);
 		fill_rect.X = Map.ScreenX < 0 ? dest_rect.X + dest_rect.Width : dest_rect.X - Map.ScreenX;
@@ -344,7 +363,9 @@ void __fastcall Update_Visible_Surface(bool flip_mouse, Surface *surface, Rect *
 		MouseCursor->Draw_Mouse(surface, false);
 	}
 
-	VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0);
+	if (!copied) {
+		VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, _dialog_count == 0);
+	}
 
 	if (flip_mouse && MouseCursor != NULL) {
 		Sleep(50);

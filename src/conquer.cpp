@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
 #ifdef RA2_GAME_TESTS
 #include "../tests/game_driver.h"
 #include "saveload.h"
@@ -286,7 +287,7 @@ void Main_Game(int argc, char * argv[])
 	}
 
 #if defined(RA2_GAME_TESTS) && !defined(RA2_LAN_TESTS)
-	if (GameTest::Validate_IO()) DebugString("TEST resource and PCX checks complete\n");
+	if (!FrameProfile::Enabled && GameTest::Validate_IO()) DebugString("TEST resource and PCX checks complete\n");
 #endif
 	CONTEXT context = {};
 	RtlCaptureContext(&context);
@@ -327,7 +328,7 @@ void Main_Game(int argc, char * argv[])
 #ifdef RA2_GAME_TESTS
 		DebugString("TEST scenario started\n");
 		extern bool Check_Edition_Gameplay();
-		DebugString("TEST edition gameplay %s\n", Check_Edition_Gameplay() ? "passed" : "failed");
+		if (!FrameProfile::Enabled) DebugString("TEST edition gameplay %s\n", Check_Edition_Gameplay() ? "passed" : "failed");
 		const int test_start = Frame;
 		int next_economy_sample = 900;
 		bool checked_menu = false;
@@ -342,6 +343,7 @@ void Main_Game(int argc, char * argv[])
 #ifdef RA2_LAN_TESTS
 			if (GameTest::Lan_Complete()) break;
 #elif defined(RA2_GAME_TESTS)
+			if (FrameProfile::Enabled && FrameProfile::Tick(Frame - test_start)) break;
 			if ((GameTest::Menus || GameTest::Focus) && !checked_menu && Frame - test_start >= 5) {
 				checked_menu = true;
 				GameTest::Begin_Menu_Check();
@@ -355,6 +357,7 @@ void Main_Game(int argc, char * argv[])
 			if ((GameTest::Menus || GameTest::Focus) && !GameTest::Save && Frame - test_start >= 23) {
 				// A fast skirmish can finish the test before the next focus timer tick.
 				if (GameTest::Focus) GameTest::Finish_Focus_Check();
+				GameTest::Capture(L"command-bar.png");
 				DebugString("TEST continued scenario after menus\n");
 				break;
 			}
@@ -388,7 +391,7 @@ void Main_Game(int argc, char * argv[])
 				if (Save_Game(GameTest::Filename, L"Modern test")) DebugString("TEST save complete\n");
 				GameTest::Start_Random_Trace();
 			}
-			if (!GameTest::CampaignRun && Frame - test_start >= GameTest::Continue_Frames() + (GameTest::Load ? 0 : GameTest::Save_Frame())) {
+			if (!FrameProfile::Enabled && !GameTest::CampaignRun && Frame - test_start >= GameTest::Continue_Frames() + (GameTest::Load ? 0 : GameTest::Save_Frame())) {
 				GameTest::Capture(GameTest::Load ? L"resumed.png" : L"campaign.png");
 				GameTest::Snapshot(GameTest::Load ? "resumed.txt" : "uninterrupted.txt");
 				if (GameTest::Load && test_start >= GameTest::Save_Frame()) DebugString("TEST load resumed\n");
@@ -396,6 +399,9 @@ void Main_Game(int argc, char * argv[])
 			}
 #endif
 			if (Main_Loop()) {
+#ifdef RA2_GAME_TESTS
+				if (FrameProfile::Enabled) FrameProfile::EndOfPlay();
+#endif
 				if (Main_Loop_End()) {
 					break;
 				}
@@ -409,6 +415,7 @@ void Main_Game(int argc, char * argv[])
 		// shell resolution before rebuilding the out-of-game art and dialogs.
 		Toggle_Display_Mode(false);
 #ifdef RA2_GAME_TESTS
+		if (FrameProfile::Enabled) FrameProfile::Finish();
 		GameTest::Finished = true;
 #endif
 		Reload_Art_Set();
@@ -481,6 +488,7 @@ void Serial_Call_Back(void)
 // FUNCTION: GAMEMD 0x0048D080
 void Call_Back(void)
 {
+	FrameTiming::Scope measure(FrameTiming::Callback);
 	Audio_Update();
 	if (IngameVQ.Count() > 0) {
 		MovieHandle * movie = IngameVQ[0];

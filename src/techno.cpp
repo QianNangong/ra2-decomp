@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/frame_profile.h"
+#endif
 #include "game_edition.h"
 #include "rule_math.h"
 #include <vector>
@@ -6217,6 +6220,9 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 // FUNCTION: GAMEMD 0x00706640
 void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int key, VoxelIndexClass * cache, Rect const & xcliprect, Point2D const & point, Matrix3D const & matrix, int brightness, Pixel32 tint, ShapeFlags_Type negflags) const
 {
+#ifdef RA2_GAME_TESTS
+	FrameTiming::Scope measure(FrameTiming::VoxelDraw, FrameProfile::Detail);
+#endif
 	ShapeFlags_Type flags = SHAPE_ZGRAD;
 	if (negflags == SHAPE_NORMAL) {
 		switch (Visual_Character()) {
@@ -6311,6 +6317,9 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 // FUNCTION: GAMEMD 0x00706BD0
 void TechnoClass::Techno_Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_index, int key, VoxelIndexClass * cache, Rect const & cliprect, Point2D const & point, Matrix3D const & matrix, bool force_cache, Surface * surface, int shadow_x, int shadow_y) const
 {
+#ifdef RA2_GAME_TESTS
+	FrameTiming::Scope measure(FrameTiming::VoxelShadow, FrameProfile::Detail);
+#endif
 	if (Cloak != UNCLOAKED || Techno_Type_Class()->NoShadow || !voxeldata.VoxLib || voxeldata.VoxLib->Load_Failed()) {
 		return;
 	}
@@ -6473,7 +6482,8 @@ void TechnoClass::Techno_Blit_Voxel(StaticBufferClass::Entry const & entry, Poin
 	}
 
 	if (blitter != NULL) {
-		RLE_Blit(*LogicalSurface, cliprect, Rect(entry.X + point.X, entry.Y + point.Y, entry.Width, entry.Height), bsurface, bsurface.Get_Rect(), bsurface.Get_Rect(), *blitter, Get_Z_Adjust(), Get_Z_Gradient(), brightness, predoffset, NULL, Point2D(0, 0), tint);
+		// StaticBufferClass::Add encoded each complete voxel row in memory.
+		RLE_Blit(*LogicalSurface, cliprect, Rect(entry.X + point.X, entry.Y + point.Y, entry.Width, entry.Height), bsurface, bsurface.Get_Rect(), bsurface.Get_Rect(), *blitter, Get_Z_Adjust(), Get_Z_Gradient(), brightness, predoffset, NULL, Point2D(0, 0), tint, RLERows::Verified);
 	}
 }
 

@@ -10,6 +10,7 @@
 #include "../tests/game_driver.h"
 #endif
 #include "d2d_display.h"
+#include "frame_timing.h"
 #include "rgb.h"
 #include "misc.h"
 #include "ownrdraw.h"
@@ -3370,7 +3371,7 @@ void __fastcall OwnerDraw::DrawCampaignMenuTransition(HWND dialog, bool reverse)
 			GameTest::Menu_Event("title", GetDialogID(dialog), bink->StartFrame);
 		}
 #endif
-		VisibleSurface->Lock();
+		VisibleSurface->Lock_Read();
 		if (reverse && step == 0 && source == view) {
 			VisibleSurface->Blit_From(layer);
 		} else {
@@ -3421,6 +3422,7 @@ void Slide_Pending_Dialog(HWND dialog)
 
 bool __fastcall Main_Loop_Flag(void);
 void __fastcall Windows_Message_Handler(void);
+void __fastcall Score_Message_Handler(const int &result);
 bool __fastcall Is_Text_Reveal_Control(HWND parent, HWND child);
 namespace OwnerDraw {
 BOOL CALLBACK ClassifyLayoutBand(HWND window, LPARAM lparam);
@@ -5418,10 +5420,36 @@ namespace OwnerDraw {
 	void __fastcall End_Dialog(HWND window);
 }
 
+static BOOL CALLBACK Stop_Score_Timer(HWND window, LPARAM)
+{
+	const auto *data = Find_Data(window);
+	if (data && data->StaticDrawMode == STATIC_DRAW_TYPEWRITER && data->StaticAnimationRunning) {
+		// The exit slide uses the last painted image. Do not let the
+		// keyboard drain in End_Dialog start another round of reveals.
+		KillTimer(window, 0);
+		ValidateRect(window, nullptr);
+	}
+	return TRUE;
+}
+
+static void Track_Score(int resource, FrameTiming::ScorePhase phase)
+{
+	if (resource != IDD_MPSCORE) return;
+	if (FrameTiming::logging) FrameTiming::ScoreEvent(phase);
+#ifdef RA2_GAME_TESTS
+	if (phase == FrameTiming::ScorePhase::Begin && !FrameProfile::Enabled &&
+		Session.Type == GAME_SKIRMISH && (GameTest::Save || GameTest::Load || GameTest::Logic)) {
+		DebugString("TEST unexpected skirmish result on %s seed=%d frame=%d\n", Scen->ScenarioName, Seed, Frame);
+	}
+	FrameProfile::Score(phase);
+#endif
+}
+
 // FUNCTION: GAMEMD 0x0060D380
 int __fastcall Dialog_Box(int resource, DLGPROC proc, OwnerDraw::TitleMovie *title)
 {
 	int result;
+	Track_Score(resource, FrameTiming::ScorePhase::Begin);
 	HWND dialog = OwnerDraw::Begin_Dialog(resource, proc, 0);
 	result = 0;
 	if (dialog != NULL) {
@@ -5431,12 +5459,20 @@ int __fastcall Dialog_Box(int resource, DLGPROC proc, OwnerDraw::TitleMovie *tit
 #ifdef RA2_GAME_TESTS
 		const DWORD test_start = GetTickCount();
 #endif
+		Track_Score(resource, FrameTiming::ScorePhase::Ready);
+		const bool scoreboard = Has_Score_Animation(resource);
 		while (result == 0) {
-			Windows_Message_Handler();
+			if (scoreboard) {
+				Display::FrameBatch frame;
+				Score_Message_Handler(result);
+			} else {
+				Windows_Message_Handler();
+			}
+			Track_Score(resource, FrameTiming::ScorePhase::Pump);
 #ifdef RA2_GAME_TESTS
 			if (resource == IDD_SINGLE_PLAYER && GetTickCount() - test_start > 650) {
 				GameTest::Capture(L"single.png");
-				const bool start = !GameTest::Finished && (GameTest::CampaignRun || GameTest::Save || GameTest::Logic || GameTest::Menus || GameTest::Focus);
+				const bool start = !GameTest::Finished && (FrameProfile::Enabled || GameTest::CampaignRun || GameTest::Save || GameTest::Logic || GameTest::Menus || GameTest::Focus);
 				const int id = !GameTest::Finished && GameTest::Load ? IDC_LOAD_SAVED_GAME : !start ? IDC_BACK :
 					GameTest::Skirmish ? IDC_SKIRMISH : IDC_NEW_CAMPAIGN;
 				if (!GameTest::Click_Control(id) || result == 0) break;
@@ -5447,8 +5483,16 @@ int __fastcall Dialog_Box(int resource, DLGPROC proc, OwnerDraw::TitleMovie *tit
 			} else if (!Main_Loop_Flag() && Main_Loop()) {
 				break;
 			}
+			if (scoreboard && !result && Session.Type == GAME_SKIRMISH) {
+				// Wake immediately for input or another animation tick. Keep
+				// servicing audio, even after the last number has appeared.
+				MsgWaitForMultipleObjectsEx(0, nullptr, 5, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+			}
 		}
+		if (scoreboard) EnumChildWindows(dialog, Stop_Score_Timer, 0);
+		Track_Score(resource, FrameTiming::ScorePhase::Dismiss);
 		OwnerDraw::End_Dialog(dialog);
+		Track_Score(resource, FrameTiming::ScorePhase::Closed);
 	}
 	return result;
 }
@@ -5842,8 +5886,8 @@ LRESULT CALLBACK OwnerDraw::ComboDropWinCtrlProc(HWND window, UINT message, WPAR
 			}
 			OwnerDraw::DrawWideText(AlternateSurface, text, (LTRBStruct *)&text_rect, font, text_color, DT_VCENTER, 12, 0, 0, 0);
 		}
-		AlternateSurface->Lock();
-		VisibleSurface->Lock();
+		AlternateSurface->Lock_Read();
+		VisibleSurface->Lock_Read();
 		VisibleSurface->Blit_From(dest_rect, *AlternateSurface, dest_rect, false, true);
 		VisibleSurface->Unlock();
 		AlternateSurface->Unlock();
@@ -6238,7 +6282,7 @@ bool OwnerDraw::Show_Tooltip(bool save_background)
 		color = DSurface::Build_Hicolor_Pixel(c->red, c->green, c->blue);
 	}
 
-	VisibleSurface->Lock();
+	VisibleSurface->Lock_Read();
 	VisibleSurface->Fill_Rect(rect, color);
 	VisibleSurface->Unlock();
 
@@ -6644,8 +6688,13 @@ LRESULT CALLBACK OwnerDraw::CtrlProc(HWND window, UINT message, WPARAM wparam, L
 				} else if (data && message == OD_SETREJECTCHARS) {
 					data->rejectChars = (wchar_t *)lparam;
 				} else if (data && message == OD_SETTEXT) {
+					const bool wasEmpty = !data->text || !*data->text;
 					data->Set_Text((char const *)lparam);
 					data->hasText = TRUE;
+					if (wasEmpty && data->text && data->StaticDrawMode == STATIC_DRAW_TYPEWRITER && data->StaticAnimationRunning) {
+						data->StaticAnimationRunning = false;
+						SendMessage(window, OD_STARTTEXTREVEAL, 0, 0);
+					}
 				} else if (data && message == OD_SETASCIIONLY) {
 					result = data->asciiOnly;
 					data->asciiOnly = wparam;
@@ -6835,8 +6884,8 @@ LRESULT CALLBACK OwnerDraw::CtrlProc(HWND window, UINT message, WPARAM wparam, L
 
 					Rect whole_rect(min_update_rect[0], min_update_rect[1], max_update_rect.x - min_update_rect[0], max_update_rect.y - min_update_rect[1]);
 					screen_rect = whole_rect;
-					VisibleSurface->Lock();
-					AlternateSurface->Lock();
+					VisibleSurface->Lock_Read();
+					AlternateSurface->Lock_Read();
 					VisibleSurface->Blit_From(screen_rect, *AlternateSurface, whole_rect, false, true);
 					AlternateSurface->Unlock();
 					VisibleSurface->Unlock();
@@ -6858,8 +6907,8 @@ LRESULT CALLBACK OwnerDraw::CtrlProc(HWND window, UINT message, WPARAM wparam, L
 						Inset_Rect(&rect2, -1, -1);
 						Inset_Rect(&screen_rect, -1, -1);
 					}
-					VisibleSurface->Lock();
-					AlternateSurface->Lock();
+					VisibleSurface->Lock_Read();
+					AlternateSurface->Lock_Read();
 					VisibleSurface->Blit_From(screen_rect, *AlternateSurface, rect2, false, true);
 					AlternateSurface->Unlock();
 					VisibleSurface->Unlock();
@@ -7976,6 +8025,10 @@ static bool Advance_Static_Movie(OwnerDraw::WinData *data, HWND window)
 LRESULT CALLBACK OwnerDraw::StaticCtrlProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	WinData *data = Find_Data(window);
+#ifdef RA2_GAME_TESTS
+	if (FrameProfile::Enabled && data && data->StaticDrawMode == STATIC_DRAW_TYPEWRITER)
+		FrameProfile::TextEvent(message, !data->text || !*data->text);
+#endif
 	RECT text_rect;
 	if (data == NULL) {
 		return 0;
@@ -8056,12 +8109,9 @@ LRESULT CALLBACK OwnerDraw::StaticCtrlProc(HWND window, UINT message, WPARAM wpa
 				}
 				if (typewriter) {
 					int length = wcslen(data->text) + data->StaticColorAdjust + 1;
-					if (data->StaticTextRevealCount < length) {
+					if (data->StaticTextRevealCount < length)
 						data->StaticTextRevealCount += data->StaticTextRevealStep;
-						if (data->StaticTextRevealCount >= length) {
-							KillTimer(window, 0);
-						}
-					}
+					if (data->StaticTextRevealCount >= length) KillTimer(window, 0);
 				}
 			}
 		} else {
@@ -8195,8 +8245,13 @@ LRESULT CALLBACK OwnerDraw::StaticCtrlProc(HWND window, UINT message, WPARAM wpa
 		if (data->StaticDrawMode == STATIC_DRAW_TYPEWRITER && !data->StaticAnimationRunning) {
 			data->StaticAnimationRunning = true;
 			data->StaticTextRevealCount = 1;
-			SetTimer(window, 0, data->StaticTextRevealDelay, NULL);
-			InvalidateRect(window, NULL, FALSE);
+			// Unoccupied player slots have no string, so their paint path
+			// never reaches KillTimer. Keep them armed for later OD_SETTEXTW
+			// without starting a permanent stream of empty repaints.
+			if (data->text && *data->text) {
+				SetTimer(window, 0, data->StaticTextRevealDelay, NULL);
+				InvalidateRect(window, NULL, FALSE);
+			}
 		}
 		break;
 
@@ -8266,7 +8321,8 @@ LRESULT CALLBACK OwnerDraw::StaticCtrlProc(HWND window, UINT message, WPARAM wpa
 			break;
 		}
 		if (data->StaticDrawMode == STATIC_DRAW_TYPEWRITER) {
-			InvalidateRect(window, NULL, TRUE);
+			if (data->text && *data->text) InvalidateRect(window, NULL, TRUE);
+			else KillTimer(window, 0);
 			break;
 		}
 		bool animated = data->StaticDrawMode == STATIC_DRAW_ANIMATED;

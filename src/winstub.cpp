@@ -8,6 +8,7 @@
 #include <imm.h>
 #include "ftimer.h"
 #include "winstub.h"
+#include "frame_timing.h"
 #include "_keyboar.h"
 #include "_map.h"
 #include "_rect.h"
@@ -206,8 +207,15 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 				if (GameInFocus == true || WindowedMode == true) {
 					if (MouseCursor != NULL && VisibleSurface != NULL && HiddenSurface != NULL && CompositeSurface != NULL) {
 						if (ScenarioActive == true) {
-							Update_Visible_Surface(MouseCursor->Is_Captured(), CompositeSurface);
-							Map.Blit_Sidebar(true);
+							if (TacticalActive) {
+								// The primary already contains the complete field, sidebar
+								// and cursor. Re-exposing the window does not require another
+								// mouse flip or its 50 ms delay. Join any open frame batch.
+								Display::Repaint();
+							} else {
+								Update_Visible_Surface(MouseCursor->Is_Captured(), CompositeSurface);
+								Map.Blit_Sidebar(true);
+							}
 							ValidateRect(hwnd, NULL);
 							break;
 						} else if (Game::IsMoviePlaying()) {
@@ -274,6 +282,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 
 		case WM_ACTIVATEAPP:
 			if (hwnd == MainWindow && GameInFocus != (wParam != 0)) {
+				const auto start = FrameTiming::logging ? FrameTiming::Clock() : 0;
 				GameInFocus = (wParam != 0);
 				if (!GameInFocus) {
 					Focus_Loss();
@@ -283,6 +292,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 					DebugString("Focus gained\n");
 				}
 				SurfacesRestored = true;
+				if (start) FrameTiming::FocusEvent(GameInFocus, Frame, start);
 			}
 			return(0);
 

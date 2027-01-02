@@ -566,7 +566,9 @@ void WaveClass::Draw_Spans(Point2D const &point, Rect const &cliprect)
 	const int first = MAX(top, base);
 	const int last = MIN(bottom, base + spans.Count);
 	if (first >= last) return;
-	auto *pixels = static_cast<Pixel32 *>(LogicalSurface->Lock());
+	// Refraction reads neighbouring samples, but only writes the clipped
+	// span. A single beam need not invalidate the whole battlefield.
+	auto *pixels = static_cast<Pixel32 *>(LogicalSurface->Lock_Region(Point2D(0, 0), RECT_NONE));
 	if (!pixels) return;
 	if (refract) Init_Offset_Tables();
 	const int stride = LogicalSurface->Stride() / int(sizeof(Pixel32));
@@ -578,6 +580,7 @@ void WaveClass::Draw_Spans(Point2D const &point, Rect const &cliprect)
 		const int start = MAX(left, span.X + xoff);
 		const int stop = MIN(right - 1, span.Y + xoff);
 		if (start > stop) continue;
+		LogicalSurface->Mark_Changed(Rect(start, y, stop - start + 1, 1));
 		const int ypos = abs(y - point.Y);
 		const unsigned short z = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(y) - zpix - 2);
 		const unsigned row = DepthBuffer->Get_Buffer_Offset(Point2D(0, y - depth.Y));

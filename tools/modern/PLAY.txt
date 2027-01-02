@@ -17,6 +17,10 @@ ra2-decomp · Red Alert 2 1.006 / Yuri's Revenge 1.001 · Win32
 配置分别为 RA2.INI 和 RA2MD.INI。两版存档与进度分别放在 Saves\RA2 和 Saves\YR。
 旧存档不兼容，也不会自动迁移。联机请使用同一模式、同一构建及相同资源和地图。
 
+如果遇到对局或计分板卡顿，启动时加 -PERFLOG。工作目录里的 RA2-frames.log 或 YR-frames.log
+会记录帧耗时、画面提交间隔、焦点切换、字幕增减和计分板计时，不记录文字内容。
+反馈时请附上地图名和卡顿附近的日志。平时可去掉这个参数。
+
 EXE 使用三阵营图标，窗口和任务栏图标随游戏模式切换。以下步骤可导入原版窗口图标和光标。
 导入后 EXE 的三阵营图标保持不变。在 Windows 上使用 Python 3.11 或更新版，
 在此目录执行下方命令，将示例路径换成自己的游戏目录。脚本从 game.exe 和/或 gamemd.exe
@@ -39,6 +43,10 @@ Mode switches are case-insensitive. The first wins. With neither switch, an exec
 or game.exe selects RA2 and all other names select YR. The game never switches modes on missing data.
 RA2 uses RA2.INI and Saves\RA2. YR uses RA2MD.INI and Saves\YR. Older saves are incompatible and
 are left in place. LAN players need the same mode, build, data and maps.
+
+For gameplay or scoreboard hitches, add -PERFLOG at launch. It also times focus changes and message
+updates without recording the text. Include the map name and nearby lines
+from RA2-frames.log or YR-frames.log in the working directory. Omit the switch for normal play.
 
 The EXE keeps the three-faction icon. Window and taskbar icons follow the selected game.
 To import original window icons and cursors, run the optional command below with Python 3.11 or later

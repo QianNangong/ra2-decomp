@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
 #include "savefields.h"
 #include "audlist.h"
 #include "audmem.h"
@@ -227,6 +228,7 @@ bool VocClass::Read_INI(INIClass & ini)
 // FUNCTION: GAMEMD 0x00750920
 void * VocClass::PlayGlobal(int voc, float volume, int panning, AudioController * controller)
 {
+	FrameTiming::Scope measure(FrameTiming::Audio);
 	if (!SoundsEnabled) {
 		return NULL;
 	}
@@ -268,6 +270,7 @@ void * VocClass::PlayGlobal(int voc, float volume, int panning, AudioController 
 // FUNCTION: GAMEMD 0x007509E0
 void * VocClass::PlayAt(int voc, Coord const & coord, AudioController * controller)
 {
+	FrameTiming::Scope measure(FrameTiming::Audio);
 	if (!SoundsEnabled) {
 		return NULL;
 	}
@@ -413,6 +416,7 @@ AudioEvent * __fastcall Voc_Update_At(Coord const & coord, AudioController * con
 // FUNCTION: GAMEMD 0x00750E20
 void * VocClass::PlayIndexAtPos(int voc, Coord const & coord, int flag)
 {
+	FrameTiming::Scope measure(FrameTiming::Audio);
 	if (voc < 0) {
 		return NULL;
 	}

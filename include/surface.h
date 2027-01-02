@@ -46,6 +46,25 @@ class Surface
 		virtual bool Draw_Rect(Rect const & cliprect, Rect const & rect, int color) = 0;
 
 		virtual void * Lock(Point2D point = Point2D(0, 0)) const = 0;
+		// A bounded writer requests its usual pixel pointer and declares the
+		// maximum area it can modify. Ordinary Lock remains unrestricted.
+		virtual void * Lock_Region(Point2D point, Rect const &) const { return Lock(point); }
+		// For writers such as bitmap fonts that learn their bounds during a
+		// lock, mark the affected regions before releasing the lock.
+		virtual void Mark_Changed(Rect const &) const {}
+		// Coordinates are the two clipped endpoints, in either direction.
+		void * Lock_Line(Point2D origin, Point2D a, Point2D b) const
+		{
+			const int x = a.X < b.X ? a.X : b.X;
+			const int y = a.Y < b.Y ? a.Y : b.Y;
+			return Lock_Region(origin, Rect(x, y, (a.X > b.X ? a.X : b.X) - x + 1,
+				(a.Y > b.Y ? a.Y : b.Y) - y + 1));
+		}
+		void * Lock_Write(Rect const &area) const { return Lock_Region(area.Top_Left(), area); }
+		const void * Lock_Read(Point2D point = Point2D(0, 0)) const
+		{
+			return Lock_Region(point, Rect(0, 0, 0, 0));
+		}
 		virtual bool Unlock(void) const = 0;
 		virtual bool Can_Lock(int x = 0, int y = 0) const {return(true);}
 

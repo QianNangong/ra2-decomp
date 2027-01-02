@@ -14,6 +14,8 @@
 #include "rle.h"
 #include "bsurface.h"
 #include "d2d_display.h"
+#include "frame_damage.h"
+#include "frame_timing.h"
 #ifdef RA2_DISPLAY_TESTS
 #include "d2d_probe.h"
 #endif
@@ -26,6 +28,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <memory>
+#include <vector>
 #include "zbuffer.h"
 #include "savefields.h"
 #include <cstdio>
@@ -67,7 +70,22 @@ static void CheckShapeFile()
 	frame.Flags = 3;
 	raw[offset] = 3;
 	raw[offset + 3] = 5;
-	CHECK(ShapeValidation::File(file, sizeof(raw)));
+	bool complete = true;
+	CHECK(ShapeValidation::File(file, sizeof(raw), &complete) && !complete);
+	raw[offset] = 4;
+	raw[offset + 2] = 7;
+	raw[offset + 3] = 2;
+	raw[offset + 4] = 4;
+	raw[offset + 6] = 0;
+	raw[offset + 7] = 2;
+	CHECK(ShapeValidation::File(file, sizeof(raw), &complete) && complete);
+	raw[offset + 7] = 0;
+	CHECK(ShapeValidation::File(file, sizeof(raw), &complete) && !complete);
+	raw[offset + 7] = 1;
+	CHECK(ShapeValidation::File(file, sizeof(raw), &complete) && !complete);
+	CHECK(ShapeValidation::Covers(raw + offset + 6, raw + sizeof(raw), 1));
+	raw[offset] = 3;
+	raw[offset + 3] = 5;
 	CHECK(!ShapeValidation::File(file, sizeof(raw) - 1));
 	CHECK(!ShapeValidation::File(file, offset + 4));
 	raw[offset + 3] = 1;
@@ -668,13 +686,284 @@ static void CheckMonitorPositions()
 }
 
 #ifdef RA2_DISPLAY_TESTS
+static ID2D1BitmapRenderTarget *ReadbackTarget(ID2D1RenderTarget *rt, D2D1_SIZE_U size, D2D1_PIXEL_FORMAT format)
+{
+	ID2D1BitmapRenderTarget *copy = nullptr;
+	CHECK(SUCCEEDED(rt->CreateCompatibleRenderTarget(nullptr, &size, &format,
+		D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_GDI_COMPATIBLE, &copy)));
+	copy->SetDpi(96, 96);
+	return copy;
+}
+
+// Read the final RGB picture, including borders, without capturing a desktop.
+static std::vector<Pixel32> FinishReadback(ID2D1BitmapRenderTarget *copy)
+{
+	const auto size = copy->GetPixelSize();
+	ID2D1GdiInteropRenderTarget *gdi = nullptr;
+	CHECK(SUCCEEDED(copy->QueryInterface(IID_PPV_ARGS(&gdi))));
+	HDC from = nullptr;
+	CHECK(SUCCEEDED(gdi->GetDC(D2D1_DC_INITIALIZE_MODE_COPY, &from)));
+	DSurface readback(size.width, size.height);
+	HDC to = readback.GetDC();
+	CHECK(to && BitBlt(to, 0, 0, size.width, size.height, from, 0, 0, SRCCOPY));
+	CHECK(readback.ReleaseDC(to));
+	CHECK(SUCCEEDED(gdi->ReleaseDC(nullptr)));
+	CHECK(SUCCEEDED(copy->EndDraw()));
+	gdi->Release();
+	const auto *result = static_cast<const Pixel32 *>(readback.Lock_Read());
+	CHECK(result);
+	std::vector<Pixel32> rgb(result, result + size.width * size.height);
+	CHECK(readback.Unlock());
+	for (auto &p : rgb) p &= 0xffffff;
+	return rgb;
+}
+
+// Read the retained Direct2D bitmap itself, independently of the CPU
+// shadow used by the long-running skirmish test.
+static void CheckRetainedBitmap(const std::vector<Pixel32> &pixels)
+{
+	ID2D1RenderTarget *rt;
+	ID2D1Bitmap *image;
+	Display::TestResources(rt, image);
+	CHECK(rt && image);
+	auto *copy = ReadbackTarget(rt, image->GetPixelSize(), image->GetPixelFormat());
+	copy->BeginDraw();
+	copy->DrawBitmap(image);
+	const auto rgb = FinishReadback(copy);
+	copy->Release();
+	CHECK(rgb.size() == pixels.size());
+	for (size_t i = 0; i < pixels.size(); ++i) CHECK((pixels[i] & 0xffffff) == rgb[i]);
+}
+
+// Compare a sequence of patches with a fresh full draw at the same scale.
+// Odd ratios and patches touching the four corners expose rounding seams.
+static void CheckScaledComposition(HWND window)
+{
+	constexpr int w = 640, h = 480, pitch = w * sizeof(Pixel32);
+	std::vector<Pixel32> data(w * h);
+	for (unsigned i = 0; i < data.size(); ++i) data[i] = (i * 733u) & 0xffffff;
+	CHECK(Display::Present(data.data(), w, h, pitch));
+	ID2D1RenderTarget *rt;
+	ID2D1Bitmap *image;
+	Display::TestResources(rt, image);
+	CHECK(rt && image);
+	D2DProbe::partial_draws = 0;
+	const D2D1_SIZE_U sizes[] = {{640, 480}, {799, 480}, {640, 591}, {1031, 763}, {997, 811}, {491, 487}, {701, 199}};
+	for (auto size : sizes) {
+		const auto box = Display::Viewport::Fit(size.width, size.height, w, h);
+		auto *retained = ReadbackTarget(rt, size, image->GetPixelFormat());
+		auto *reference = ReadbackTarget(rt, size, image->GetPixelFormat());
+		retained->BeginDraw();
+		Display::TestDraw(retained, image, box, nullptr);
+		CHECK(SUCCEEDED(retained->EndDraw()));
+		for (int i = 0; i < 4; ++i) {
+			Display::Damage dirty;
+			const int x = (i * 171 + 39) % w, y = (i * 129 + 77) % h;
+			for (auto p : {Point2D(x, y), Point2D(255, 127), Point2D(256, 128),
+					Point2D(i & 1 ? w - 1 : 0, i & 2 ? h - 1 : 0)}) {
+				dirty.Add(p.X, p.Y, 1, 1);
+			}
+			dirty.Visit(w, h, [&](Display::Region r) {
+				for (int yy = r.top; yy < r.bottom; ++yy)
+					for (int xx = r.left; xx < r.right; ++xx) data[yy*w + xx] ^= 0x145cef;
+			});
+			CHECK(Display::Present(data.data(), w, h, pitch, &dirty));
+			const Display::UploadPlan plan(dirty, w, h);
+			retained->BeginDraw();
+			Display::TestDraw(retained, image, box, &plan);
+			const auto pixels = FinishReadback(retained);
+			reference->BeginDraw();
+			Display::TestDraw(reference, image, box, nullptr);
+			CHECK(pixels == FinishReadback(reference));
+			if (box.left || box.top) CHECK(pixels.front() == 0);
+		}
+		reference->Release();
+		retained->Release();
+	}
+	CHECK(D2DProbe::partial_draws == _countof(sizes) * 4);
+	const unsigned draws = D2DProbe::partial_draws;
+	Display::Damage corner;
+	corner.Add(0, 0, 1, 1);
+	CHECK(SetWindowPos(window, nullptr, 0, 0, 771, 555, SWP_NOZORDER | SWP_NOACTIVATE));
+	CHECK(Display::Present(data.data(), w, h, pitch, &corner));
+	CHECK(D2DProbe::partial_draws == draws);
+	CHECK(Display::Present(data.data(), w, h, pitch, &corner));
+	CHECK(D2DProbe::partial_draws == draws + 1);
+	CHECK(Display::SetMode(window, w, h));
+	CHECK(Display::Present(data.data(), w, h, pitch, &corner));
+	CHECK(D2DProbe::partial_draws == draws + 1);
+}
+
+static void CheckBitmapScroll(bool software)
+{
+	constexpr int w = 640, h = 480, pitch = w * sizeof(Pixel32);
+	std::vector<Pixel32> data(w * h);
+	for (unsigned i = 0; i < data.size(); ++i) data[i] = (i * 971u) & 0xffffff;
+	CHECK(Display::Present(data.data(), w, h, pitch));
+	CheckRetainedBitmap(data);
+
+	D2DProbe::packed_uploads = 0;
+	const Display::Scroll moves[] = {
+		{-15, 7, 473, 449}, {23, -11, 473, 449}, {0, 5, 473, 449},
+		{-9, 0, 473, 449}, {6, 0, 473, 449},
+		{-6, 0, 480, 448}, {-1, 3, 480, 448}, {2, -3, 480, 448},
+		{1, 3, w, h}, {-16, 0, w, 450}, {0, 5, 478, h}, {-2, -3, 473, 449},
+	};
+	for (const auto &move : moves) {
+		Display::Damage dirty;
+		const auto previous = data;
+		for (int y = 0; y < move.height; ++y) {
+			for (int x = 0; x < move.width; ++x) {
+				const int u = x - move.dx, v = y - move.dy;
+				data[y*w+x] = u < 0 || v < 0 || u >= move.width || v >= move.height ?
+					0x556677 : previous[v*w+u];
+			}
+		}
+		dirty.AddEdges(move);
+		// A moving battlefield sprite, the sidebar and the command bar.
+		for (auto p : {Point2D(172, 129), Point2D(486, 10), Point2D(93, 475)}) {
+			// Keep fixed strips unchanged across two aligned moves.
+			if (move.width == 480 && (p.X >= 480 || p.Y >= 448)) continue;
+			data[p.Y*w+p.X] ^= 0x456789;
+			dirty.Add(p.X, p.Y, 1, 1);
+		}
+		D2DProbe::strip_copies = 0;
+		D2DProbe::disable_scroll = move.dy == 0 && move.dx > 0;
+		FrameTiming::Sample sample;
+		FrameTiming::active = &sample;
+		CHECK(Display::Present(data.data(), w, h, pitch, &dirty, &move));
+		FrameTiming::active = nullptr;
+		CHECK(sample.presents == 1 && sample.uploads);
+		if (software || D2DProbe::disable_scroll) CHECK(sample.pixels == w * h);
+		else CHECK(sample.pixels < w * h / 2);
+		CheckRetainedBitmap(data);
+		if (move.width == 480 && move.dx == -1) {
+			CHECK(D2DProbe::strip_copies == 0);
+			// Change the UI on a stationary frame. The other bitmap now
+			// needs these writes along with the next tactical pan.
+			Display::Damage panel;
+			for (auto p : {Point2D(525, 56), Point2D(105, 465)}) {
+				data[p.Y*w+p.X] ^= 0x321654;
+				panel.Add(p.X, p.Y, 1, 1);
+			}
+			const auto packedBefore = D2DProbe::packed_uploads;
+			CHECK(Display::Present(data.data(), w, h, pitch, &panel));
+			if (!software) CHECK(D2DProbe::packed_uploads > packedBefore);
+			CheckRetainedBitmap(data);
+		}
+		if (!software && move.width == 480 && move.dx == 2) CHECK(D2DProbe::strip_copies == 2);
+	}
+	D2DProbe::disable_scroll = false;
+	CHECK(software ? D2DProbe::packed_uploads == 0 : D2DProbe::packed_uploads > 0);
+}
+
+// Keep the CPU reference linear. Read back the exact DrawBitmap calls used
+// for a native window, including partial updates across both wrapping axes.
+static void CheckNativeScroll(HWND window)
+{
+	constexpr int w = 640, h = 480, pitch = w * sizeof(Pixel32);
+	CHECK(SetWindowPos(window, nullptr, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE));
+	std::vector<Pixel32> data(w * h);
+	for (unsigned i = 0; i < data.size(); ++i) data[i] = (i * 971u) & 0xffffff;
+	CHECK(Display::Present(data.data(), w, h, pitch));
+
+	ID2D1RenderTarget *rt;
+	ID2D1Bitmap *image;
+	Display::TestResources(rt, image);
+	CHECK(rt && image);
+	const auto box = Display::Viewport::Fit(w, h, w, h);
+	auto *retained = ReadbackTarget(rt, image->GetPixelSize(), image->GetPixelFormat());
+	auto check = [&](const Display::UploadPlan *updates) {
+		retained->BeginDraw();
+		Display::TestDraw(retained, image, box, updates);
+		CHECK(FinishReadback(retained) == data);
+	};
+	D2DProbe::origin_shifts = 0;
+	constexpr int fw = 473, fh = 449;
+	int seamX = 0, seamY = 0;
+	for (unsigned i = 0; i < 47; ++i) {
+		const Display::Scroll s{i % 9 == 1 ? 0 : (i % 7 ? -31 : 19), i % 5 ? 29 : -21, fw, fh};
+		seamX = (seamX + s.dx + fw) % fw;
+		seamY = (seamY + s.dy + fh) % fh;
+		const auto previous = data;
+		for (int y = 0; y < fh; ++y) {
+			for (int x = 0; x < fw; ++x) {
+				const int u = x - s.dx, v = y - s.dy;
+				data[y*w+x] = u < 0 || v < 0 || u >= fw || v >= fh ?
+					((i * 731u + x * 101u + y) & 0xffffff) : previous[v*w+u];
+			}
+		}
+		Display::Damage dirty;
+		dirty.AddEdges(s);
+		CHECK(Display::Present(data.data(), w, h, pitch, &dirty, &s));
+		CHECK(D2DProbe::origin_shifts == i + 1);
+		check(nullptr);
+
+		dirty.Clear();
+		// Overwrite pixels on both sides of each seam, as well as the
+		// corner where field, command bar and sidebar meet.
+		for (auto p : {Point2D(seamX, seamY), Point2D(fw, fh)}) {
+			for (int y = p.Y ? p.Y - 1 : 0; y <= p.Y; ++y) {
+				for (int x = p.X ? p.X - 1 : 0; x <= p.X; ++x) {
+					data[y*w+x] ^= 0xb19735;
+					dirty.Add(x, y, 1, 1);
+				}
+			}
+		}
+		CHECK(Display::Present(data.data(), w, h, pitch, &dirty));
+		const Display::UploadPlan plan(dirty, w, h);
+		check(&plan);
+	}
+	retained->Release();
+
+	// Changing scale while the origin is offset must relinearize the
+	// bitmap, even when the pending update is a single pixel.
+	CHECK(seamX && seamY);
+	CHECK(SetWindowPos(window, nullptr, 0, 0, 800, 600, SWP_NOZORDER | SWP_NOACTIVATE));
+	Display::Damage dot;
+	dot.Add(0, 0, 1, 1);
+	data[0] ^= 0x123456;
+	FrameTiming::Sample sample;
+	FrameTiming::active = &sample;
+	CHECK(Display::Present(data.data(), w, h, pitch, &dot));
+	FrameTiming::active = nullptr;
+	CHECK(sample.pixels == w * h);
+	CheckRetainedBitmap(data);
+
+	// A sidebar change alters the rectangle that is allowed to wrap.
+	// Recreate the linear contents if that happens in the middle of a pan.
+	CHECK(SetWindowPos(window, nullptr, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE));
+	for (int width : {fw, w}) {
+		const Display::Scroll s{5, 0, width, fh};
+		for (int y = 0; y < fh; ++y) {
+			for (int x = width - 1; x >= 0; --x)
+				data[y*w+x] = x < 5 ? x : data[y*w+x-5];
+		}
+		Display::Damage edge;
+		edge.AddEdges(s);
+		sample = {};
+		FrameTiming::active = &sample;
+		CHECK(Display::Present(data.data(), w, h, pitch, &edge, &s));
+		FrameTiming::active = nullptr;
+		if (width == fw) CHECK(sample.pixels < w * h);
+		else CHECK(sample.pixels == w * h);
+	}
+	CheckRetainedBitmap(data);
+	CHECK(SetWindowPos(window, nullptr, 0, 0, 800, 600, SWP_NOZORDER | SWP_NOACTIVATE));
+}
+
 static void CheckTargetFallback(HWND window)
 {
 	using namespace D2DProbe;
 	default_targets = software_targets = bitmaps = 0;
 	default_limit = 1024;
+	CHECK(SetWindowPos(window, nullptr, 0, 0, 800, 600, SWP_NOZORDER | SWP_NOACTIVATE));
 	CHECK(Display::SetMode(window, 640, 480));
 	CHECK(default_targets == 1 && !software_targets && bitmaps == 1);
+	CheckBitmapScroll(false);
+	CheckNativeScroll(window);
+	CheckBitmapScroll(false);
+	CheckScaledComposition(window);
 	CHECK(Display::SetMode(window, 1280, 720));
 	CHECK(default_targets == 1 && software_targets == 1 && bitmaps == 2);
 	auto pixels = std::make_unique<Pixel32[]>(1280 * 720);
@@ -687,6 +976,7 @@ static void CheckTargetFallback(HWND window)
 	CHECK(default_targets == 1 && software_targets == 1 && bitmaps == 2);
 	CHECK(Display::SetMode(window, 640, 480));
 	CHECK(default_targets == 1 && software_targets == 1 && bitmaps == 3);
+	CheckBitmapScroll(true);
 
 	// A software failure must not create a second software target.
 	bitmap_failure = E_FAIL;
@@ -706,8 +996,234 @@ static void CheckTargetFallback(HWND window)
 	CHECK(Display::Present(pixels.get(), 640, 480, 640 * sizeof(Pixel32)));
 	Display::Shutdown();
 	default_limit = UINT_MAX;
+	deny_retention = true;
+	partial_draws = 0;
+	CHECK(Display::SetMode(window, 640, 480));
+	CheckBitmapScroll(false);
+	CheckNativeScroll(window);
+	CHECK(!partial_draws && software_targets == 2);
+	Display::Shutdown();
+	deny_retention = false;
 }
 #endif
+
+static void CheckDamage()
+{
+	Display::Damage changes;
+	CHECK(changes.Empty());
+	changes.Add(0, 0, 1, 1);
+	constexpr int tw = Display::Damage::TileW, th = Display::Damage::TileH;
+	changes.Add(tw - 1, th - 1, 3, 3);
+	changes.Add(4095, 4095, 1, 1);
+	CHECK(!changes.Empty());
+	int area = 0;
+	changes.Visit(4096, 4096, [&](Display::Region r) { area += r.Area(); });
+	CHECK(area == 5 * tw * th);
+	area = 0;
+	changes.Visit(tw + 1, th + 1, [&](Display::Region r) { area += r.Area(); });
+	CHECK(area == (tw + 1) * (th + 1));
+	changes.Clear();
+	CHECK(changes.Empty());
+	// Merging across a mask boundary must not resurrect pixels from a
+	// previous frame. Test the highest column after a full invalidation.
+	Display::Damage patch;
+	patch.Add(tw * 32 - 1, 0, 2, 1);
+	changes.Merge(patch);
+	changes.Add(4095, 0, 1, 1);
+	area = 0;
+	changes.Visit(4096, 4096, [&](Display::Region r) { area += r.Area(); });
+	CHECK(area == 3 * tw * th);
+	changes.All();
+	changes.Clear();
+	changes.Add(4095, th, 1, 1);
+	area = 0;
+	changes.Visit(4096, 4096, [&](Display::Region r) { area += r.Area(); });
+	CHECK(area == tw * th);
+	changes.Clear();
+	// Many scattered sparks should still produce a bounded set of uploads
+	// that covers every modified pixel, including partial bottom/right tiles.
+	constexpr int width = 1919, height = 1079;
+	for (int i = 0; i < 73; ++i) changes.Add((i * 319) % width, (i * 271) % height, 1, 1);
+	changes.Add(width - 1, height - 1, 1, 1);
+	Display::UploadPlan plan(changes, width, height);
+	CHECK(plan.count && plan.count <= Display::UploadPlan::Capacity);
+	auto contains = [&](int x, int y) {
+		for (int i = 0; i < plan.count; ++i) {
+			auto r = plan.regions[i];
+			CHECK(r.left >= 0 && r.top >= 0 && r.right <= width && r.bottom <= height);
+			if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return true;
+		}
+		return false;
+	};
+	CHECK(contains(width - 1, height - 1));
+	for (int i = 0; i < 73; ++i) CHECK(contains((i * 319) % width, (i * 271) % height));
+	changes.Add(-1, -1, 2, 2);
+	Display::UploadPlan full(changes, width, height);
+	CHECK(full.count == 1 && full.regions[0].Area() == width * height);
+}
+
+static void CheckPanelArt()
+{
+	DSurface panel(168, 480, DSurface::Layout::Panel);
+	DSurface other(168, 480);
+	const DSurface::PanelArt money{0, 16, &panel, &other, 10000, 0x00ffee11};
+	const DSurface::PanelArt radar{48, 110, &other, &panel, 0};
+	CHECK(!panel.Has_Panel_Art(money));
+	panel.Keep_Panel_Art(money);
+	panel.Keep_Panel_Art(radar);
+	CHECK(panel.Has_Panel_Art(money) && panel.Has_Panel_Art(radar));
+	other.Keep_Panel_Art(radar);
+	CHECK(!other.Has_Panel_Art(radar));
+	auto updated = money;
+	++updated.value;
+	CHECK(!panel.Has_Panel_Art(updated));
+	panel.Keep_Panel_Art(updated);
+	CHECK(!panel.Has_Panel_Art(money) && panel.Has_Panel_Art(updated));
+	updated.color = 0;
+	CHECK(!panel.Has_Panel_Art(updated));
+	updated = radar;
+	updated.palette = &other;
+	CHECK(!panel.Has_Panel_Art(updated));
+	CHECK(panel.Put_Pixel(Point2D(155, 47), 0x112233));
+	CHECK(panel.Has_Panel_Art(radar));
+	CHECK(panel.Lock_Read() && panel.Unlock());
+	CHECK(panel.Has_Panel_Art(radar));
+	CHECK(panel.Put_Pixel(Point2D(155, 48), 0x55aabb));
+	CHECK(!panel.Has_Panel_Art(radar));
+	panel.Keep_Panel_Art(radar);
+	panel.Keep_Panel_Art(money);
+	CHECK(panel.Put_Pixel(Point2D(50, 15), 0x55aabb));
+	CHECK(panel.Has_Panel_Art(radar) && !panel.Has_Panel_Art(money));
+	CHECK(panel.Lock() && panel.Unlock());
+	CHECK(!panel.Has_Panel_Art(radar));
+}
+
+static void CheckScrolling()
+{
+	// Compare the battlefield to the original blit-and-swap. The fixed
+	// command bar belongs to its own page, even when no buttons redraw.
+	// Use odd pitches, both axes, reversals and many spare-DIB recenterings.
+	constexpr int w = 333, h = 201, field = h - 32;
+	const Rect area(0, 0, w, field);
+	ABuffer light(area);
+	ZBuffer depth(area);
+	AlphaBuffer = &light;
+	DepthBuffer = &depth;
+	DSurface tiles(w, h, DSurface::Layout::Scrolling);
+	DSurface frame(w, h, DSurface::Layout::Scrolling);
+	DSurface first(w, h), second(w, h), tempBar(w, h - field);
+	const Rect bar(0, field, w, h - field);
+	DSurface *refTiles = &first, *refFrame = &second;
+	auto fill = [=](DSurface &surface, unsigned start) {
+		auto *dst = static_cast<Pixel32 *>(surface.Lock());
+		CHECK(dst != nullptr);
+		for (int i = 0; i < w * h; ++i) dst[i] = i ^ start;
+		CHECK(surface.Unlock());
+	};
+	auto equal = [=](DSurface &left, DSurface &right) {
+		auto *a = left.Lock_Read();
+		auto *b = right.Lock_Read();
+		CHECK(a && b && memcmp(a, b, w * h * sizeof(Pixel32)) == 0);
+		CHECK(left.Unlock() && right.Unlock());
+	};
+	fill(tiles, 0x00ff0000);
+	fill(frame, 0x0000ff00);
+	fill(*refTiles, 0x00ff0000);
+	fill(*refFrame, 0x0000ff00);
+	CHECK(!frame.Pan_Battlefield(tiles, area, w, 0));
+	CHECK(!frame.Pan_Battlefield(tiles, area, 0, -field));
+	CHECK(!frame.Pan_Battlefield(tiles, area, 0, field - 1));
+	CHECK(!frame.Restore_Terrain(tiles, Rect(1, 0, w - 1, field)));
+	CHECK(!frame.Pan_Battlefield(first, area, 10, 10));
+
+	std::unique_ptr<DSurface> primary(DSurface::Create_Primary());
+	DSurface expected(VideoModeWidth, VideoModeHeight);
+	DSurface sidebar(VideoModeWidth - w, VideoModeHeight, DSurface::Layout::Panel);
+	CHECK(primary && primary->Fill(0x112233) && expected.Fill(0x112233));
+	CHECK(sidebar.Fill(0xaabbcc));
+	const Rect panel(w, 0, sidebar.Get_Width(), sidebar.Get_Height());
+	for (int n = 0; n < 704; ++n) {
+		const int dx = n % 7 == 0 ? 0 : n % 4 == 1 ? -21 : 15;
+		const int dy = n % 3 == 0 ? 0 : n % 85 < 40 ? 9 : -13;
+		if (dx || dy) {
+			const Rect dst(dx > 0 ? dx : 0, dy > 0 ? dy : 0, w - abs(dx), field - abs(dy));
+			const Rect src(dx < 0 ? -dx : 0, dy < 0 ? -dy : 0, dst.Width, dst.Height);
+			CHECK(refFrame->Blit_From(dst, *refTiles, src));
+			// Simulate an exchange of the tactical viewport only. Start
+			// with distinct footer pixels and leave them untouched across
+			// many consecutive pans, as TabClass does during actual play.
+			CHECK(tempBar.Blit_From(tempBar.Get_Rect(), *refFrame, bar));
+			CHECK(refFrame->Blit_From(bar, *refTiles, bar));
+			CHECK(refTiles->Blit_From(bar, tempBar, tempBar.Get_Rect()));
+			auto *old = refFrame;
+			refFrame = refTiles;
+			refTiles = old;
+			CHECK(frame.Pan_Battlefield(tiles, area, dx, dy));
+			equal(tiles, *refTiles);
+		}
+		Rect patch((n * 7) % (w - 31), (n * 9) % (field - 4), 31, 4);
+		CHECK(tiles.Fill_Rect(patch, 3 + n) && refTiles->Fill_Rect(patch, 3 + n));
+		CHECK(frame.Restore_Terrain(tiles, area));
+		CHECK(refFrame->Blit_From(area, *refTiles, area));
+		equal(frame, *refFrame);
+		Point2D sprite((n * 53) % w, (n * 27) % field);
+		CHECK(frame.Put_Pixel(sprite, 0x55aa55) && refFrame->Put_Pixel(sprite, 0x55aa55));
+		// The following restore must erase clipped lines, glyph-like writes
+		// and the entire selection bracket, even across tile boundaries.
+		for (DSurface *layer : {&frame, refFrame}) {
+			Point2D a((n * 11) % w, (n * 13) % field);
+			Point2D b((n * 41 + 15) % w, (n * 17 + 9) % field);
+			layer->Draw_Depth_Shaded_Line(area, a, b, 0xabcdef, 7, -5, false);
+			layer->Draw_Line(area, sprite, Point2D(a.X - 80, a.Y - 39), 0x336699);
+			CHECK(layer->Draw_Ellipse(b, 7, 4, area, 0x00ff11));
+			bool pattern[16] = {true, false, false, true, true, false, true, true};
+			layer->Draw_Dashed_Line(a, sprite, 0xff1010, pattern, n % 16);
+			auto *data = static_cast<Pixel32 *>(layer->Lock_Region(Point2D(0, 0), RECT_NONE));
+			CHECK(data);
+			const int x = (n * 37) % (w - 17);
+			layer->Mark_Changed(Rect(x, b.Y, 17, 1));
+			for (int j = 0; j < 17; ++j) data[b.Y * w + x + j] = n * 17 + j;
+			CHECK(layer->Unlock());
+		}
+		if (n % 41 == 0) CHECK(frame.Fill_Rect(bar, n + 1) && refFrame->Fill_Rect(bar, n + 1));
+		// The mouse and overlays also write directly to the primary.
+		CHECK(primary->Put_Pixel(Point2D(n % w, 30), n));
+		CHECK(sidebar.Put_Pixel(Point2D(5, n % h), n + 1));
+		CHECK(primary->Put_Pixel(Point2D(w + 2, (n + 90) % h), 0x123456));
+		primary->Copy_Panel(sidebar, w);
+		CHECK(expected.Blit_From(panel, sidebar, sidebar.Get_Rect()));
+		// Include simultaneous pan, shake and cursor updates. Keep the
+		// original fill and clipped blit as the reference on each tick.
+		const int sx = n < 320 || n % 11 < 3 ? 0 : n * 7 % 23 - 11;
+		const int sy = n < 320 || n % 13 < 4 ? 0 : n * 17 % 85 - 42;
+		const int drawn = sy || (n / 27) % 2 ? h : field;
+		const Rect to(sx > 0 ? sx : 0, sy > 0 ? sy : 0, w - abs(sx), drawn - abs(sy));
+		const Rect from(to.X - sx, to.Y - sy, to.Width, to.Height);
+		auto edges = [&](DSurface &page) {
+			if (sx) CHECK(page.Fill_Rect(Rect(sx < 0 ? w + sx : 0, 0, abs(sx), field), 0));
+			if (sy) CHECK(page.Fill_Rect(Rect(0, sy < 0 ? h + sy : 0, w, abs(sy)), 0));
+		};
+		edges(expected);
+		CHECK(expected.Blit_From(to, *refFrame, from));
+		CHECK(primary->Copy_Battlefield(frame, to, sx, sy, field));
+		edges(*primary);
+		auto *shown = primary->Lock_Read();
+		auto *reference = expected.Lock_Read();
+		CHECK(shown && reference && !memcmp(shown, reference, VideoModeHeight * expected.Stride()));
+		CHECK(primary->Unlock() && expected.Unlock());
+		if (n % 37 == 20) {
+			HDC dc = frame.GetDC();
+			CHECK(dc && frame.ReleaseDC(dc));
+			equal(frame, *refFrame);
+		}
+		if (n % 51 == 10) {
+			fill(frame, n * 73);
+			fill(*refFrame, n * 73);
+		}
+	}
+	AlphaBuffer = nullptr;
+	DepthBuffer = nullptr;
+}
 
 static void CheckPresentation()
 {
@@ -722,6 +1238,37 @@ static void CheckPresentation()
 	CHECK(VisibleSurface->Lock());
 	CHECK(!Display::Flush());
 	CHECK(VisibleSurface->Unlock() && Display::Flush());
+	FrameTiming::Sample updates;
+	FrameTiming::active = &updates;
+	{
+		Display::FrameBatch frame;
+		CHECK(VisibleSurface->Put_Pixel(Point2D(5, 9), 0x00123456));
+		{
+			Display::FrameBatch nested;
+			CHECK(VisibleSurface->Put_Pixel(Point2D(7, 10), 0x00654321));
+		}
+		Display::OnPresentMessage();
+		CHECK(!updates.presents);
+	}
+	CHECK(updates.presents == 1 && updates.uploads == 1 && updates.pixels == Display::Damage::TileW * Display::Damage::TileH);
+	CHECK(VisibleSurface->Get_Pixel(Point2D(5, 9)) == 0x00123456);
+	Display::FlushPending();
+	CHECK(updates.presents == 1);
+	// Repaint an exposed window without re-uploading the retained image.
+	CHECK(Display::Flush() && updates.presents == 2 && updates.uploads == 1);
+#ifdef RA2_DISPLAY_TESTS
+	const unsigned partial = D2DProbe::partial_draws;
+	{
+		Display::FrameBatch frame;
+		VisibleSurface->Put_Pixel(Point2D(17, 13), 0x012345);
+		Display::Repaint();
+	}
+	CHECK(D2DProbe::partial_draws == partial && updates.presents == 3 && updates.uploads == 2);
+#endif
+	updates = {};
+	CHECK(Display::SetMode(window, VideoModeWidth, VideoModeHeight));
+	CHECK(Display::Flush() && updates.uploads == 1 && updates.pixels == 640 * 480);
+	FrameTiming::active = nullptr;
 	MSG mouse = {window, WM_MOUSEMOVE, 0, MAKELPARAM(640, 360)};
 	Display::TranslateMouse(mouse);
 	CHECK(LOWORD(mouse.lParam) == 320 && HIWORD(mouse.lParam) == 240);
@@ -774,6 +1321,9 @@ int __cdecl main(int argc, char **argv)
 	CheckVideo();
 	CheckSurface();
 	CheckMonitorPositions();
+	CheckDamage();
+	CheckPanelArt();
+	CheckScrolling();
 	CheckPresentation();
 	std::puts("Display tests passed");
 }

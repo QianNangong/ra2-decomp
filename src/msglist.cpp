@@ -5,6 +5,7 @@
 
 #include "always.h"
 #include "msglist.h"
+#include "frame_timing.h"
 #include "_keyboar.h"
 #include "_rules.h"
 #include "_surface.h"
@@ -169,6 +170,7 @@ void MessageListClass::Init(int x, int y, int max_msg, int maxchars,
 TextLabelClass * MessageListClass::Add_Message(wchar_t const * name, int id, wchar_t const * txt,
 	int color, TextPrintType style, int timeout, bool singleplayer)
 {
+	FrameTiming::Scope measure(FrameTiming::MessageAdd);
 	BitFont * font = Font_From_TPF(style);
 	if (!txt) return NULL;
 	if (!font) return NULL;
@@ -442,6 +444,7 @@ void MessageListClass::Set_Edit_Color(int color)
 // FUNCTION: GAMEMD 0x005D4430
 int MessageListClass::Manage(void)
 {
+	FrameTiming::Scope measure(FrameTiming::MessageList, MessageList != nullptr);
 	TextLabelClass * txtlabel;
 	TextLabelClass * next;
 	int changed = 0;
@@ -458,6 +461,7 @@ int MessageListClass::Manage(void)
 				}
 			}
 			delete txtlabel;
+			if (FrameTiming::active) ++FrameTiming::active->expired;
 			changed = 1;
 			txtlabel = next;
 		}
@@ -605,6 +609,7 @@ int MessageListClass::Input(KeyNumType &input, wchar_t definput)
 // FUNCTION: GAMEMD 0x005D49A0
 void MessageListClass::Draw(void)
 {
+	FrameTiming::Scope measure(FrameTiming::MessageDraw, MessageList || IsEdit);
 	wchar_t txt[2] = {0,0};
 
 	if (IsEdit) {

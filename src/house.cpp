@@ -6,6 +6,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "game_edition.h"
+#include "frame_timing.h"
 #include <vector>
 #include "saverefs.h"
 #include "cast.h"
@@ -1129,6 +1130,18 @@ FactoryClass * HouseClass::Factory_Producing_This(ObjectTypeClass const * object
 
 int LowPowerAnnounced;
 
+static void Wait_For_Result_Speech()
+{
+	FrameTiming::Scope measure(FrameTiming::Speech);
+	CDTimerClass<SystemTimerClass> speech_wait(TIMER_SECOND * 2);
+	while (Is_Speaking() && speech_wait.Value() != 0) {
+		Call_Back();
+		// The audio device advances in real time. Keep the original speech
+		// and deadline without busy-waiting on a finished local skirmish.
+		if (Session.Type == GAME_SKIRMISH) Sleep(1);
+	}
+}
+
 // FUNCTION: GAMEMD 0x004F8440
 void HouseClass::AI()
 {
@@ -1165,9 +1178,7 @@ void HouseClass::AI()
 		IsAlerted = true;
 	}
 	if (IsToWin && BorrowedTime.Value() == 0 && (Session.Type != GAME_NORMAL || Blockage <= 0)) {
-		CDTimerClass<SystemTimerClass> speech_wait(TIMER_SECOND * 2);
-		while (Is_Speaking() && speech_wait.Value() != 0)
-			Call_Back();
+		Wait_For_Result_Speech();
 		IsToWin = false;
 		if (Is_Player_Control())
 			PlayerWins = true;
@@ -1181,9 +1192,7 @@ void HouseClass::AI()
 			PlayerLoses = true;
 	}
 	if (IsToLose && BorrowedTime.Value() == 0) {
-		CDTimerClass<SystemTimerClass> speech_wait(TIMER_SECOND * 2);
-		while (Is_Speaking() && speech_wait.Value() != 0)
-			Call_Back();
+		Wait_For_Result_Speech();
 		if (Session.Type == GAME_NORMAL) {
 			if (Is_Player_Control())
 				PlayerLoses = true;

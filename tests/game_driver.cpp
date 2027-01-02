@@ -5,6 +5,7 @@
 #include "game_edition.h"
 #include "game_driver.h"
 #include "d2d_display.h"
+#include "rect.h"
 #include "win.h"
 #include "windlg.h"
 #include "msgloop.h"
@@ -19,6 +20,8 @@
 #include <cstdlib>
 #include <cstdarg>
 #include <cstring>
+
+extern Rect *CommandBarRect;
 
 namespace {
 HANDLE log_file = INVALID_HANDLE_VALUE;
@@ -195,7 +198,7 @@ bool Start_Game_Tests()
 			GameTest::Opponent = __argv[i] + sizeof(opponent_switch) - 1;
 	}
 	GameTest::Endurance = strstr(GetCommandLineA(), "-test-endurance") != nullptr;
-	if (GameTest::Endurance && GameTest::Save) {
+	if (GameTest::Skirmish && GameTest::Save) {
 		extern int CustomSeed;
 		constexpr char seed_option[] = "-test-seed=";
 		for (int i = 1; i < __argc; ++i) {
@@ -211,6 +214,7 @@ bool Start_Game_Tests()
 	GameTest::Menus = GameTest::DeleteSave || GameTest::RandomMap || strstr(GetCommandLineA(), "-test-menus") != nullptr;
 	GameTest::Focus = strstr(GetCommandLineA(), "-test-focus") != nullptr;
 	GameTest::Logic = strstr(GetCommandLineA(), "-test-logic") != nullptr;
+	if (!FrameProfile::Configure()) return false;
 	GameTest::FullMovies = strstr(GetCommandLineA(), "-test-movies") != nullptr;
 	if (GameTest::DeleteSave && !GameTest::Begin_Delete_Test(name)) return false;
 #ifdef RA2_LAN_TESTS
@@ -404,7 +408,19 @@ void GameTest::Present(const Pixel32 *data, int width, int height, int stride)
 		};
 		// Inspect the submitted frame before any hover can invalidate controls.
 		// Checking the HWND state alone misses a blank or misplaced dialog.
-		if (!wcsncmp(capture_file, L"score-", 6)) {
+		if (is(L"command-bar.png")) {
+			// The sidebar can be visible even when the whole command strip is black.
+			if (CommandBarRect && CommandBarRect->X == 0 && CommandBarRect->Width > 0 &&
+				CommandBarRect->Width <= width && CommandBarRect->Y >= 0 && CommandBarRect->Y < height &&
+				CommandBarRect->Y + CommandBarRect->Height == height) {
+				int lit = 0;
+				for (int y = CommandBarRect->Y; y < height; ++y) {
+					const auto line = data + y * (stride / sizeof(Pixel32));
+					for (int x = 0; x < CommandBarRect->Width; ++x) if (line[x] & 0xffffff) ++lit;
+				}
+				if (lit > CommandBarRect->Width) Trace("TEST command bar visible after menu\n");
+			}
+		} else if (!wcsncmp(capture_file, L"score-", 6)) {
 			Trace(Check_Mission_Score(data, width, height, stride)
 				? "TEST score all eight fields drawn\n" : "TEST score fields misplaced\n");
 		} else if (is(L"menu.png") || is(L"single.png")) {

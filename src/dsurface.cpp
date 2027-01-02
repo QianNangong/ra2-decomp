@@ -6,6 +6,11 @@
 #include "always.h"
 #include "_surface.h"
 #include "d2d_display.h"
+#include "frame_damage.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/frame_profile.h"
+#endif
+#include <new>
 #include "rect.h"
 #include "geometry.h"
 #include "dsurface.h"
@@ -16,7 +21,320 @@
 #include "swap.h"
 #include <math.h>
 
-DSurface::DSurface(int width, int height, unsigned char, bool) : BASECLASS(width, height)
+// Damage relative to the other CPU page and damage awaiting output have
+// different lifetimes. In particular, restoring the old sprite must get to
+// the display once, but must not dirty the terrain again on the next frame.
+struct DSurface::Changes {
+	Display::Damage relative;
+	Display::Damage outgoing;
+	Display::Scroll scroll;
+	int shiftX = 0, shiftY = 0;
+	// The panel is copied independently of the battlefield. Remember
+	// overlays written to its destination, including the software cursor.
+	Display::Damage panel;
+	bool isPanel = false;
+	PanelArt retained[2] = {};
+	const DSurface *panelSource = nullptr;
+	int panelX = 0, panelWidth = 0;
+
+	const DSurface *source = nullptr;
+	int width = 0, height = 0;
+
+	Changes()
+	{
+		relative.All();
+		outgoing.All();
+	}
+
+	void Overlay(const Rect &r)
+	{
+		if (!panelSource || r.X >= panelX + panelWidth || r.X + r.Width <= panelX) return;
+		const int left = r.X > panelX ? r.X : panelX;
+		const int end = r.X + r.Width < panelX + panelWidth ? r.X + r.Width : panelX + panelWidth;
+		panel.Add(left - panelX, r.Y, end - left, r.Height);
+	}
+
+	void Bind(const DSurface &page, const Rect &area)
+	{
+		if (source != &page || width != area.Width || height != area.Height) {
+			relative.All();
+			source = &page;
+			width = area.Width;
+			height = area.Height;
+		}
+	}
+};
+
+void DSurface::Track_Changes()
+{
+	if (!Damage && Width <= Display::Damage::Limit && Height <= Display::Damage::Limit)
+		Damage = new (std::nothrow) Changes;
+}
+
+namespace {
+	void CopyRegions(const Display::Damage &changes, const Rect &area, Pixel32 *dst, int width,
+		const Pixel32 *src, int sourceWidth, Display::Damage *upload = nullptr, int dx = 0, int dy = 0)
+	{
+		const bool compare = upload && !changes.Full();
+		if (upload && !compare) upload->Merge(changes);
+		changes.Visit(area.X + area.Width, area.Y + area.Height, [=](Display::Region r) {
+			if (r.left < area.X) r.left = area.X;
+			if (r.top < area.Y) r.top = area.Y;
+			if (r.left >= r.right || r.top >= r.bottom) return;
+			const int span = r.right - r.left;
+			const int bytes = span * sizeof(Pixel32);
+			if (compare) {
+				// Many sprites are submitted every tick without changing a
+				// pixel. Compare only the candidates, never scan the screen.
+				for (int y = r.top; y < r.bottom; ++y) {
+					auto *out = dst + y * width + r.left;
+					const auto *in = src + (y - dy) * sourceWidth + (r.left - dx);
+					if (memcmp(out, in, bytes) == 0) continue;
+					memcpy(out, in, bytes);
+					upload->Add(r.left, y, span, 1);
+				}
+			} else if (span == width && width == sourceWidth) {
+				memcpy(dst + r.top * width, src + (r.top - dy) * width, size_t(bytes) * (r.bottom - r.top));
+			} else {
+				for (int y = r.top; y < r.bottom; ++y) {
+					memcpy(dst + y * width + r.left, src + (y - dy) * sourceWidth + (r.left - dx), bytes);
+				}
+			}
+		});
+#ifdef RA2_GAME_TESTS
+		FrameProfile::CheckBlit(dst + area.Y * width + area.X, width,
+			src + (area.Y - dy) * sourceWidth + (area.X - dx), sourceWidth, area.Width, area.Height);
+#endif
+	}
+}
+
+// A scrolling DIB has extra scanlines at both ends. Changing the pixel
+// origin translates every retained pixel (including horizontal pans) without
+// changing pitch. Recenter only when the viewport reaches a storage edge.
+void DSurface::Make_Room(int delta)
+{
+	const int next = int(Pixels - Storage) + delta;
+	if (next < 0 || next > 2 * MarginRows * Width) {
+		Pixel32 *center = Storage + MarginRows * Width;
+		memmove(center, Pixels, size_t(Stride()) * Height);
+		Pixels = center;
+	}
+}
+
+bool DSurface::Pan_Battlefield(DSurface &tiles, const Rect &area, int dx, int dy)
+{
+	if (!MarginRows || !tiles.MarginRows || !Damage || !tiles.Damage || &tiles == this ||
+		IsPrimary || tiles.IsPrimary || LockCount || tiles.LockCount || Width != tiles.Width || Height != tiles.Height ||
+		!area.Is_Valid() || area.X || area.Y || area.Width != Width || area.Height > Height ||
+		dx <= -Width || dx >= Width || dy <= -area.Height || dy >= area.Height) return false;
+	const int delta = -dy * Width - dx;
+	if (abs(delta) > MarginRows * Width || abs(delta) > tiles.MarginRows * Width) return false;
+
+	const int bottom = area.Height * Width;
+	const int footer = (Height - area.Height) * Stride();
+
+	Make_Room(delta);
+	tiles.Make_Room(delta);
+	Pixel32 *next = tiles.Pixels + delta;
+	// The fast path keeps the page identities. TabClass remembers which
+	// page has valid command buttons, so the footer must stay with its
+	// page too. Exchanging it with the tile page would present a blank bar
+	// the next time a tooltip or explosion uncrops the bottom of the frame.
+	if (footer) memmove(next + bottom, tiles.Pixels + bottom, footer);
+	const int top = dy > 0 ? dy : 0;
+	const int end = area.Height + (dy < 0 ? dy : 0);
+	if (top) memcpy(next, Pixels, top * Stride());
+	if (dx) {
+		const int x = dx > 0 ? 0 : Width + dx;
+		for (int y = top; y < end; ++y) {
+			memcpy(next + y * Width + x, Pixels + y * Width + x, abs(dx) * sizeof(Pixel32));
+		}
+	}
+	if (end < area.Height) memcpy(next + end * Width, Pixels + end * Width, (area.Height - end) * Stride());
+	if (footer) memmove(Pixels + delta + bottom, Pixels + bottom, footer);
+	Pixels += delta;
+	tiles.Pixels = next;
+
+	// Both views moved by the same offset. Restore the previous foreground
+	// at its new coordinates, plus newly uncovered strips, after the normal
+	// depth, shroud and terrain passes have drawn into the tile page.
+	const Display::Scroll scroll{dx, dy, Width, area.Height};
+	Damage->Bind(tiles, area);
+	Damage->relative.Merge(tiles.Damage->relative);
+	auto moved = Damage->relative.Shifted(scroll);
+	moved.AddEdges(scroll);
+	Damage->relative = moved;
+	tiles.Damage->relative.Clear();
+	if (Damage->scroll.Active() || Damage->outgoing.Full()) {
+		Damage->outgoing.All();
+		Damage->scroll = {};
+	} else {
+		if (!Damage->outgoing.Empty()) Damage->outgoing = Damage->outgoing.Shifted(scroll);
+		Damage->scroll = scroll;
+	}
+	return true;
+}
+
+bool DSurface::Restore_Terrain(DSurface &tiles, const Rect &area)
+{
+	if (!Damage || !tiles.Damage || IsPrimary || tiles.IsPrimary || this == &tiles ||
+		area.X || area.Y || !area.Is_Valid() || area.Width != Width || Width != tiles.Width ||
+		area.Height > Height || area.Height > tiles.Height) return false;
+
+	Damage->Bind(tiles, area);
+	Damage->relative.Merge(tiles.Damage->relative);
+	CopyRegions(Damage->relative, area, Pixels, Width, tiles.Pixels, tiles.Width);
+	Damage->outgoing.Merge(Damage->relative);
+	Damage->relative.Clear();
+	tiles.Damage->relative.Clear();
+	return true;
+}
+
+// Translate just the battlefield in the retained front buffer. The new
+// pointer already contains the overlapping tactical pixels. The fixed
+// sidebar and footer need memmove in address order as they may overlap.
+void DSurface::Scroll_Primary(const Display::Scroll &scroll)
+{
+	const int delta = -scroll.dy * Width - scroll.dx;
+	Make_Room(delta);
+	Pixel32 *next = Pixels + delta;
+	const int first = scroll.height * Width;
+	const int bytes = (Height - scroll.height) * Stride();
+	if (delta > 0 && bytes) memmove(next + first, Pixels + first, bytes);
+	if (scroll.width < Width) {
+		for (int row = 0; row < scroll.height; ++row) {
+			const int y = delta > 0 ? scroll.height - 1 - row : row;
+			const int x = y * Width + scroll.width;
+			memmove(next + x, Pixels + x, (Width - scroll.width) * sizeof(Pixel32));
+		}
+	}
+	if (delta < 0 && bytes) memmove(next + first, Pixels + first, bytes);
+	Pixels = next;
+}
+
+bool DSurface::Copy_Battlefield(DSurface &source, const Rect &dest, int dx, int dy, int field)
+{
+	if (!Damage || !source.Damage || !IsPrimary || source.IsPrimary ||
+		!dest.Is_Valid() || source.Width > Width || source.Height > Height ||
+		dx <= -source.Width || dx >= source.Width || dy <= -source.Height || dy >= source.Height) return false;
+	if (dest.Height > source.Height - abs(dy)) return false;
+	const int drawn = dest.Height + abs(dy);
+	if (dest.X != (dx > 0 ? dx : 0) || dest.Y != (dy > 0 ? dy : 0) ||
+		dest.Width != source.Width - abs(dx) || field < 1 || field > drawn) return false;
+	const Rect area(0, 0, source.Width, field);
+	// Include writes to the front buffer (mouse, sidebar, and modal UI).
+	// They may already have been uploaded, but the game still has to
+	// overwrite any of them that intersect its next tactical blit.
+	EnterCriticalSection(&BufferGuard);
+	Damage->Bind(source, area);
+	Damage->Overlay(dest);
+	auto scroll = source.Damage->scroll;
+
+	// The field follows both camera motion and the change in shake since
+	// the last blit. The command bar remains outside camera scrolling.
+	const bool shaken = dx || dy || Damage->shiftX || Damage->shiftY;
+	if (shaken) {
+		if (scroll.Active() && (scroll.width != area.Width || scroll.height != field)) Damage->relative.All();
+		scroll.dx += dx - Damage->shiftX;
+		scroll.dy += dy - Damage->shiftY;
+		scroll.width = area.Width;
+		scroll.height = field;
+	}
+	if (scroll.Active()) {
+		if (!MarginRows || LockCount || Damage->relative.Full() || source.Damage->outgoing.Full() ||
+			scroll.height > area.Height || abs(scroll.dx) >= area.Width || abs(scroll.dy) >= scroll.height ||
+			abs(scroll.dy * Width + scroll.dx) > MarginRows * Width) {
+			Damage->relative.All();
+		} else {
+			Scroll_Primary(scroll);
+			if (!Damage->relative.Empty()) Damage->relative = Damage->relative.Shifted(scroll);
+			if (shaken) Damage->relative.AddEdges(scroll);
+			Damage->relative.Add(0, scroll.height, area.Width, area.Height - scroll.height);
+			// A second pan before presentation or an interrupted present
+			// falls back to the retained CPU copy for the next upload.
+			if (Damage->scroll.Active()) Damage->outgoing.All();
+			Damage->scroll = scroll;
+			if (!Damage->outgoing.Empty() && !Damage->outgoing.Full())
+				Damage->outgoing.Merge(Damage->outgoing.Shifted(scroll));
+			// GPU translation leaves the old edges, whereas the new CPU
+			// origin exposes unrelated storage. Always upload those strips.
+			Damage->outgoing.AddEdges(scroll);
+		}
+	}
+	source.Damage->scroll = {};
+	// A vertical shake can bring rows of the fixed bar into the moving
+	// viewport, or expose rows that were outside the previous crop.
+	const int repair = shaken ? abs(dy) + abs(Damage->shiftY) + abs(scroll.dy) : 0;
+	const int from = repair < field ? field - repair : 0;
+	Damage->relative.Add(0, from, area.Width, drawn - from);
+	if (dx || dy) {
+		Damage->relative.Merge(source.Damage->outgoing.Shifted({dx, dy, area.Width, drawn}));
+	} else {
+		Damage->relative.Merge(source.Damage->outgoing);
+	}
+	CopyRegions(Damage->relative, dest, Pixels, Width, source.Pixels, source.Width, &Damage->outgoing, dx, dy);
+#ifdef RA2_GAME_TESTS
+	FrameProfile::CheckBar(Pixels + field * Width, Width, source.Pixels + field * source.Width,
+		source.Width, source.Height - field, !dy && (Damage->shiftY || (Damage->shiftX && !dx)), dx);
+#endif
+	Damage->shiftX = dx;
+	Damage->shiftY = dy;
+	Damage->relative.Clear();
+	source.Damage->outgoing.Clear();
+	const bool ready = LockCount == 0 && !Damage->outgoing.Empty();
+	LeaveCriticalSection(&BufferGuard);
+	if (ready) Display::FrameChanged();
+	return true;
+}
+
+// The sidebar can request a complete redraw just to animate a single
+// button. Its retained copy includes the old mouse and must stay exact.
+void DSurface::Copy_Panel(DSurface &panel, int x)
+{
+	if (!IsPrimary || !Damage || panel.IsPrimary || x < 0 || panel.Width > Width - x || panel.Height > Height) {
+		Blit_From(Rect(x, 0, panel.Width, panel.Height), panel, panel.Get_Rect());
+		return;
+	}
+	EnterCriticalSection(&BufferGuard);
+	// The credit tab requests a full panel blit even on idle frames.
+	// Combine actual sidebar writes with any overlays on its destination.
+	if (!panel.Damage || Damage->panelSource != &panel || Damage->panelX != x) {
+		Damage->panel.All();
+		Damage->panelSource = &panel;
+		Damage->panelWidth = panel.Width;
+		Damage->panelX = x;
+	}
+	if (panel.Damage) {
+		panel.Damage->Bind(*this, panel.Get_Rect());
+		Damage->panel.Merge(panel.Damage->relative);
+		panel.Damage->relative.Clear();
+	}
+	Damage->panel.Visit(panel.Width, panel.Height, [&](Display::Region r) {
+		const int span = r.right - r.left;
+		const int bytes = span * sizeof(Pixel32);
+		for (int y = r.top; y < r.bottom; ++y) {
+			auto *out = Pixels + y * Width + x + r.left;
+			const auto *in = panel.Pixels + y * panel.Width + r.left;
+			if (!memcmp(out, in, bytes)) continue;
+			memcpy(out, in, bytes);
+			Damage->relative.Add(x + r.left, y, span, 1);
+			Damage->outgoing.Add(x + r.left, y, span, 1);
+		}
+	});
+	Damage->panel.Clear();
+#ifdef RA2_GAME_TESTS
+	FrameProfile::CheckBlit(Pixels + x, Width, panel.Pixels, panel.Width, panel.Width, panel.Height);
+#endif
+	const bool ready = LockCount == 0 && !Damage->outgoing.Empty();
+	LeaveCriticalSection(&BufferGuard);
+	if (ready) Display::FrameChanged();
+}
+
+DSurface::DSurface(int width, int height, unsigned char, bool) : DSurface(width, height, Layout::Fixed)
+{
+}
+
+DSurface::DSurface(int width, int height, Layout layout) : BASECLASS(width, height)
 {
 	InitializeCriticalSection(&BufferGuard);
 	if (width <= 0 || height <= 0 || 1LL * width * height > INT_MAX / 4) return;
@@ -25,25 +343,35 @@ DSurface::DSurface(int width, int height, unsigned char, bool) : BASECLASS(width
 	BITMAPINFO info = {};
 	info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
 	info.bmiHeader.biWidth = width;
-	info.bmiHeader.biHeight = -height;
+	if (layout != Layout::Fixed) Track_Changes();
+	if (layout == Layout::Panel && Damage) Damage->isPanel = true;
+	if (layout == Layout::Scrolling && Damage) MarginRows = 128;
+	info.bmiHeader.biHeight = -(height + 2 * MarginRows);
 	info.bmiHeader.biPlanes = 1;
 	info.bmiHeader.biBitCount = 32;
 	info.bmiHeader.biCompression = BI_RGB;
 	void *bits = nullptr;
 	Bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-	Pixels = static_cast<Pixel32 *>(bits);
+	if (!Bitmap && MarginRows) {
+		MarginRows = 0;
+		info.bmiHeader.biHeight = -height;
+		Bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+	}
+	Storage = static_cast<Pixel32 *>(bits);
+	if (Storage) Pixels = Storage + MarginRows * Width;
 }
 
 DSurface::~DSurface()
 {
 	if (DrawingDC) ReleaseDC(DrawingDC);
 	if (Bitmap) DeleteObject(Bitmap);
+	delete Damage;
 	DeleteCriticalSection(&BufferGuard);
 }
 
 DSurface *DSurface::Create_Primary(DSurface **backsurface)
 {
-	DSurface *screen = new DSurface(VideoModeWidth, VideoModeHeight);
+	DSurface *screen = new DSurface(VideoModeWidth, VideoModeHeight, Layout::Scrolling);
 	if (!screen || screen->Is_Lost()) {
 		delete screen;
 		return nullptr;
@@ -64,9 +392,14 @@ DSurface *DSurface::Create_Primary(DSurface **backsurface)
 HDC DSurface::GetDC()
 {
 	if (!Lock()) return nullptr;
-	if (DrawingDC != nullptr) {
+	if (DrawingDC != nullptr || (MarginRows && Pixels != Storage && LockCount > 1)) {
 		Unlock();
 		return nullptr;
+	}
+	// GDI addresses the physical DIB starting at byte zero.
+	if (MarginRows && Pixels != Storage) {
+		memmove(Storage, Pixels, size_t(Stride()) * Height);
+		Pixels = Storage;
 	}
 	DrawingDC = CreateCompatibleDC(nullptr);
 	if (DrawingDC) {
@@ -97,10 +430,58 @@ bool DSurface::Can_Lock(int x, int y) const
 
 void *DSurface::Lock(Point2D point) const
 {
+	return Lock_Region(point, Get_Rect());
+}
+
+void *DSurface::Lock_Region(Point2D point, const Rect &area) const
+{
 	if (!Can_Lock(point.X, point.Y)) return nullptr;
 	if (IsPrimary) EnterCriticalSection(&BufferGuard);
 	++LockCount;
+	Mark_Changed(area);
 	return Pixels + point.Y * Width + point.X;
+}
+
+bool DSurface::Has_Panel_Art(const PanelArt &art) const
+{
+	if (!Damage || !Damage->isPanel || !art.image) return false;
+	for (const auto &p : Damage->retained) {
+		if (p.image == art.image && p.palette == art.palette && p.top == art.top &&
+			p.height == art.height && p.value == art.value && p.color == art.color) return true;
+	}
+	return false;
+}
+
+void DSurface::Keep_Panel_Art(const PanelArt &art)
+{
+	if (!Damage || !Damage->isPanel || !art.image || !art.palette ||
+		art.top < 0 || art.height <= 0 || art.height > Height - art.top) return;
+	PanelArt *slot = nullptr;
+	for (auto &p : Damage->retained) {
+		if (!p.image || p.top == art.top) slot = &p;
+		if (p.image && p.top == art.top) break;
+	}
+	if (slot) *slot = art;
+}
+
+void DSurface::Mark_Changed(const Rect &area) const
+{
+	if (Damage && area.Is_Valid()) {
+		if (IsPrimary) Damage->Overlay(area);
+		if (Damage->isPanel) {
+			for (auto &p : Damage->retained) {
+				if (p.image && (area.Y < 0 || area.Y > Height - area.Height ||
+					(area.Y < p.top + p.height && area.Y + area.Height > p.top))) p.image = nullptr;
+			}
+		}
+		if (area.Width == Width && area.Height == Height) {
+			Damage->relative.All();
+			Damage->outgoing.All();
+		} else {
+			Damage->relative.Add(area.X, area.Y, area.Width, area.Height);
+			Damage->outgoing.Add(area.X, area.Y, area.Width, area.Height);
+		}
+	}
 }
 
 bool DSurface::Unlock() const
@@ -108,8 +489,9 @@ bool DSurface::Unlock() const
 	if (LockCount <= 0) return false;
 	const bool complete = --LockCount == 0;
 	if (IsPrimary) {
+		const bool ready = complete && (!Damage || !Damage->outgoing.Empty());
 		LeaveCriticalSection(&BufferGuard);
-		if (complete) Display::FrameChanged();
+		if (ready) Display::FrameChanged();
 	}
 	return true;
 }
@@ -118,7 +500,12 @@ bool DSurface::Present() const
 {
 	if (!IsPrimary) return false;
 	EnterCriticalSection(&BufferGuard);
-	const bool shown = LockCount == 0 && Display::Present(Pixels, Width, Height, Stride());
+	const bool shown = LockCount == 0 && Display::Present(Pixels, Width, Height, Stride(),
+		Damage ? &Damage->outgoing : nullptr, Damage ? &Damage->scroll : nullptr);
+	if (shown && Damage) {
+		Damage->outgoing.Clear();
+		Damage->scroll = {};
+	}
 	LeaveCriticalSection(&BufferGuard);
 	return shown;
 }
@@ -208,7 +595,7 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 		}
 	}
 
-	void * buffer = Lock(start);
+	void * buffer = Lock_Line(start, start, end);
 
 	if (DepthBuffer != NULL) {
 
@@ -443,7 +830,7 @@ bool Draw_Lit_Line(DSurface & surface, Rect const & bounds, Point2D from, Point2
 	const int steps = along_x ? dx : dy;
 	const int minor = along_x ? dy : dx;
 	const int pitch = surface.Stride() / int(sizeof(Pixel32));
-	auto * pixels = static_cast<Pixel32 *>(surface.Lock());
+	auto * pixels = static_cast<Pixel32 *>(surface.Lock_Line(Point2D(0, 0), start, end));
 	if (!pixels) return false;
 
 	auto sample = [&](int x, int y, int depth, int weight) {
@@ -604,7 +991,7 @@ bool DSurface::Draw_Ping_Pong_Gradient_Line(Rect const & cliprect, Point2D const
 
 	{
 
-		void * buffer = Lock(start);
+		void * buffer = Lock_Line(start, start, end);
 		if (buffer != NULL) {
 
 			if (start.Y == end.Y) {
@@ -753,7 +1140,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 	int astride = AlphaBuffer->Get_Buffer_Width();
 	if (start.Y > end.Y) astride = -astride;
 
-	void * buffer = Lock(start);
+	void * buffer = Lock_Line(start, start, end);
 	if (buffer != NULL) {
 		if (draw_on_zero_alpha) {
 
@@ -1047,7 +1434,7 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 		int astride = AlphaBuffer->Get_Buffer_Width();
 		if (start.Y > end.Y) astride = -astride;
 
-		void * buffer = Lock(start);
+		void * buffer = Lock_Line(start, start, end);
 		if (buffer != NULL) {
 			if (draw_on_zero_alpha) {
 

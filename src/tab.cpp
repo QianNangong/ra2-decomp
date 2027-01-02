@@ -444,6 +444,7 @@ void __fastcall SetToolTip(ShapeButtonClass * button, char const * text)
 }
 
 extern SHPStruct * CreditsTabShape;
+extern RGBClass TooltipColor;
 
 extern SHPStruct * CommandBarSpacerShape;
 extern SHPStruct * CommandBarTileShape;
@@ -457,7 +458,13 @@ void TabClass::Draw_It(bool complete)
 	static bool mouse_inside = false;
 	static Surface *drawn_on[4];
 	static int drawn_count = 0;
-	bool redraw = complete || IsToRedraw;
+	// The blit includes the bar while shaking vertically, but normally
+	// crops unchanged buttons. Restore their rows as soon as Y settles,
+	// even if X is still moving, then restore the final horizontal offset.
+	static bool shiftedX = false, shiftedY = false;
+	bool redraw = complete || IsToRedraw || (!ScreenY && (shiftedY || (shiftedX && !ScreenX)));
+	shiftedX = ScreenX != 0;
+	shiftedY = ScreenY != 0;
 	if (!redraw) {
 		for (int slot = 0; slot < BUTTON_COUNT; slot++) {
 			ShapeButtonClass *button = Get_Button(slot);
@@ -497,8 +504,19 @@ void TabClass::Draw_It(bool complete)
 		}
 	}
 	if (!Debug_Map) {
-		Draw_Credits_Tab();
-		Credits.Graphic_Logic(true);
+		// Graphic_Logic already draws the backing plate. Keep its result
+		// between ticks, while still allowing cursor and button updates.
+		const auto *shape = reinterpret_cast<const ShapeSet *>(CreditsTabShape);
+		const DSurface::PanelArt money{0, shape ? shape->Get_Height() : 0, shape,
+			SidebarDrawer, Credits.Current, Pixel32(DSurface::Build_Hicolor_Pixel(TooltipColor))};
+		const bool observer = SidebarClass::Show_Observer_Sidebar();
+		if (complete || IsForceCompleteRedraw || observer || Credits.IsToRedraw ||
+			Credits.IsAudible || !SidebarSurface->Has_Panel_Art(money)) {
+			Credits.Graphic_Logic(true);
+			if (!observer && money.height >= CREDITS_HEIGHT) SidebarSurface->Keep_Panel_Art(money);
+		} else {
+			SidebarClass::IsToBlitSidebar = true;
+		}
 		if (redraw) {
 			Rect view = LogicalSurface->Get_Rect();
 			Point2D where(0, 0);

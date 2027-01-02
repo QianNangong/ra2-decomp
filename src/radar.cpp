@@ -416,7 +416,16 @@ void RadarClass::Draw_It(bool forced)
 			if (IsToRedraw == true || timer_fired) {
 				if (RadarAnimFrame >= 0 && RadarAnimFrame < ((SHPStruct *)RadarAnim)->Count) {
 					ConvertClass * drawer = Get_Radar_Converter();
-					Draw_Shape(*SidebarSurface, *drawer, (ShapeSet const *)RadarAnim, RadarAnimFrame, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
+					// Moving units still update the radar model when it is off.
+					// They do not change the closed panel painted over it.
+					const auto *shape = static_cast<const ShapeSet *>(RadarAnim);
+					const DSurface::PanelArt cover{RadWidth, static_cast<const SHPStruct *>(RadarAnim)->Height,
+						shape, drawer, RadarAnimFrame};
+					const bool closed = RadarState == RSTATE_INACTIVE && RadX == 0;
+					if (!closed || FullRedraw || timer_fired || !SidebarSurface->Has_Panel_Art(cover)) {
+						Draw_Shape(*SidebarSurface, *drawer, shape, RadarAnimFrame, Point2D(RadX, RadWidth), SidebarSurface->Get_Rect());
+						if (closed) SidebarSurface->Keep_Panel_Art(cover);
+					}
 					LastDrawRect = Rect(RadX, RadWidth, SidebarWidth, 110);
 				}
 			}

@@ -88,7 +88,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="tests\game_lan.cpp" Condition="'$(RA2LanTests)'=='true'" />
-    <ClCompile Include="tests\game_driver.cpp;tests\game_checks.cpp;tests\game_models.cpp;tests\focus.cpp;tests\edition_gameplay.cpp" Condition="'$(RA2GameTests)'=='true'" />
+    <ClCompile Include="tests\game_driver.cpp;tests\game_checks.cpp;tests\game_models.cpp;tests\focus.cpp;tests\edition_gameplay.cpp;tests\game_performance.cpp;tests\d2d_adapter.cpp" Condition="'$(RA2GameTests)'=='true'" />
     <ClCompile Include="src\*.cpp" />
     <ClCompile Include="src\vqalib\*.cpp"><ObjectFileName>$(IntDir)vqalib\</ObjectFileName></ClCompile>
     <ClCompile Include="src\wpaudio\*.cpp"><ObjectFileName>$(IntDir)wpaudio\</ObjectFileName></ClCompile>

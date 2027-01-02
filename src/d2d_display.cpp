@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #include "d2d_display.h"
+#include "frame_timing.h"
+#include "frame_damage.h"
 #ifdef RA2_GAME_TESTS
 #include "../tests/game_driver.h"
+#include "../tests/d2d_adapter.h"
+extern void __cdecl DebugString(const char *, ...);
 #endif
 #include <d2d1.h>
+#include <cstring>
+#include <optional>
 #ifdef RA2_DISPLAY_TESTS
 #include "../tests/d2d_probe.h"
 #endif
@@ -22,12 +28,75 @@ namespace {
 	ID2D1Factory *factory = nullptr;
 	ID2D1HwndRenderTarget *target = nullptr;
 	ID2D1Bitmap *frame = nullptr;
+	ID2D1Bitmap *scratch = nullptr;
+	// The two bitmaps agree to the right and below these bounds.
+	// Include writes even on frames that do not scroll.
+	int changed_width = 0, changed_height = 0;
+	bool can_scroll = true;
 	bool software_target = false;
+	bool uploaded = false;
+	// At 1:1 the field can scroll by changing the texture origin. The
+	// right and bottom panels always keep their original coordinates.
+	// Split reads and writes at the same seams, never through UI pixels.
+	struct FieldOrigin {
+		int width = 0, height = 0, x = 0, y = 0;
+
+		bool Shifted() const { return x || y; }
+
+		bool Move(const Scroll &s)
+		{
+			if (Shifted() && (width != s.width || height != s.height)) return false;
+			width = s.width;
+			height = s.height;
+			x = (x + width - s.dx) % width;
+			y = (y + height - s.dy) % height;
+			return true;
+		}
+
+		// Each callback receives a logical rectangle and the translation
+		// to apply when addressing the bitmap. A field splits at most once
+		// on each axis, even for a diagonal pan through both seams.
+		template<class F>
+		void Visit(Region r, F part) const
+		{
+			if (!Shifted() || r.left >= width || r.top >= height) {
+				part(r, 0, 0);
+				return;
+			}
+			if (r.right > width) {
+				part({width, r.top, r.right, r.bottom}, 0, 0);
+				r.right = width;
+			}
+			if (r.bottom > height) {
+				part({r.left, height, r.right, r.bottom}, 0, 0);
+				r.bottom = height;
+			}
+			const int seamX = width - x, seamY = height - y;
+			for (int left = r.left; left < r.right;) {
+				const int dx = left < seamX ? x : x - width;
+				const int right = left < seamX && seamX < r.right ? seamX : r.right;
+				for (int top = r.top; top < r.bottom;) {
+					const int dy = top < seamY ? y : y - height;
+					const int bottom = top < seamY && seamY < r.bottom ? seamY : r.bottom;
+					part({left, top, right, bottom}, dx, dy);
+					top = bottom;
+				}
+				left = right;
+			}
+		}
+	};
+	FieldOrigin field;
+
+	// The bitmap and the window's back buffer have separate lifetimes.
+	// A resize discards the latter, even when the bitmap is still current.
+	bool preserves_contents = false;
+	bool presented = false;
 	const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
 	volatile LONG pending = 0;
 	volatile LONG queued = 0;
 	DWORD last_frame = 0;
 	bool drawing = false;
+	unsigned batch_depth = 0;
 
 	template<class T>
 	void Release(T *&object)
@@ -36,28 +105,74 @@ namespace {
 		object = nullptr;
 	}
 
+	ID2D1RenderTarget *Canvas()
+	{
+#ifdef RA2_GAME_TESTS
+		if (TestAdapter::index >= 0) return TestAdapter::Target();
+#endif
+		return target;
+	}
+
 	void LoseTarget()
 	{
+		Release(scratch);
 		Release(frame);
 		Release(target);
+#ifdef RA2_GAME_TESTS
+		TestAdapter::Reset();
+#endif
 		software_target = false;
+		field = {};
+		preserves_contents = presented = false;
 	}
 
 	HRESULT PrepareResources(D2D1_SIZE_U bitmap, D2D1_SIZE_U client, bool software)
 	{
+#ifdef RA2_GAME_TESTS
+		if (TestAdapter::index >= 0) {
+			if (software) return DXGI_ERROR_UNSUPPORTED;
+			const auto size = Canvas() ? Canvas()->GetPixelSize() : D2D1::SizeU(0, 0);
+			if (size.width != bitmap.width || size.height != bitmap.height) {
+				LoseTarget();
+				const HRESULT hr = TestAdapter::Create(factory, bitmap, format);
+				preserves_contents = SUCCEEDED(hr);
+				if (FAILED(hr)) {
+					TestAdapter::failed = true;
+					DebugString("TEST offscreen GPU %d unavailable (%08x)\n", TestAdapter::index, hr);
+					return hr;
+				}
+			}
+		} else
+#endif
 		if (!target) {
 			const auto type = software ? D2D1_RENDER_TARGET_TYPE_SOFTWARE : D2D1_RENDER_TARGET_TYPE_DEFAULT;
-			const auto hwnd = D2D1::HwndRenderTargetProperties(output, client, D2D1_PRESENT_OPTIONS_IMMEDIATELY);
+			auto hwnd = D2D1::HwndRenderTargetProperties(output, client, D2D1_PRESENT_OPTIONS_IMMEDIATELY);
 			const auto props = D2D1::RenderTargetProperties(type, format, 96, 96);
 #ifdef RA2_DISPLAY_TESTS
 			++(software ? D2DProbe::software_targets : D2DProbe::default_targets);
 #endif
-			const HRESULT hr = factory->CreateHwndRenderTarget(props, hwnd, &target);
-			if (FAILED(hr)) return hr;
+			HRESULT hr = E_FAIL;
+			if (!software) {
+				hwnd.presentOptions = D2D1_PRESENT_OPTIONS(D2D1_PRESENT_OPTIONS_IMMEDIATELY | D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS);
+#ifdef RA2_DISPLAY_TESTS
+				if (!D2DProbe::deny_retention)
+#endif
+					hr = factory->CreateHwndRenderTarget(props, hwnd, &target);
+				if (hr == D2DERR_RECREATE_TARGET) return hr;
+				preserves_contents = SUCCEEDED(hr);
+			}
+			// A device that cannot preserve its back buffer can still use
+			// accelerated bitmap uploads and full-window composition.
+			if (FAILED(hr)) {
+				hwnd.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY;
+				hr = factory->CreateHwndRenderTarget(props, hwnd, &target);
+				if (FAILED(hr)) return hr;
+			}
 			software_target = software;
 		} else {
 			const auto size = target->GetPixelSize();
 			if (size.width != client.width || size.height != client.height) {
+				presented = false;
 				const HRESULT hr = target->Resize(client);
 				if (FAILED(hr)) return hr;
 			}
@@ -69,7 +184,7 @@ namespace {
 		}
 		// A small HWND may fit even when the logical game frame exceeds
 		// the device's maximum texture size. Check before allocating it.
-		UINT limit = target->GetMaximumBitmapSize();
+		UINT limit = Canvas()->GetMaximumBitmapSize();
 #ifdef RA2_DISPLAY_TESTS
 		if (!software && D2DProbe::default_limit < limit) limit = D2DProbe::default_limit;
 		if (FAILED(D2DProbe::bitmap_failure)) {
@@ -80,14 +195,182 @@ namespace {
 #endif
 		if (bitmap.width > limit || bitmap.height > limit) return D2DERR_EXCEEDS_MAX_BITMAP_SIZE;
 		ID2D1Bitmap *next = nullptr;
-		const HRESULT hr = target->CreateBitmap(bitmap, D2D1::BitmapProperties(format, 96, 96), &next);
+		const HRESULT hr = Canvas()->CreateBitmap(bitmap, D2D1::BitmapProperties(format, 96, 96), &next);
 		if (FAILED(hr)) return hr;
+		Release(scratch);
+		can_scroll = true;
 		Release(frame);
 		frame = next;
+		uploaded = presented = false;
 #ifdef RA2_DISPLAY_TESTS
 		++D2DProbe::bitmaps;
 #endif
 		return S_OK;
+	}
+
+	// Keep the field contiguous for scaled output. Splitting a scaled
+	// draw changes the sampling grid and can move pixels at the seams.
+	// In that case copy the overlap into the alternate bitmap on the GPU.
+	bool ScrollBitmap(const Scroll &scroll, bool nativeSize)
+	{
+		if (software_target || scroll.width <= 0 || scroll.width > logical_width ||
+			scroll.height <= 0 || scroll.height > logical_height ||
+			scroll.dx <= -scroll.width || scroll.dx >= scroll.width ||
+			scroll.dy <= -scroll.height || scroll.dy >= scroll.height) return false;
+#ifdef RA2_DISPLAY_TESTS
+		if (D2DProbe::disable_scroll) return false;
+#endif
+		if (nativeSize) {
+			if (!field.Move(scroll)) return false;
+			Release(scratch);
+#ifdef RA2_DISPLAY_TESTS
+			++D2DProbe::origin_shifts;
+#endif
+			return true;
+		}
+		if (!can_scroll) return false;
+		if (!scratch) {
+			const auto size = frame->GetPixelSize();
+			if (FAILED(Canvas()->CreateBitmap(size, D2D1::BitmapProperties(format, 96, 96), &scratch))) {
+				can_scroll = false;
+				return false;
+			}
+			// No fixed strip is valid on a newly allocated bitmap.
+			changed_width = size.width;
+			changed_height = size.height;
+		}
+		const auto r = scroll.Source();
+		const auto src = D2D1::RectU(r.left, r.top, r.right, r.bottom);
+		const auto dst = D2D1::Point2U(r.left + scroll.dx, r.top + scroll.dy);
+		auto keep = [&](int left, int top, int right, int bottom) {
+			if (left >= right || top >= bottom) return true;
+			const auto area = D2D1::RectU(left, top, right, bottom);
+			const auto at = D2D1::Point2U(left, top);
+#ifdef RA2_DISPLAY_TESTS
+			++D2DProbe::strip_copies;
+#endif
+			return SUCCEEDED(scratch->CopyFromBitmap(&at, frame, &area));
+		};
+		const int bottom_width = changed_width < scroll.width ? changed_width : scroll.width;
+		if (FAILED(scratch->CopyFromBitmap(&dst, frame, &src)) ||
+			!keep(scroll.width, 0, changed_width, changed_height) ||
+			!keep(0, scroll.height, bottom_width, changed_height)) {
+			Release(scratch);
+			can_scroll = false;
+			return false;
+		}
+		changed_width = scroll.width;
+		changed_height = scroll.height;
+		auto *old = frame;
+		frame = scratch;
+		scratch = old;
+		return true;
+	}
+
+	HRESULT UploadRegion(const Pixel32 *pixels, int stride, const Region &r, int dx, int dy)
+	{
+		const auto dest = D2D1::RectU(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy);
+		const auto *src = reinterpret_cast<const BYTE *>(pixels) + r.top * stride + r.left * sizeof(Pixel32);
+		const int bytes = (r.right - r.left) * sizeof(Pixel32);
+		const int rows = r.bottom - r.top;
+
+		// A narrow update can span thousands of rows when scrolling. Passing
+		// the full screen pitch for each narrow row can stall the driver.
+		// Only the display owner thread enters Present. Reuse a bounded
+		// buffer and keep the original pitch for large or full-width runs.
+		static Pixel32 packed[512 * 512];
+		if (!software_target && bytes < stride && r.Area() <= int(_countof(packed))) {
+			auto *data = reinterpret_cast<BYTE *>(packed);
+			for (int y = 0; y < rows; ++y) memcpy(data + y * bytes, src + y * stride, bytes);
+			src = data;
+			stride = bytes;
+#ifdef RA2_DISPLAY_TESTS
+			++D2DProbe::packed_uploads;
+#endif
+		}
+		return frame->CopyFromMemory(&dest, src, stride);
+	}
+
+	HRESULT Upload(const Pixel32 *pixels, int width, int height, int stride,
+		const Damage *changes, const Scroll *scroll, bool nativeSize, std::optional<UploadPlan> &updates)
+	{
+		// On a transition away from native size, linearize once from
+		// the retained CPU image before using scaled or partial draws.
+		if (uploaded && changes && !changes->Full() && (nativeSize || !field.Shifted())) {
+			const auto &plan = updates.emplace(*changes, width, height);
+			const bool shifted = scroll && scroll->Active();
+			if (!shifted || (plan.area < width * height / 2 && ScrollBitmap(*scroll, nativeSize))) {
+				for (int i = 0; i < plan.count; ++i) {
+					const auto &r = plan.regions[i];
+					HRESULT hr = S_OK;
+					field.Visit(r, [&](Region part, int dx, int dy) {
+						if (SUCCEEDED(hr)) {
+							hr = UploadRegion(pixels, stride, part, dx, dy);
+							if (SUCCEEDED(hr)) FrameTiming::RecordUpload(part.Area());
+						}
+					});
+					if (FAILED(hr)) return hr;
+					if (r.right > changed_width) changed_width = r.right;
+					if (r.bottom > changed_height) changed_height = r.bottom;
+				}
+#ifdef RA2_GAME_TESTS
+				if (shifted) {
+					if (nativeSize) ++FrameProfile::OriginShifts;
+					else ++FrameProfile::BitmapScrolls;
+				}
+				FrameProfile::CheckTexture(pixels, width, height, stride, changes, shifted ? scroll : nullptr);
+#endif
+				return S_OK;
+			}
+		}
+		field = {};
+		changed_width = width;
+		changed_height = height;
+		FrameTiming::RecordUpload(width * height);
+#ifdef RA2_GAME_TESTS
+		FrameProfile::CheckTexture(pixels, width, height, stride, nullptr, nullptr);
+#endif
+		return frame->CopyFromMemory(nullptr, pixels, stride);
+	}
+
+	// Keep the original texture transform when scaling. Rounding each
+	// source rectangle to a new destination would move nearest-neighbour
+	// samples at patch boundaries and leave seams after repeated draws.
+	void DrawFrame(ID2D1RenderTarget *canvas, ID2D1Bitmap *image, const Viewport &box, const UploadPlan *updates)
+	{
+		constexpr auto nearest = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+		const auto dest = D2D1::RectF(float(box.left), float(box.top),
+			float(box.left + box.width), float(box.top + box.height));
+		const int w = box.logical_width, h = box.logical_height;
+		auto draw = [&](Region r, int dx, int dy) {
+			const auto src = D2D1::RectF(float(r.left + dx), float(r.top + dy), float(r.right + dx), float(r.bottom + dy));
+			const auto to = D2D1::RectF(float(box.left + r.left), float(box.top + r.top),
+				float(box.left + r.right), float(box.top + r.bottom));
+			canvas->DrawBitmap(image, to, 1.0f, nearest, src);
+		};
+		if (!updates) {
+			const auto size = canvas->GetPixelSize();
+			if (UINT(box.width) != size.width || UINT(box.height) != size.height)
+				canvas->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+			if (field.Shifted()) field.Visit({0, 0, w, h}, draw);
+			else canvas->DrawBitmap(image, dest, 1.0f, nearest);
+			return;
+		}
+
+		for (int i = 0; i < updates->count; ++i) {
+			const auto &r = updates->regions[i];
+			if (box.width == w && box.height == h) {
+				field.Visit(r, draw);
+			} else {
+				const auto clip = D2D1::RectF(float(box.left + r.left * box.width / w),
+					float(box.top + r.top * box.height / h),
+					float(box.left + (r.right * box.width + w - 1) / w),
+					float(box.top + (r.bottom * box.height + h - 1) / h));
+				canvas->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+				canvas->DrawBitmap(image, dest, 1.0f, nearest);
+				canvas->PopAxisAlignedClip();
+			}
+		}
 	}
 
 	HRESULT PrepareTarget(int width, int height, UINT client_w, UINT client_h)
@@ -106,6 +389,19 @@ namespace {
 		return PrepareResources(bitmap, client, true);
 	}
 }
+
+#ifdef RA2_DISPLAY_TESTS
+void TestResources(ID2D1RenderTarget *&rt, ID2D1Bitmap *&image)
+{
+	rt = target;
+	image = frame;
+}
+
+void TestDraw(ID2D1RenderTarget *canvas, ID2D1Bitmap *image, const Viewport &box, const UploadPlan *updates)
+{
+	DrawFrame(canvas, image, box, updates);
+}
+#endif
 
 void FitPosition(int &x, int &y, int width, int height, const RECT &work)
 {
@@ -162,6 +458,7 @@ bool SetMode(HWND window, int width, int height)
 		LoseTarget();
 		return false;
 	}
+	uploaded = presented = false;
 	logical_width = width;
 	logical_height = height;
 	return true;
@@ -185,9 +482,31 @@ Viewport GetViewport(HWND window)
 	return Viewport::Fit(client.right, client.bottom, logical_width, logical_height);
 }
 
+FrameBatch::FrameBatch(bool enable) : active(enable && GetCurrentThreadId() == owner)
+{
+	if (active) ++batch_depth;
+}
+
+FrameBatch::~FrameBatch()
+{
+	if (active && --batch_depth == 0) FlushPending();
+}
+
+void Repaint()
+{
+	// WM_PAINT can arrive in the middle of a batch of smaller updates.
+	// Repaint the entire window without invalidating the source bitmap.
+	if (GetCurrentThreadId() == owner) presented = false;
+	FrameChanged();
+}
+
 void FrameChanged()
 {
 	if (!output) return;
+	if (GetCurrentThreadId() == owner && batch_depth) {
+		InterlockedExchange(&pending, 1);
+		return;
+	}
 	// The cursor can write the primary buffer from its worker thread.
 	// Only the window thread owns the Direct2D factory and device resources.
 	if (GetCurrentThreadId() == owner && !drawing && GetTickCount() - last_frame >= 8) {
@@ -219,10 +538,10 @@ void FlushPending()
 void OnPresentMessage()
 {
 	InterlockedExchange(&queued, 0);
-	FlushPending();
+	if (!batch_depth) FlushPending();
 }
 
-bool Present(const Pixel32 *pixels, int width, int height, int stride)
+bool Present(const Pixel32 *pixels, int width, int height, int stride, const Damage *changes, const Scroll *scroll)
 {
 	if (GetCurrentThreadId() != owner || drawing) return false;
 	if (!pixels || width != logical_width || height != logical_height || IsIconic(output)) return false;
@@ -231,30 +550,59 @@ bool Present(const Pixel32 *pixels, int width, int height, int stride)
 
 	bool shown = false;
 	drawing = true;
+#ifdef RA2_GAME_TESTS
+	if (TestAdapter::index >= 0) {
+		client.right = width;
+		client.bottom = height;
+	}
+#endif
 	const auto box = Viewport::Fit(client.right, client.bottom, width, height);
-	const auto dest = D2D1::RectF(float(box.left), float(box.top),
-		float(box.left + box.width), float(box.top + box.height));
 	for (int attempt = 0; attempt < 2; ++attempt) {
+		std::optional<UploadPlan> updates;
 		HRESULT hr = PrepareTarget(width, height, client.right, client.bottom);
-		if (SUCCEEDED(hr)) hr = frame->CopyFromMemory(nullptr, pixels, stride);
 		if (SUCCEEDED(hr)) {
-			target->BeginDraw();
-			target->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-			target->DrawBitmap(frame, dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-			hr = target->EndDraw();
+			FrameTiming::Scope upload(FrameTiming::Upload);
+			const bool nativeSize = box.width == width && box.height == height;
+			hr = Upload(pixels, width, height, stride, changes, scroll, nativeSize, updates);
+			uploaded = SUCCEEDED(hr);
+		}
+		if (SUCCEEDED(hr)) {
+			FrameTiming::Scope draw(FrameTiming::Draw);
+			auto *canvas = Canvas();
+			// A camera move changes the whole output even if only its
+			// newly uncovered strips had to cross the CPU/GPU boundary.
+			const bool partial = preserves_contents && presented && updates && updates->count &&
+				updates->area < width * height / 3 && (!scroll || !scroll->Active());
+#ifdef RA2_DISPLAY_TESTS
+			if (partial) ++D2DProbe::partial_draws;
+#endif
+			canvas->BeginDraw();
+			DrawFrame(canvas, frame, box, partial ? &*updates : nullptr);
+			hr = canvas->EndDraw();
+			presented = SUCCEEDED(hr);
+#ifdef RA2_GAME_TESTS
+			if (SUCCEEDED(hr) && TestAdapter::index >= 0) hr = TestAdapter::Submit(pixels, stride);
+#endif
 		}
 		if (SUCCEEDED(hr)) {
 			shown = true;
 			break;
 		}
+#ifdef RA2_GAME_TESTS
+		if (TestAdapter::index >= 0) TestAdapter::failed = true;
+#endif
 		LoseTarget();
 		if (hr != D2DERR_RECREATE_TARGET) {
 			OutputDebugStringA("Direct2D frame upload or presentation failed.\n");
 			break;
 		}
 	}
-	if (shown) last_frame = GetTickCount();
+	if (shown) {
+		last_frame = GetTickCount();
+		FrameTiming::RecordPresent();
+	}
 #ifdef RA2_GAME_TESTS
+	if (shown) FrameProfile::Present();
 	if (shown) GameTest::Present(pixels, width, height, stride);
 #endif
 	drawing = false;

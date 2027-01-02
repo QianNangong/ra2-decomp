@@ -444,6 +444,8 @@ int BitFont::Blit(unsigned short ch, int x, int y, int override_color)
 		SetRect((RECT *)&rect, x, y, x + width - 1, y + height - 1);
 		if (!Clip_Rect(&clipped, &rect, &Bounds)) return Spacing + width + x;
 		if (rect.Left < clipped.Left || rect.Right > clipped.Right || rect.Top < clipped.Top || rect.Bottom > clipped.Bottom) {
+			Target->Mark_Changed(Rect(clipped.Left, clipped.Top, clipped.Right - clipped.Left + 1,
+				clipped.Bottom - clipped.Top + 1));
 			int skip = clipped.Top - rect.Top;
 			int rows = clipped.Bottom - clipped.Top + 1;
 			y += skip;
@@ -480,6 +482,7 @@ int BitFont::Blit(unsigned short ch, int x, int y, int override_color)
 			return Spacing + width + x;
 		}
 	}
+	Target->Mark_Changed(Rect(x, y, width, height));
 	Pixel32 * line = pGraphBuffer + (PitchPixels * y + x);
 	while (height--) {
 		int w = width;
@@ -642,7 +645,10 @@ bool BitFont::Clip_Rect(LTRBStruct * out, LTRBStruct * rect, LTRBStruct * bounds
 // FUNCTION: GAMEMD 0x004348F0
 void BitFont::Lock(Surface * surface)
 {
-	pGraphBuffer = (Pixel32 *)surface->Lock(Point2D(0, 0));
+	// Bounds can be as large as the entire battlefield even for a single
+	// label. Mark each visible glyph inside Blit after clipping instead.
+	Target = surface;
+	pGraphBuffer = static_cast<Pixel32 *>(surface->Lock_Region(Point2D(0, 0), RECT_NONE));
 	PitchPixels = surface->Stride() / sizeof(Pixel32);
 	LTRBStruct area;
 	area.Left = 0;
@@ -663,6 +669,7 @@ void BitFont::Lock(Surface * surface)
 void BitFont::UnLock(Surface * surface)
 {
 	surface->Unlock();
+	Target = nullptr;
 	pGraphBuffer = NULL;
 	PitchPixels = 0;
 }

@@ -16,10 +16,27 @@ inline bool Header(const SHPStruct *shape, int size)
 		int(sizeof(SHPStruct) + shape->Count * sizeof(SHPFrame)) <= size;
 }
 
+// Every nonzero byte is a pixel. A zero introduces a transparent run.
+// A clipped draw only needs the prefix through its right edge.
+inline bool Covers(const unsigned char *row, const unsigned char *end, int pixels)
+{
+	while (pixels > 0) {
+		if (row == end) return false;
+		if (*row++) --pixels;
+		else {
+			if (row == end || !*row) return false;
+			pixels -= *row++;
+		}
+	}
+	return true;
+}
+
 // A frame has no separate length field. Check every byte range in the
 // original file before handing a frame pointer to the drawing routines.
-inline bool File(const SHPStruct *shape, int size)
+inline bool File(const SHPStruct *shape, int size, bool *completeRows = nullptr)
 {
+	if (completeRows) *completeRows = false;
+	bool complete = true;
 	if (!Header(shape, size)) return false;
 	const auto *data = reinterpret_cast<const unsigned char *>(shape);
 	const auto *frames = reinterpret_cast<const SHPFrame *>(data + sizeof(SHPStruct));
@@ -40,9 +57,15 @@ inline bool File(const SHPStruct *shape, int size)
 			if (size - cursor < int(sizeof(bytes))) return false;
 			std::memcpy(&bytes, data + cursor, sizeof(bytes));
 			if (bytes < 2 || bytes > size - cursor) return false;
+			// References keep this allocation until Unload. Prove once that
+			// every full row is readable. A short row can still be drawn
+			// clipped, so retain the original per-draw check in that case.
+			if (completeRows && complete)
+				complete = Covers(data + cursor + sizeof(bytes), data + cursor + bytes, frame.Width);
 			cursor += bytes;
 		}
 	}
+	if (completeRows) *completeRows = complete;
 	return true;
 }
 }

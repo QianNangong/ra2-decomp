@@ -5,9 +5,11 @@
 #include "game_edition.h"
 
 namespace Display {
+	inline constexpr int MaxDimension = 4096;
+
 	constexpr bool ValidMode(int width, int height)
 	{
-		return width >= 640 && width <= 4096 && height >= 480 && height <= 4096;
+		return width >= 640 && width <= MaxDimension && height >= 480 && height <= MaxDimension;
 	}
 
 	// RA2 can switch to a 640x400 menu. Do not expose that canvas as a
@@ -23,7 +25,7 @@ namespace Display {
 		int value = 0;
 		while (*text >= '0' && *text <= '9') {
 			value = value * 10 + *text++ - '0';
-			if (value > 4096) return false;
+			if (value > MaxDimension) return false;
 		}
 		dimension = value;
 		return true;

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pixel32.h"
+#include "frame_profile.h"
 #include <windows.h>
 #ifdef RA2_LAN_TESTS
 #include "game_lan.h"

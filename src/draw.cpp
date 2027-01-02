@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/frame_profile.h"
+#endif
 
 
 #include "draw.h"
@@ -24,12 +27,17 @@
 // FUNCTION: GAMEMD 0x004AED70
 void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum, Point2D const & point, Rect const & window, ShapeFlags_Type flags, unsigned char const * remap, int height_offset, ZGradientType zgrad, int intensity, Pixel32 tint_color, ShapeSet const * z_shapefile, int z_shapenum, Point2D z_off)
 {
+#ifdef RA2_GAME_TESTS
+	FrameTiming::Scope measure(FrameTiming::ShapeDraw, FrameProfile::Detail);
+#endif
 	SHPStruct * shp = (SHPStruct *)shapefile;
 	if (shp == NULL) return;
+	RLERows rows = RLERows::Check;
 	if (shp->Flags == -1) {
 		SHPReference * ref = (SHPReference *)shp;
 		if (!ref->Loaded) ref->Load();
 		shp = ref->Data;
+		if (ref->CompleteRows) rows = RLERows::Verified;
 	}
 	if (!shp || shapenum < 0 || shapenum >= shp->Get_Count()) return;
 
@@ -91,7 +99,7 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		if (shp->Is_RLE_Compressed(shapenum)) {
 			RLEBlitter const * blitter = convert.RLEBlitter_From_Flags(flags);
 			if (blitter != NULL) {
-				RLE_Blit(surface, bounds, Rect(x + rect.X, y + rect.Y, rect.Width, rect.Height), shape, shape.Get_Rect(), rect, *blitter, height_offset, zgrad, intensity, 0, z_shape, zpoint, tint_color);
+				RLE_Blit(surface, bounds, Rect(x + rect.X, y + rect.Y, rect.Width, rect.Height), shape, shape.Get_Rect(), rect, *blitter, height_offset, zgrad, intensity, 0, z_shape, zpoint, tint_color, rows);
 			}
 		} else {
 			Blitter const * blitter = convert.Blitter_From_Flags(flags);

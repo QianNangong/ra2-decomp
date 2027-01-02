@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
 #include "cdfile.h"
 #include "diskswap.h"
 #include "wstring.h"
@@ -66,6 +67,7 @@ int CDFileClass::Open(int rights)
 
 bool CDFileClass::Try_Media(void)
 {
+	FrameTiming::Scope measure(FrameTiming::Media);
 	if (IsDisabled || SkipCDCheck || !File_Name() || !*File_Name()) return false;
 	const std::string name(File_Name());
 	if (name.front() == '\\' || name.front() == '/' || name.find(':') != std::string::npos ||

@@ -12,6 +12,8 @@ build/
 *.tlb
 *.nupkg
 *.ipch
+RA2-frames.log
+YR-frames.log
 __pycache__/
 .venv/
 

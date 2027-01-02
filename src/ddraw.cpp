@@ -33,7 +33,7 @@ void Reset_Video_Mode()
 
 void Wait_Blit()
 {
-	Display::Flush();
+	Display::FlushPending();
 }
 
 // Asset palettes are source data for sprite remapping and video decoding.
@@ -53,7 +53,7 @@ int *EnumDisplayModes(DWORD minw, DWORD minh, DWORD maxw, DWORD maxh, DWORD bits
 	std::vector<std::pair<int, int>> modes;
 	auto add = [&](DWORD width, DWORD height) {
 		if (width >= minw && width <= maxw && height >= minh && height <= maxh &&
-			width <= 4096 && height <= 4096) {
+			width <= Display::MaxDimension && height <= Display::MaxDimension) {
 			modes.emplace_back(width, height);
 		}
 	};

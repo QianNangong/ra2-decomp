@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
 #include "game_edition.h"
 #include "rule_math.h"
 #include "movement.h"
@@ -286,6 +287,7 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 // FUNCTION: GAMEMD 0x004D3920
 bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 {
+	FrameTiming::Scope measure(FrameTiming::Path);
 	static const MZoneType _simple_mzone[MZONE_COUNT] = {
 		MZONE_NORMAL,
 		MZONE_NORMAL,

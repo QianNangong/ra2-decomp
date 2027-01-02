@@ -5,6 +5,7 @@
 #pragma once
 
 #include "control.h"
+#include "display_viewport.h"
 #include "gadget.h"
 #include "power.h"
 #include "shapebtn.h"
@@ -51,7 +52,11 @@ class SidebarClass : public PowerClass
 			GADGET_CAMEO=1000,
 
 			COLUMNS=2,
-			STRIPS=4
+			STRIPS=4,
+			CAMEO_ROW_HEIGHT=50,
+			MAX_CAMEO_ROWS=Display::MaxDimension / CAMEO_ROW_HEIGHT,
+			// A sliding strip draws one more row than it accepts clicks on.
+			BUTTONS_PER_STRIP=(MAX_CAMEO_ROWS + 1) * COLUMNS
 		};
 
 		static ShapeSet const * SidebarShape;
@@ -167,7 +172,6 @@ class SidebarClass : public PowerClass
 					OBJECT_WIDTH=64,
 					MAX_VISIBLE=4,
 					MAX_SLOTS=20,
-					SELECT_BUTTONS=240,
 					SCROLL_RATE=OBJECT_HEIGHT,
 					UP_X_OFFSET=5,
 					UP_Y_OFFSET=25,
@@ -247,7 +251,7 @@ class SidebarClass : public PowerClass
 
 				static ShapeButtonClass UpButton[COLUMNS];
 				static ShapeButtonClass DownButton[COLUMNS];
-				static SelectClass SelectButton[SELECT_BUTTONS];
+				static SelectClass SelectButton[STRIPS][BUTTONS_PER_STRIP];
 
 		};
 

@@ -48,7 +48,6 @@
 #include "session.h"
 #include "scheme.h"
 #include "shapeset.h"
-#include "smartptr.h"
 #include "cast.h"
 #undef LoadString
 #include "stringtable.h"
@@ -151,7 +150,7 @@ ShapeButtonClass SidebarClass::Waypoint;
 // _$E198
 // SYNTHETIC: GAMEMD 0x006A4E10 SYMBOL
 // _$E196
-SidebarClass::StripClass::SelectClass SidebarClass::StripClass::SelectButton[SidebarClass::StripClass::SELECT_BUTTONS];
+SidebarClass::StripClass::SelectClass SidebarClass::StripClass::SelectButton[STRIPS][BUTTONS_PER_STRIP];
 
 // FUNCTION: GAMEMD 0x006A4E40
 SidebarClass::SBGadgetClass::SBGadgetClass(void) :
@@ -407,7 +406,6 @@ extern const int TabBarHeight;
 // Pixel size of a cameo picture, and the distance from one row of cameos to the next.
 #define CAMEO_WIDTH			60
 #define CAMEO_HEIGHT		48
-#define CAMEO_ROW_HEIGHT	50
 
 // FUNCTION: GAMEMD 0x006A5130
 void SidebarClass::Recalc_Layout(bool full)
@@ -925,20 +923,6 @@ bool SidebarClass::Scroll(bool up, int column)
 	return false;
 }
 
-static inline int Max_Visible_Cameos(void)
-{
-	int side = Scen->PlayerSideIndex;
-	int reserved;
-	if (side == SIDE_GDI) {
-		reserved = 0x1a;
-	} else if (side == SIDE_NOD) {
-		reserved = 0x12;
-	} else {
-		reserved = 0x12;
-	}
-	return (SidebarRect.Y - SidebarCameoOriginY - reserved + SidebarRect.Height - 7) / CAMEO_ROW_HEIGHT;
-}
-
 extern CCToolTip * ToolTips;
 
 // FUNCTION: GAMEMD 0x006A6AF0
@@ -973,7 +957,7 @@ void SidebarClass::Draw_It(bool complete)
 			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarShape, 0, Point2D(0, SidebarRect.Y), window, SHAPE_WIN_REL);
 
 			int y = SidebarCameoOriginY;
-			for (int i = 0; i < Max_Visible_Cameos(); i++) {
+			for (int i = 0; i < Max_Visible(); i++) {
 				Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarMiddleShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
 				y += (SidebarMiddleShape)->Get_Height();
 			}
@@ -1069,8 +1053,7 @@ void SidebarClass::Blit_Sidebar(bool complete)
 			}
 			VisibleSurface->Blit_From(Rect((Options.IsSidebarOnRight ? TacticalRect.Width : 0), SidebarRect.Y, SidebarRect.Width, SidebarSurface->Get_Height() - SidebarRect.Y), *SidebarSurface, Rect(0, SidebarRect.Y, SidebarRect.Width, SidebarRect.Height), false, true);
 		} else if (IsToBlitSidebar) {
-			Rect sb_rect = SidebarSurface->Get_Rect();
-			VisibleSurface->Blit_From(Rect((Options.IsSidebarOnRight ? TacticalRect.Width : 0), 0, sb_rect.Width, sb_rect.Height), *SidebarSurface, Rect(0, 0, sb_rect.Width, sb_rect.Height), false, true);
+			static_cast<DSurface *>(VisibleSurface)->Copy_Panel(*SidebarSurface, Options.IsSidebarOnRight ? TacticalRect.Width : 0);
 		} else {
 			VisibleSurface->Blit_From(Rect(Map.LastDrawRect.X + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), Map.LastDrawRect.Y, Map.LastDrawRect.Width, Map.LastDrawRect.Height), *SidebarSurface, Map.LastDrawRect, false, true);
 		}
@@ -1079,8 +1062,6 @@ void SidebarClass::Blit_Sidebar(bool complete)
 	IsToBlitSidebar = false;
 }
 
-#define STRIP_BUTTONS	(SidebarClass::StripClass::SELECT_BUTTONS / SidebarClass::STRIPS)
-
 // FUNCTION: GAMEMD 0x006A74A0
 void SidebarClass::Activate_Tab(int tab)
 {
@@ -1088,10 +1069,10 @@ void SidebarClass::Activate_Tab(int tab)
 	TabButtons[tab].Turn_On();
 	StripClass & current = Column[ActiveTabIndex];
 	current.AllowedToDraw = true;
-	int count = Max_Visible() * 2;
+	int count = GetVisibleCameoCount();
 	for (int added = 0; added < count; added++) {
-		StripClass::SelectButton[current.ID * STRIP_BUTTONS + added].Zap();
-		Map.Add_A_Button(StripClass::SelectButton[current.ID * STRIP_BUTTONS + added]);
+		StripClass::SelectButton[current.ID][added].Zap();
+		Map.Add_A_Button(StripClass::SelectButton[current.ID][added]);
 	}
 	Map.IsForceCompleteRedraw = true;
 	UpdateScrollButtons();
@@ -1273,10 +1254,10 @@ bool SidebarClass::Activate(int control)
 			TabButtons[ActiveTabIndex].Turn_On();
 			StripClass & current = Column[ActiveTabIndex];
 			current.AllowedToDraw = true;
-			int count = Max_Visible() * 2;
+			int count = GetVisibleCameoCount();
 			for (int added = 0; added < count; added++) {
-				StripClass::SelectButton[current.ID * STRIP_BUTTONS + added].Zap();
-				Map.Add_A_Button(StripClass::SelectButton[current.ID * STRIP_BUTTONS + added]);
+				StripClass::SelectButton[current.ID][added].Zap();
+				Map.Add_A_Button(StripClass::SelectButton[current.ID][added]);
 			}
 			Map.IsForceCompleteRedraw = true;
 			UpdateScrollButtons();
@@ -1291,8 +1272,8 @@ bool SidebarClass::Activate(int control)
 			Remove_A_Button(Upgrade);
 			Remove_A_Button(Waypoint);
 			StripClass & current = Column[ActiveTabIndex];
-			for (int slot = 0; slot < STRIP_BUTTONS; slot++) {
-				Map.Remove_A_Button(StripClass::SelectButton[current.ID * STRIP_BUTTONS + slot]);
+			for (int slot = 0; slot < BUTTONS_PER_STRIP; slot++) {
+				Map.Remove_A_Button(StripClass::SelectButton[current.ID][slot]);
 			}
 			Remove_A_Button(RadarButton);
 		}
@@ -1381,18 +1362,12 @@ void SidebarClass::StripClass::Init_IO(int id)
 {
 	ID = id;
 
-	int rows = Map.Max_Visible();
-	for (int row = 0; row < rows; row++) {
-		for (int col = 0; col < COLUMNS; col++) {
-			int slot = row * COLUMNS + col;
-			SelectClass & g = SelectButton[ID * STRIP_BUTTONS + slot];
-			g.ID = BUTTON_CAMEO;
-			g.X = Map.Column[ID].X + SidebarCameoColumnWidth * col;
-			g.Y = Map.Column[ID].Y + Cameos_Height(row);
-			g.Width = CAMEO_WIDTH;
-			g.Height = CAMEO_HEIGHT;
-			g.Set_Owner(*this, slot);
-		}
+	// A later mode change can expose more rows without reinitializing IO.
+	// Reposition_Sidebar supplies the coordinates for the visible cells.
+	for (int slot = 0; slot < BUTTONS_PER_STRIP; ++slot) {
+		SelectClass &button = SelectButton[ID][slot];
+		button.ID = BUTTON_CAMEO;
+		button.Set_Owner(*this, slot);
 	}
 }
 
@@ -1401,8 +1376,8 @@ void SidebarClass::StripClass::Activate(void)
 {
 	int count = Map.GetVisibleCameoCount();
 	for (int index = 0; index < count; index++) {
-		SelectButton[ID * STRIP_BUTTONS + index].Zap();
-		Map.Add_A_Button(SelectButton[ID * STRIP_BUTTONS + index]);
+		SelectButton[ID][index].Zap();
+		Map.Add_A_Button(SelectButton[ID][index]);
 	}
 	Map.IsForceCompleteRedraw = true;
 }
@@ -1410,8 +1385,8 @@ void SidebarClass::StripClass::Activate(void)
 // FUNCTION: GAMEMD 0x006A83E0
 void SidebarClass::StripClass::Deactivate(void)
 {
-	for (int index = 0; index < STRIP_BUTTONS; index++) {
-		Map.Remove_A_Button(SelectButton[ID * STRIP_BUTTONS + index]);
+	for (int index = 0; index < BUTTONS_PER_STRIP; index++) {
+		Map.Remove_A_Button(SelectButton[ID][index]);
 	}
 }
 
@@ -1553,7 +1528,7 @@ void SidebarClass::StripClass::Insert_Buildable(RTTIType type, int id)
 // FUNCTION: GAMEMD 0x006A87F0
 bool SidebarClass::StripClass::Add(RTTIType type, int id)
 {
-	if (BuildableCount <= MAX_BUILDABLES) {
+	if (BuildableCount < MAX_BUILDABLES) {
 		for (int index = 0; index < BuildableCount; index++) {
 			if (Buildables[index].BuildableType == type && Buildables[index].BuildableID == id) {
 				return false;
@@ -1626,7 +1601,7 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 	if (!IsScrolling && Scroller) {
 		int rows = Map.Max_Visible();
 		int count = BuildableCount;
-		int columns = 2;
+		int columns = COLUMNS;
 		int visible = rows * 2;
 		if (Show_Observer_Sidebar()) {
 			count = Map.DiplomacyNumHouses;
@@ -1897,7 +1872,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 			}
 
 			int rows = Map.Max_Visible() + (IsScrolling ? 1 : 0);
-			int columns = 2;
+			int columns = COLUMNS;
 			int row = 0;
 
 			if (Show_Observer_Sidebar()) {
@@ -1917,7 +1892,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					int x = X + SidebarClass::Cameos_Width(col) - SidebarRect.X;
 					int y = Y + SidebarClass::Cameos_Height(row);
 					bool hover = false;
-					SelectClass & button = SelectButton[ID * STRIP_BUTTONS + row * columns + col];
+					SelectClass & button = SelectButton[ID][row * columns + col];
 
 					if (IsScrolling) {
 						y -= SidebarCameoRowHeight - Slid;
@@ -1926,7 +1901,8 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					wchar_t const * name = NULL;
 					TechnoTypeClass const * obj = NULL;
 
-					if (index < BuildableCount) {
+					// Tall windows can have more slots than the build list.
+					if (index >= 0 && index < BuildableCount) {
 						hover = button.Is_Hover_Live();
 
 						if (Buildables[index].BuildableType != RTTI_SPECIAL) {
@@ -2007,7 +1983,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							redraw = true;
 						}
 					} else {
-						production = false;
+						continue;
 					}
 
 					Rect rect(0, 0, x + CAMEO_WIDTH, y + CAMEO_HEIGHT);
@@ -2214,18 +2190,14 @@ bool SidebarClass::StripClass::Recalc(void)
 		return(false);
 	}
 
-	bool scroll = false;
-	int max_visible = Map.GetVisibleCameoCount();
-	SmartPtr<BuildType> unshifted(new BuildType[max_visible]);
-
-	for (int i = 0; i < max_visible; i++) {
-		if (i + 2 * TopIndex < BuildableCount) {
-			unshifted[i] = Buildables[i + 2 * TopIndex];
-		}
-	}
-
+	// Add forbids duplicates and removal keeps the remaining entries in
+	// order. Track the first surviving visible item as the list shrinks,
+	// without copying empty screen cells or allocating a list per tab.
+	const int max_visible = Map.GetVisibleCameoCount();
+	const int first = COLUMNS * TopIndex;
+	int oldpos = -1, newpos = -1;
 	bool redraw = false;
-	for (int index = 0; index < BuildableCount; index++) {
+	for (int index = 0, original = 0; index < BuildableCount; ++index, ++original) {
 		TechnoTypeClass const * tech = Fetch_Techno_Type(Buildables[index].BuildableType, Buildables[index].BuildableID);
 		if (tech != NULL) {
 			BuildingClass const * who = tech->Who_Can_Build_Me(true, false, false, PlayerPtr);
@@ -2238,7 +2210,12 @@ bool SidebarClass::StripClass::Recalc(void)
 			}
 		}
 
-		if (!ok) {
+		if (ok) {
+			if (oldpos < 0 && original >= first && original < first + max_visible) {
+				oldpos = original - first;
+				newpos = index;
+			}
+		} else {
 			if (Buildables[index].Factory != NULL) {
 				RTTIType object_type = Buildables[index].BuildableType;
 				int object_id = Buildables[index].BuildableID;
@@ -2257,17 +2234,10 @@ bool SidebarClass::StripClass::Recalc(void)
 					Buildables[index].BuildableType, Buildables[index].BuildableID, tech->Naval));
 			}
 
-			for (int i = 0; i < max_visible; i++) {
-				if (unshifted[i] == Buildables[index]) {
-					unshifted[i] = BuildType(0, RTTI_NONE);
-				}
-			}
-
 			if (BuildableCount > 1 && index < BuildableCount-1) {
 				memmove(&Buildables[index], &Buildables[index+1], sizeof(Buildables[0])*((BuildableCount-index)-1));
 			}
 			redraw = true;
-			scroll = true;
 			int last = BuildableCount - 1;
 			Buildables[last].Factory = NULL;
 			Buildables[last].BuildableID = 0;
@@ -2285,30 +2255,8 @@ bool SidebarClass::StripClass::Recalc(void)
 
 	Map.Update_Column_Availability(ID);
 
-	if (scroll) {
-		BuildType const * previous = unshifted;
-		bool got_old = false;
-		bool got_new = false;
-
-		int oldpos;
-		for (oldpos = 0; oldpos < max_visible; oldpos++) {
-			if (previous[oldpos] != BuildType(0, RTTI_NONE)) {
-				got_old = true;
-				break;
-			}
-		}
-
-		int newpos;
-		if (got_old && BuildableCount != 0) {
-			for (newpos = 0; newpos < BuildableCount; newpos++) {
-				if (Buildables[newpos] == previous[oldpos]) {
-					got_new = true;
-					break;
-				}
-			}
-		}
-
-		if (got_old && got_new) {
+	if (redraw) {
+		if (oldpos >= 0) {
 			TopIndex -= (oldpos - newpos) / 2;
 			TopIndex = MAX(0, MIN(TopIndex, (BuildableCount - max_visible) / 2));
 		} else {
@@ -2317,7 +2265,6 @@ bool SidebarClass::StripClass::Recalc(void)
 		Map.IsForceCompleteRedraw = true;
 	}
 
-	delete[] unshifted;
 	return(redraw);
 }
 
@@ -2325,7 +2272,8 @@ bool SidebarClass::StripClass::Recalc(void)
 SidebarClass::StripClass::SelectClass::SelectClass(void) :
 	ControlClass(0, 0, 0, CAMEO_WIDTH, CAMEO_HEIGHT, LEFTPRESS|RIGHTPRESS|LEFTUP),
 	Strip(0),
-	Index(0)
+	Index(0),
+	IsMouseOver(false)
 {
 }
 
@@ -2348,21 +2296,22 @@ int SidebarClass::StripClass::SelectClass::Action(
 	TechnoTypeClass const *choice = NULL;
 	int spc = SUPER_NONE;
 
-	int index = Strip->TopIndex * 2 + Index;
+	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
+	const int index = Strip->TopIndex * COLUMNS + Index;
+	if (index < 0 || index >= Strip->BuildableCount) {
+		ControlClass::Action(0, key, 0);
+		return true;
+	}
 	RTTIType kind = Strip->Buildables[index].BuildableType;
 	int id = Strip->Buildables[index].BuildableID;
 	int arg = Strip->Buildables[index].IsAlt;
 	FactoryClass *factory = Strip->Buildables[index].Factory;
 
-	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
 	bool multiple = (modifier & GADGET_MODIFIER_SELECT) != 0;
-
-	if (index < Strip->BuildableCount) {
-		if (kind != RTTI_SPECIAL) {
-			choice = Fetch_Techno_Type(kind, id);
-		} else {
-			spc = id;
-		}
+	if (kind != RTTI_SPECIAL) {
+		choice = Fetch_Techno_Type(kind, id);
+	} else {
+		spc = id;
 	}
 
 	if (spc != SUPER_NONE) {
@@ -2811,8 +2760,8 @@ void SidebarClass::Reposition_Sidebar(void)
 	for (int strip = 0; strip < STRIPS; strip++) {
 		for (int row = 0; row < rows; row++) {
 			for (int col = 0; col < COLUMNS; col++) {
-				int slot = strip * STRIP_BUTTONS + row * COLUMNS + col;
-				StripClass::SelectClass *button = &StripClass::SelectButton[slot];
+				int slot = row * COLUMNS + col;
+				StripClass::SelectClass *button = &StripClass::SelectButton[strip][slot];
 				int cameo_y = SidebarCameoOriginY + SidebarCameoRowHeight * row + 1;
 				int cameo_x = SidebarCameoOriginX + SidebarCameoColumnWidth * col;
 				button->Set_Position(cameo_x, cameo_y);
@@ -2830,13 +2779,13 @@ void SidebarClass::Reposition_Sidebar(void)
 			ToolTips->Remove(tooltip.ID);
 			ToolTips->Add(&tooltip);
 		}
-		for (int index = 0; index < STRIP_BUTTONS; index++) {
+		for (int index = 0; index < BUTTONS_PER_STRIP; index++) {
 			ToolTips->Remove(GADGET_CAMEO + index);
 		}
 		for (int cameo = 0; cameo < count; cameo++) {
 			tooltip.ID = GADGET_CAMEO + cameo;
 			tooltip.Text = 0;
-			StripClass::SelectClass const &cameo_button = StripClass::SelectButton[cameo];
+			StripClass::SelectClass const &cameo_button = StripClass::SelectButton[0][cameo];
 			tooltip.Region.Set(cameo_button.X, cameo_button.Y, cameo_button.Width, cameo_button.Height);
 			tooltip.Flag = true;
 			ToolTips->Add(&tooltip);
@@ -2899,33 +2848,17 @@ char const * SidebarClass::Help_Text(int id)
 // FUNCTION: GAMEMD 0x006AC3E0
 int SidebarClass::Max_Visible(void)
 {
-	int side = Scen->PlayerSideIndex;
-	int reserved;
-	if (side == SIDE_GDI) {
-		reserved = 0x1a;
-	} else if (side == SIDE_NOD) {
-		reserved = 0x12;
-	} else {
-		reserved = 0x12;
-	}
-	return (SidebarRect.Y - SidebarCameoOriginY - reserved + SidebarRect.Height - 7) / CAMEO_ROW_HEIGHT;
+	const int reserved = Scen->PlayerSideIndex == SIDE_GDI ? 26 : 18;
+	const int free_height = SidebarRect.Y + SidebarRect.Height - SidebarCameoOriginY - reserved - 7;
+	const int rows = free_height / CAMEO_ROW_HEIGHT;
+	return MAX(0, MIN(rows, int(MAX_CAMEO_ROWS)));
 }
 
 // FUNCTION: GAMEMD 0x006AC430
 int SidebarClass::GetVisibleCameoCount(void)
 {
-	int side = Scen->PlayerSideIndex;
-	int reserved;
-	if (side == SIDE_GDI) {
-		reserved = 0x1a;
-	} else if (side == SIDE_NOD) {
-		reserved = 0x12;
-	} else {
-		reserved = 0x12;
-	}
-	return (SidebarRect.Y - SidebarCameoOriginY - reserved + SidebarRect.Height - 7) / CAMEO_ROW_HEIGHT * 2;
+	return Max_Visible() * COLUMNS;
 }
-
 
 // FUNCTION: GAMEMD 0x006AC480
 void __fastcall Print_Cameo_Text(wchar_t const * text, Point2D const & point, Rect const & window, int width)

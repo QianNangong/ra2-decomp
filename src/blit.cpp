@@ -4,7 +4,11 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef RA2_GAME_TESTS
+#include "../tests/frame_profile.h"
+#endif
 #include "blit.h"
+#include "shp_validation.h"
 #include "_alpha.h"
 #include "_zbuffer.h"
 #include "bsurface.h"
@@ -47,6 +51,9 @@ bool Bit_Blit(Surface & dest, Rect const & destrect, Surface const & source, Rec
 // FUNCTION: GAMEMD 0x004373B0
 bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surface const & source, Rect const & scliprect, Rect const & ssrect, Blitter const & blitter, int zdepth, ZGradientType zgrad, int alpha, Pixel32 tint, int)
 {
+#ifdef RA2_GAME_TESTS
+	FrameTiming::Scope measure(FrameTiming::BitmapDraw, FrameProfile::Detail);
+#endif
 	Rect srect = ssrect;
 	Rect drect = ddrect;
 	bool overlapped = false;
@@ -205,8 +212,11 @@ bool RLE_Blit(Surface & dest, Rect const & destrect, Surface const & source, Rec
 }
 
 // FUNCTION: GAMEMD 0x00437A10
-bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surface const & source, Rect const & scliprect, Rect const & ssrect, RLEBlitter const & blitter, int zdepth, ZGradientType zgrad, int alpha, int, Surface * zshape, Point2D zpoint, Pixel32 tint)
+bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surface const & source, Rect const & scliprect, Rect const & ssrect, RLEBlitter const & blitter, int zdepth, ZGradientType zgrad, int alpha, int, Surface * zshape, Point2D zpoint, Pixel32 tint, RLERows rows)
 {
+#ifdef RA2_GAME_TESTS
+	FrameTiming::Scope measure(FrameTiming::RLEDraw, FrameProfile::Detail);
+#endif
 	// Ordinary sprites use a flat zero depth mask. Large effects may span
 	// more than the old fixed 256-byte scratch row.
 	static const char flatDepth[4096] = {};
@@ -243,7 +253,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		topmargin > source.Get_Height() - srect.Height || dst.X < 0 || dst.Y < 0 ||
 		dst.X > dest.Get_Width() - drect.Width || dst.Y > dest.Get_Height() - drect.Height) return false;
 	if (srect.Width > int(sizeof(flatDepth))) wideDepth.resize(srect.Width);
-	void *dbuffer = dest.Lock(dst);
+	void *dbuffer = dest.Lock_Write(Rect(dst, drect.Width, drect.Height));
 	if (dbuffer == NULL) return(false);
 
 	if (DepthBuffer != NULL) {
@@ -324,16 +334,10 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	for (int y = 0; valid && y < height; ++y) {
 		const auto *row = readRow();
 		if (!row) { valid = false; break; }
-		const auto *pixel = row;
-		for (int count = leftmargin + srect.Width; count > 0;) {
-			if (pixel == next) { valid = false; break; }
-			if (*pixel++) --count;
-			else {
-				if (pixel == next || !*pixel) { valid = false; break; }
-				count -= *pixel++;
-			}
+		if (rows == RLERows::Check && !ShapeValidation::Covers(row, next, leftmargin + srect.Width)) {
+			valid = false;
+			break;
 		}
-		if (!valid) break;
 		if (tint) {
 			blitter.Blit_Copy_Tinted(dbuffer, row, srect.Width, leftmargin, current_z, (void *)zbuffer_offset, (void *)abuffer_offset, alpha, warp_offset, (void *)zshapelock, tint);
 		} else {

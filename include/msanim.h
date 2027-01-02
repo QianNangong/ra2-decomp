@@ -29,7 +29,7 @@ class SHPStruct
 {
 	public:
 		~SHPStruct(void);
-		static SHPStruct * Load_Allocated(FileClass &file);
+		static SHPStruct * Load_Allocated(FileClass &file, bool *completeRows = nullptr);
 		void Load(void);
 		void Unload(void);
 		SHPStruct * GetData(void);
@@ -78,6 +78,7 @@ class SHPReference : public SHPStruct
 		char * Filename;
 		SHPStruct * Data;
 		bool Loaded;
+		bool CompleteRows = false;
 		int Index;
 		SHPReference * Next;
 		SHPReference * Prev;

@@ -53,9 +53,9 @@ namespace {
 			snapshot.reset(new unsigned char[size_t(rowbytes) * src.Height]);
 			if (!snapshot) return false;
 		}
-		auto *output = static_cast<unsigned char *>(dest.Lock(draw.Top_Left()));
+		auto *output = static_cast<unsigned char *>(dest.Lock_Write(draw));
 		if (!output) return false;
-		auto *input = static_cast<const unsigned char *>(source.Lock(src.Top_Left()));
+		auto *input = static_cast<const unsigned char *>(source.Lock_Read(src.Top_Left()));
 		if (!input) {
 			dest.Unlock();
 			return false;
@@ -141,7 +141,7 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 	}
 
 	int bpp = Bytes_Per_Pixel();
-	void * buffer = Lock(start);
+	void * buffer = Lock_Line(start, start, end);
 	if (buffer != NULL) {
 
 		if (start.Y == end.Y) {
@@ -241,7 +241,7 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 	}
 
 	int bpp = Bytes_Per_Pixel();
-	void *ptr = Lock(start);
+	void *ptr = Lock_Line(start, start, end);
 
 	if (ptr != NULL) {
 		if (start.Y == end.Y) {
@@ -483,7 +483,7 @@ bool XSurface::Draw_Rect(Rect const & cliprect, Rect const & crect, int color)
 // FUNCTION: GAMEMD 0x007BAE60
 int XSurface::Get_Pixel(Point2D const & point) const
 {
-	const void *ptr = Lock(point);
+	const void *ptr = Lock_Read(point);
 	if (!ptr) return 0;
 	const unsigned value = ReadSample(ptr, Bytes_Per_Pixel());
 	Unlock();
@@ -492,7 +492,7 @@ int XSurface::Get_Pixel(Point2D const & point) const
 
 bool XSurface::Put_Pixel(Point2D const & point, int color)
 {
-	void *ptr = Lock(point);
+	void *ptr = Lock_Write(Rect(point, 1, 1));
 	if (!ptr) return false;
 	WriteSample(ptr, Bytes_Per_Pixel(), 0, color);
 	return Unlock();
@@ -517,7 +517,7 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 {
 	const Rect area = Intersect(Intersect(cliprect, Get_Rect()), fillrect.Bias_To(cliprect));
 	if (!area.Is_Valid()) return false;
-	auto *data = static_cast<unsigned char *>(Lock(area.Top_Left()));
+	auto *data = static_cast<unsigned char *>(Lock_Write(area));
 	if (!data) return false;
 	const int bytes = Bytes_Per_Pixel();
 	for (int y = 0; y < area.Height; ++y) {
@@ -540,7 +540,7 @@ bool XSurface::Fill_Rect_Trans(Rect const & rect, RGBClass const & color, unsign
 	if (Bytes_Per_Pixel() != sizeof(Pixel32)) return false;
 	const Rect area = Intersect(Get_Rect(), rect);
 	if (!area.Is_Valid()) return false;
-	auto *pixels = static_cast<Pixel32 *>(Lock(area.Top_Left()));
+	auto *pixels = static_cast<Pixel32 *>(Lock_Write(area));
 	if (!pixels) return false;
 	const auto source = Pack_RGB32(color.Get_Red(), color.Get_Green(), color.Get_Blue());
 	for (int y = 0; y < area.Height; ++y) {
@@ -555,7 +555,8 @@ bool XSurface::Draw_Ellipse(Point2D point, int radx, int rady, Rect cliprect, in
 {
 	cliprect = Intersect(cliprect, Get_Rect());
 	if (radx < 0 || rady < 0 || !cliprect.Is_Valid()) return false;
-	auto *data = static_cast<unsigned char *>(Lock());
+	const Rect bounds(point.X - radx, point.Y - rady, radx * 2 + 1, rady * 2 + 1);
+	auto *data = static_cast<unsigned char *>(Lock_Region(Point2D(0, 0), Intersect(cliprect, bounds)));
 	if (!data) return false;
 	const int bytes = Bytes_Per_Pixel();
 	const int pitch = Stride();
@@ -716,9 +717,9 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 	overlapped = &source == &dest && src.Is_Overlapping(dst) &&
 		(src.Y < dst.Y || (src.Y == dst.Y && src.X < dst.X));
 
-	dbuffer = dest.Lock(dst.Top_Left());
+	dbuffer = dest.Lock_Write(dst);
 	if (dbuffer == NULL) return(false);
-	sbuffer = source.Lock(scliprect.Top_Left() + srect.Top_Left());
+	sbuffer = const_cast<void *>(source.Lock_Read(src.Top_Left()));
 	if (sbuffer == NULL) {
 		dest.Unlock();
 		return(false);

@@ -1304,7 +1304,8 @@ struct SaveFields {
 		visit(v.DiplomacyOwned, v.DiplomacyCredits, v.DiplomacyRung, v.DiplomacyPoints, v.DiplomacyWins);
 		visit(v.DiplomacyLosses, v.DiplomacyDisconnects, v.DiplomacyWinStreak, v.IsLadderUpdated);
 		visit(v.DiplomacyNumHouses, v.IsDemolishActive, v.IsRepairActive);
-		if (v.DiplomacyNumHouses < 0 || v.DiplomacyNumHouses > ARRAY_SIZE(v.DiplomacyHouses)) {
+		if (v.ActiveTabIndex < 0 || v.ActiveTabIndex >= ARRAY_SIZE(v.Column) ||
+			v.DiplomacyNumHouses < 0 || v.DiplomacyNumHouses > ARRAY_SIZE(v.DiplomacyHouses)) {
 			status = save::Error(stream);
 			return;
 		}
@@ -1320,7 +1321,11 @@ struct SaveFields {
 		field(static_cast<StageClass &>(v));
 		visit(v.AllowedToDraw, v.X, v.Y, v.ObjectRect, v.ID, v.IsToRedraw, v.IsBuilding, v.IsScrollingDown);
 		visit(v.IsScrolling, v.Flasher, v.TopIndex, v.Scroller, v.Slid, v.LastSlid, v.BuildableCount);
-		if (v.BuildableCount < 0 || v.BuildableCount > ARRAY_SIZE(v.Buildables)) {
+		// A saved strip may be restored at a different resolution. Validate
+		// the tab and row against storage capacity, not the current viewport.
+		if (v.ID < 0 || v.ID >= SidebarClass::STRIPS ||
+			v.TopIndex < 0 || v.TopIndex >= ARRAY_SIZE(v.Buildables) ||
+			v.BuildableCount < 0 || v.BuildableCount > ARRAY_SIZE(v.Buildables)) {
 			status = save::Error(stream);
 			return;
 		}

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+import commctrl
 import win32api
 import win32con
 import win32event
@@ -206,11 +207,14 @@ def exercise(user, desktop, child, pid, mode, borderless, exe, edition, shell):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             time.sleep(2)
-            if 1314 in controls():
+            visible = controls()
+            if 1314 in visible:
                 return
+            if 1745 in visible:
+                raise RuntimeError('The skirmish reached the results screen before the save/load test could pause')
             if win32event.WaitForSingleObject(child, 0) != win32event.WAIT_TIMEOUT:
                 raise RuntimeError('Player closed before opening the in-game menu')
-            if not controls():
+            if not visible:
                 win32gui.PostMessage(windows[0], win32con.WM_KEYDOWN, win32con.VK_ESCAPE, 0x10001)
                 win32gui.PostMessage(windows[0], win32con.WM_KEYUP, win32con.VK_ESCAPE, -1073676287)
         raise TimeoutError(f'Waiting for the pause menu, visible buttons {sorted(controls())}')
@@ -231,6 +235,13 @@ def exercise(user, desktop, child, pid, mode, borderless, exe, edition, shell):
     if mode == 'save':
         launch = wait_for(1450, 1559, 12)
         dialog = win32gui.GetParent(launch)
+        # The save/load test waits for the real Esc menu. At speed 6 an
+        # unattended MCV can lose the match between polls. Select speed 4
+        # in this test lobby only. The performance suite exercises speed 6.
+        speed = win32gui.GetDlgItem(dialog, 1321)
+        win32gui.SendMessage(speed, commctrl.TBM_SETPOS, True, 4)
+        if win32gui.SendMessage(speed, commctrl.TBM_GETPOS, 0, 0) != 4:
+            raise RuntimeError('Could not set the save/load test game speed')
         combo = win32gui.GetDlgItem(dialog, 1291)
         if win32gui.SendMessage(combo, win32con.CB_SETCURSEL, 2, 0) != 2:
             raise RuntimeError('Could not select the computer opponent')

@@ -679,7 +679,20 @@ void CALLBACK Continue_After_Score(HWND window, UINT, UINT_PTR timer, DWORD)
 	if (WS_Top_Window_ID() != IDD_SINGLE_PLAYER_SCORE || GameTest::ReadyDialog != IDD_SINGLE_PLAYER_SCORE
 		|| !IsWindowVisible(WS_Top_Window())) return;
 	if (!score_ready) score_ready = GetTickCount();
-	if (GetTickCount() - score_ready < 1000) return;
+	const DWORD elapsed = GetTickCount() - score_ready;
+	if (elapsed < 1000) return;
+	// The campaign typewriter fades each letter from white to gold. On a
+	// busy desktop a one-second screenshot can still catch the white phase.
+	// Leave the timer running until the final paint, with a bounded fallback
+	// so that stalled animations still reach the pixel assertions.
+	if (elapsed < 5000) {
+		const int fields[] = {IDC_SCORE_TITLE, IDC_SCORE_MESSAGE, IDC_SCORE_KILLS_LABEL,
+			IDC_SCORE_HEADS_TAKEN, IDC_SCORE_PAR_TIME_LABEL, IDC_SCORE_PAR_TIME,
+			IDC_SCORE_YOUR_TIME_LABEL, IDC_SCORE_YOUR_TIME};
+		for (int field : fields) {
+			if (!OwnerDraw::Text_Revealed(GetDlgItem(WS_Top_Window(), field))) return;
+		}
+	}
 	wchar_t name[64];
 	swprintf_s(name, L"score-%02d.png", mission_number);
 	GameTest::Capture(name);

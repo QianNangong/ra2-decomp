@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
 
 #include "wwmous.h"
 
@@ -562,6 +563,7 @@ void WWMouseClass::Process_Mouse(void)
 #line 1274 "D:\\ra2mdpost\\wwmous.cpp"
 static void Block_Mouse(void)
 {
+	FrameTiming::Scope measure(FrameTiming::Mouse);
 	if (WaitForSingleObject(MouseMutex, 10000) == WAIT_TIMEOUT) {
 		DebugString("Warning: Probable deadlock occurred on MouseMutex. %s, line %d\n", __FILE__, __LINE__);
 	}

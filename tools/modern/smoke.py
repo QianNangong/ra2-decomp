@@ -21,18 +21,20 @@ ROOT = Path(__file__).resolve().parents[2]
 STAGE = ROOT / 'build' / 'modern' / 'Smoke'
 
 
-def prepare_delete(game_dir: Path) -> Path:
+def prepare_isolated(game_dir: Path, suite: str) -> Path:
     """Give each run an empty save namespace, even after a previous crash."""
     from stage import EXTENSIONS, FILES, stage
-    base = STAGE.parent / 'Delete'
+    if suite not in ('Delete', 'Benchmark'):
+        raise ValueError(suite)
+    base = STAGE.parent / suite
     cache = base / 'Data'
     source = game_dir.resolve()
     if cache.resolve() != cache or source == base or source in base.parents or base in source.parents:
-        sys.exit('Delete test data must be separate from the game installation.')
+        sys.exit(f'{suite} test data must be separate from the game installation.')
     # Cache independent copies of the large MIX files. Never link the
     # installation, a writable INI, a save, or any executable from the player.
-    stage(source, 'Delete/Data')
-    target = Path(tempfile.mkdtemp(prefix='delete-', dir=base))
+    stage(source, f'{suite}/Data')
+    target = Path(tempfile.mkdtemp(prefix=suite.lower() + '-', dir=base))
     for item in cache.iterdir():
         if not item.is_file() or item.is_symlink():
             continue
@@ -48,8 +50,8 @@ def prepare_delete(game_dir: Path) -> Path:
     for name in ('gamemd-modern.exe', 'gamemd-modern.map'):
         shutil.copy2(STAGE / name, target / name)
     if any(p.suffix.lower() in ('.sav', '.net') for p in target.iterdir()):
-        sys.exit('Delete test directory already contains a save.')
-    print(f'Isolated delete test and captures: {target}', flush=True)
+        sys.exit(f'{suite} test directory already contains a save.')
+    print(f'Isolated {suite.lower()} test and captures: {target}', flush=True)
     return target
 
 
@@ -118,10 +120,18 @@ def launch(stage: Path, switches, timeout, desktop_name):
         try:
             deadline = time.monotonic() + timeout
             while win32event.WaitForSingleObject(child, 1000) == win32event.WAIT_TIMEOUT:
-                if log_path.exists() and log_path.stat().st_mtime_ns >= launched and b'\nFault ' in log_path.read_bytes():
-                    # The private test desktop cannot answer a crash dialog.
-                    print('Test process reported an exception')
-                    break
+                if log_path.exists() and log_path.stat().st_mtime_ns >= launched:
+                    # The private test desktop cannot answer an error dialog.
+                    status = log_path.read_bytes()
+                    if b'\nFault ' in status:
+                        print('Test process reported an exception')
+                        break
+                    if b'TEST unexpected skirmish result' in status:
+                        print('Skirmish ended before the requested test frame')
+                        break
+                    if re.search(rb'TEST offscreen GPU \d+ unavailable', status):
+                        print('Requested DXGI adapter unavailable')
+                        break
                 if time.monotonic() >= deadline:
                     print(f'Timeout after {timeout}s')
                     break
@@ -169,6 +179,10 @@ def run(timeout, mode, args):
         switches.append('-test-bridge')
     if args.mode == 'random-roundtrip' and mode == 'save':
         switches.append('-test-random')
+    if args.mode == 'suite' and args.skirmish and mode == 'save':
+        # Keep the idle player alive through both sides of the save comparison.
+        # The longer economy tests still use fresh or explicitly requested seeds.
+        switches.append('-test-seed=1006')
     if args.mode == 'endurance':
         switches.append('-test-endurance')
         if args.opponent and mode == 'save':
@@ -248,7 +262,8 @@ def run(timeout, mode, args):
         dimensions = struct.unpack_from('>II', (STAGE / 'escape.png').read_bytes(), 16)
         if '%dx%d' % dimensions != args.resolution:
             sys.exit(f'Expected {args.resolution}, saw {dimensions}')
-        checks += ['TEST Escape layout correct', 'TEST returned from Escape menu', 'TEST continued scenario after menus']
+        checks += ['TEST Escape layout correct', 'TEST returned from Escape menu',
+                   'TEST command bar visible after menu', 'TEST continued scenario after menus']
     if mode == 'delete':
         faction = 'Soviet' if args.soviet else 'Allied'
         checks += ['TEST private delete directory starts empty', f'TEST isolated {faction} autosave verified', 'TEST overwrite and save notice correct',
@@ -466,7 +481,7 @@ if __name__ == '__main__':
     if args.mode == 'delete':
         if args.tutorial or args.skirmish:
             parser.error('delete requires the first Allied or Soviet campaign mission')
-        STAGE = prepare_delete(args.game_dir)
+        STAGE = prepare_isolated(args.game_dir, 'Delete')
     groups = {name: ['save', 'load'] for name in ('roundtrip', 'endurance', 'random-roundtrip')}
     groups['suite'] = ['save', 'load', 'logic']
     for mode in groups.get(args.mode, [args.mode]):

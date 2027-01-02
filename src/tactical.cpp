@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "frame_timing.h"
 #include "game_edition.h"
 #include "geometry.h"
 #include "tactical.h"
@@ -833,18 +834,16 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 			if (xoffset != 0 || yoffset != 0) {
 				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
-					CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
-				}
-				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
+					const bool shifted = CompositeSurface->Pan_Battlefield(
+						*static_cast<DSurface *>(TileSurface), TacticalDimensions, xoffset, yoffset);
+					if (!shifted) CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
 					DepthBuffer->Pan(-xoffset, -yoffset, 0xFFFF);
-				}
-				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
 					AlphaBuffer->Pan(-xoffset, -yoffset, 0x7F);
-				}
-				if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
-					Surface * oldcomp = CompositeSurface;
-					CompositeSurface = static_cast<DSurface *>(TileSurface);
-					TileSurface = oldcomp;
+					if (!shifted) {
+						Surface *oldcomp = CompositeSurface;
+						CompositeSurface = static_cast<DSurface *>(TileSurface);
+						TileSurface = oldcomp;
+					}
 					surface = CompositeSurface;
 					LogicalSurface = surface;
 				}
@@ -865,7 +864,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 
 			Surface * prevlogical = LogicalSurface;
 			LogicalSurface = TileSurface;
-			TileSurface->Lock();
+			TileSurface->Lock_Read();
 
 			if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
 				bool scrolled_left = LastTacPixelX > TacPixelX;
@@ -914,7 +913,9 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 				}
 
 				Wipe_Depth(fullredraw, xoffset, yoffset, bounds);
+				FrameTiming::Scope stage(FrameTiming::Shroud);
 				Render_Shroud(xpanrect, ypanrect, bounds, fullredraw);
+				stage.Next(FrameTiming::Terrain);
 				Render_Tiles(xpanrect, ypanrect, fullredraw);
 				Render_Fogged_Objects(xpanrect, ypanrect, fullredraw);
 				Render_Overlays(xpanrect, ypanrect, fullredraw);
@@ -939,7 +940,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	LastTacPixelY = TacPixelY;
 
 	if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
-		LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect);
+		FrameTiming::Scope measure(FrameTiming::Buffer);
+		if (LogicalSurface != CompositeSurface || !CompositeSurface->Restore_Terrain(*static_cast<DSurface *>(TileSurface), TacticalRect)) {
+			LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect);
+		}
 		if (drawpass == DRAW_PASS_BACKGROUND) {
 			return;
 		}
@@ -949,14 +953,17 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		int i;
 
 		Add_Buildings_To_Selectable(TacticalRect);
-		surface->Lock();
+		surface->Lock_Read();
 		Surface * savedlogical = LogicalSurface;
 		LogicalSurface = surface;
 		Draw_Waypoints(false);
 		Draw_Rally_Points(false);
 		Draw_Placement(false);
 		IonBlastClass::Draw_All();
-		Draw_Objects(true);
+		{
+			FrameTiming::Scope measure(FrameTiming::Objects);
+			Draw_Objects(true);
+		}
 		SpotLightClass::Draw_All();
 		LaserDrawClass::Draw_All();
 		EBolt::Update_All_Bolts();
@@ -1839,10 +1846,10 @@ void Tactical::Draw_Tiles(Rect const & area, Rect const & cliprect)
 				CellClass * cellptr = &Map[cell];
 				Rect render = cellptr->Cell_Render_Rect();
 				Rect inter = Intersect(area, render);
-				Point2D pixel;
-				Coord_To_Pixel(Coord_Whole(Coord(cell)), pixel);
-				pixel.X -= ISO_TILE_PIXEL_W / 2;
 				if (render.Is_Valid() && inter.Is_Valid()) {
+					Point2D pixel;
+					Coord_To_Pixel(Coord_Whole(Coord(cell)), pixel);
+					pixel.X -= ISO_TILE_PIXEL_W / 2;
 					cellptr->Draw_It(pixel, cliprect, 0);
 				}
 			}
@@ -1863,15 +1870,13 @@ void Tactical::Draw_Sparkles(Rect const & area, Rect const & cliprect)
 	Point2DStruct pixel = {0, 0};
 
 	if (FPSCounter::CurrentFrameRate >= Detail::GetMinFrameRate() && LogicalSurface->Bytes_Per_Pixel() == sizeof(Pixel32) && Options.DetailLevel != 0) {
-		Pixel32 * buffer = (Pixel32 *)LogicalSurface->Lock();
-		if (buffer != NULL) {
+		if (LogicalSurface->Lock_Read()) {
 			unsigned now = timeGetTime();
 			unsigned elapsed = now - _lasttime;
 			_lasttime = now;
 			if (elapsed > 1000) {
 				elapsed = 1000;
 			}
-			int pitch = LogicalSurface->Stride();
 
 			Point2D lepton = Pixel_To_Lepton(area.Top_Left() + Point2D(TacPixelX, TacPixelY) - TacticalRect.Top_Left());
 			Cell base = Cell(lepton.X / CELL_LEPTON_W, lepton.Y / CELL_LEPTON_H);
@@ -1909,7 +1914,7 @@ void Tactical::Draw_Sparkles(Rect const & area, Rect const & cliprect)
 								pixel.Y += fx->OffsetY;
 								if (cliprect.Is_Point_Within(Point2D(pixel))) {
 									fx->Update(elapsed);
-									((Pixel32 *)((char *)buffer + pixel.Y * pitch))[pixel.X] = DSurface::Build_Hicolor_Pixel(fx->Current[0], fx->Current[1], fx->Current[2]);
+									LogicalSurface->Put_Pixel(Point2D(pixel), DSurface::Build_Hicolor_Pixel(fx->Current[0], fx->Current[1], fx->Current[2]));
 								}
 							}
 						}

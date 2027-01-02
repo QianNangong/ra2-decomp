@@ -1277,7 +1277,7 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass *drawer, int subtile, S
 	auto draw_layer = [&](const Rect &bounds, bool extra) {
 		Rect area = Intersect(cliprect, bounds);
 		if (!area.Is_Valid()) return true;
-		auto dst = static_cast<unsigned char *>(surface.Lock(area.Top_Left()));
+		auto dst = static_cast<unsigned char *>(surface.Lock_Write(area));
 		if (!dst) return false;
 
 		auto raw = reinterpret_cast<unsigned char const *>(record);

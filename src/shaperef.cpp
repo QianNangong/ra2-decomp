@@ -22,10 +22,10 @@ int SHPReferenceCount = 1;
 
 // Owned SHP bytes have no C++ reference object. A file cannot use the
 // in-memory reference marker or claim frames beyond the directory.
-SHPStruct * SHPStruct::Load_Allocated(FileClass &file)
+SHPStruct * SHPStruct::Load_Allocated(FileClass &file, bool *completeRows)
 {
 	char *data = static_cast<char *>(Load_Alloc_Data(file));
-	if (!data || !ShapeValidation::File(reinterpret_cast<SHPStruct *>(data), file.Size())) {
+	if (!data || !ShapeValidation::File(reinterpret_cast<SHPStruct *>(data), file.Size(), completeRows)) {
 		delete[] data;
 		return nullptr;
 	}
@@ -39,7 +39,7 @@ void SHPStruct::Load(void)
 		SHPReference * ref = (SHPReference *)this;
 		if (!ref->Loaded) {
 			CCFileClass file(ref->Filename);
-			ref->Data = Load_Allocated(file);
+			ref->Data = Load_Allocated(file, &ref->CompleteRows);
 			ref->Loaded = ref->Data != nullptr;
 		}
 	}
@@ -54,6 +54,7 @@ void SHPStruct::Unload(void)
 			delete[] reinterpret_cast<char *>(ref->Data);
 			ref->Data = NULL;
 			ref->Loaded = false;
+			ref->CompleteRows = false;
 		}
 	}
 }

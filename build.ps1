@@ -129,6 +129,10 @@ try {
             Invoke-PortPython @run --mode suite --extended --resolution 800x600 --evidence "$edition-allied" --timeout 240
             Invoke-PortPython @run --mode suite --soviet --borderless --extended --resolution 1366x768 --evidence "$edition-soviet" --timeout 240
             Invoke-PortPython @run --mode suite --skirmish --extended --resolution 1920x1080 --evidence "$edition-versus" --timeout 240
+            # 4K exposes more sidebar buttons than a tab has buildable objects.
+            # On small maps the camera cannot move at this resolution.
+            $scrollMap = if ($edition -eq 'RA2') { @('--map', 'MP22S8.MAP', '--seed', '42') } else { @('--map', 'XDEATH.MAP') }
+            Invoke-PortPython tools/modern/benchmark.py --game-dir $GameDir --edition $edition --scenario deploy --resolution 3840x2160 --borderless --pan --shake --toolbar --hover --verify --score early --frames 840 --opponents 7 @scrollMap
             if ($edition -eq 'RA2') {
                 Invoke-PortPython @run --mode menus --mode-toggle --skirmish --resolution 1024x768 --evidence RA2-toggle --timeout 180
                 Invoke-PortPython @run --mode roundtrip --tutorial --resolution 640x480 --evidence RA2-tutorial --timeout 180

@@ -11,6 +11,8 @@
 
 #include "pixel32.h"
 
+namespace Display { struct Scroll; }
+
 class DSurface : public XSurface
 {
 		typedef XSurface BASECLASS;
@@ -18,7 +20,9 @@ class DSurface : public XSurface
 	public:
 		virtual ~DSurface(void) override;
 
+		enum class Layout { Fixed, Scrolling, Panel };
 		DSurface(int width, int height, unsigned char = false, bool = false);
+		DSurface(int width, int height, Layout layout);
 
 		HDC GetDC(void);
 		int ReleaseDC(HDC hdc);
@@ -36,12 +40,31 @@ class DSurface : public XSurface
 		bool Draw_Trail_Line(Rect const & cliprect, Point2D & startpoint, Point2D & endpoint, RGBClass & color, int alpha, int start_height, int end_height);
 
 		virtual void * Lock(Point2D point = Point2D(0, 0)) const override;
+		virtual void * Lock_Region(Point2D point, Rect const &area) const override;
+		virtual void Mark_Changed(Rect const &area) const override;
 		virtual bool Unlock(void) const override;
 		virtual bool Can_Lock(int x = 0, int y = 0) const override;
 
 		virtual int Bytes_Per_Pixel(void) const override {return sizeof(Pixel32);}
 		virtual int Stride(void) const override {return Width * int(sizeof(Pixel32));}
 		bool Present(void) const;
+
+		// The battlefield pages, sidebar and primary track their own writes.
+		bool Pan_Battlefield(DSurface &tiles, Rect const &area, int dx, int dy);
+		bool Restore_Terrain(DSurface &tiles, Rect const &area);
+		bool Copy_Battlefield(DSurface &source, Rect const &dest, int dx, int dy, int field);
+		void Copy_Panel(DSurface &panel, int x);
+
+		// Only the panel has retained artwork. A write to any of the
+		// covered scanlines, including a temporary overlay, invalidates it.
+		struct PanelArt {
+			int top, height;
+			const void *image, *palette;
+			int value;
+			Pixel32 color = 0;
+		};
+		bool Has_Panel_Art(const PanelArt &art) const;
+		void Keep_Panel_Art(const PanelArt &art);
 
 		static constexpr bool AllowStretchBlits = true;
 		static constexpr int RedRight = 16;
@@ -80,6 +103,13 @@ class DSurface : public XSurface
 		bool Is_Lost(void) const {return Pixels == nullptr;}
 
 	private:
+		struct Changes;
+		void Track_Changes();
+		void Make_Room(int delta);
+		void Scroll_Primary(const Display::Scroll &scroll);
+		Pixel32 *Storage = nullptr;
+		int MarginRows = 0;
+		Changes *Damage = nullptr;
 		Pixel32 *Pixels = nullptr;
 		HBITMAP Bitmap = nullptr;
 		HDC DrawingDC = nullptr;

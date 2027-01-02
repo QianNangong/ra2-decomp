@@ -400,6 +400,9 @@ void __fastcall Skirmish_On_WM_COMMAND(HWND window, int id, LPARAM lparam, int c
 
 			NodeNameType * who = new NodeNameType;
 			if (who) {
+				// Skirmish skips the network lobby's slot setup. A stale
+				// observer flag would suppress the player's entire army.
+				who->Slot = {};
 				wcscpy(who->Name, Narrow_To_Wide(Session.Handle));
 				who->Slot.Country = Session.House;
 				who->Slot.ColorIdx = Session.PrefColor;
@@ -657,6 +660,27 @@ static bool Select_Skirmish_Map()
 	auto *mode = MultiplayerGameMode::Get(Session.Skirmish.MPGameMode);
 	if (mode && !mode->AreAIPlayersAllowed()) mode = nullptr;
 	int index = Session.Skirmish.ScenIndex;
+#ifdef RA2_GAME_TESTS
+	if (FrameProfile::Enabled && (*FrameProfile::MapName || FrameProfile::Opponents > 1)) {
+		index = -1;
+		const size_t length = strlen(FrameProfile::MapName);
+		for (int i = 0; i < Session.Scenarios.Count(); ++i) {
+			auto *map = Session.Scenarios[i];
+			if (!map || !mode || !mode->IsMapAllowed(map)) continue;
+			const char *name = map->Get_Filename();
+			if (length && (!name || _strnicmp(name, FrameProfile::MapName, length) ||
+				(name[length] && name[length] != '.'))) continue;
+			if (RandomMapWaypointCount(i) <= FrameProfile::Opponents) continue;
+			index = i;
+			break;
+		}
+		if (index < 0) {
+			DebugString("TEST no such map for %d players: %s\n", FrameProfile::Opponents + 1, FrameProfile::MapName);
+			GameTest::Finished = true;
+			return false;
+		}
+	}
+#endif
 	if (mode && (index < 0 || index >= Session.Scenarios.Count() ||
 		!Session.Scenarios[index] || !mode->IsMapAllowed(Session.Scenarios[index]))) {
 		index = mode->FirstValidMapIndex();
@@ -720,9 +744,12 @@ bool Skirmish_Mode_Dialog(void)
 			if (result != IDC_CANCEL) result = IDC_CANCEL;
 		} else if (GameTest::Skirmish) {
 			GameTest::Capture(L"lobby-first.png");
+			if (FrameProfile::Enabled)
+				SendDlgItemMessage(dialog, IDC_GAME_SPEED_SLIDER, TBM_SETPOS, TRUE, FrameProfile::Speed);
 			for (int i = 0; i < MAX_PLAYERS - 1; ++i) {
 				int id = AI_Combo_ID(i);
-				SendDlgItemMessage(dialog, id, CB_SETCURSEL, i == 0 ? 2 : 0, 0);
+				const int difficulty = FrameProfile::Enabled ? 3 : 2;
+				SendDlgItemMessage(dialog, id, CB_SETCURSEL, i < FrameProfile::Opponents ? difficulty : 0, 0);
 				SendMessage(dialog, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)GetDlgItem(dialog, id));
 			}
 			OwnerDraw::Dialog_Message_Handler();
@@ -747,8 +774,10 @@ bool Skirmish_Mode_Dialog(void)
 				GameTest::Capture(L"map-accepted.png");
 			}
 			GameTest::Click_Control(IDC_START_GAME);
-			if (result == IDC_START_GAME) DebugString("TEST skirmish started with one computer\n");
-			else result = IDC_CANCEL;
+			if (result == IDC_START_GAME) {
+				if (FrameProfile::Enabled) DebugString("TEST perf started with %d computer(s)\n", Session.Options.AIPlayers);
+				else DebugString("TEST skirmish started with one computer\n");
+			} else result = IDC_CANCEL;
 		}
 #endif
 		while (result != IDC_START_GAME && result != IDC_CANCEL) {

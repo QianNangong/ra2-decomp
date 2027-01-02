@@ -4,6 +4,7 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#include "frame_timing.h"
 #include "game_edition.h"
 #include "resources/ra2_shell.h"
 #include "d2d_display.h"
@@ -1825,6 +1826,10 @@ bool Parse_Command_Line(int argc, char * argv[])
 		char * string = strupr(argv[index]);
 		if (!strcmp(string, "-RA2") || !strcmp(string, "-YR")) continue;
 
+		if (!strcmp(string, "-PERFLOG")) {
+			FrameTiming::EnableLog(Edition::IsRA2());
+			continue;
+		}
 		if (stricmp("-jabber", string) == 0) {
 			Set_Jabber_Option(1);
 			continue;
@@ -4311,7 +4316,9 @@ bool Allocate_Surfaces(const Rect &hidden_rect, const Rect &composite_rect, cons
 	DSurface *pages[5] = {};
 	for (int i = 0; i < 5; ++i) {
 		if (!sizes[i].Is_Valid()) continue;
-		pages[i] = new DSurface(sizes[i].Width, sizes[i].Height);
+		const auto layout = i == 1 || i == 2 ? DSurface::Layout::Scrolling :
+			i == 3 ? DSurface::Layout::Panel : DSurface::Layout::Fixed;
+		pages[i] = new DSurface(sizes[i].Width, sizes[i].Height, layout);
 		if (!pages[i] || pages[i]->Is_Lost() || !pages[i]->Fill(0)) {
 			for (DSurface *page : pages) delete page;
 			return false;
