@@ -333,44 +333,35 @@ namespace {
 		return frame->CopyFromMemory(nullptr, pixels, stride);
 	}
 
-	// Keep the original texture transform when scaling. Rounding each
-	// source rectangle to a new destination would move nearest-neighbour
-	// samples at patch boundaries and leave seams after repeated draws.
-	void DrawFrame(ID2D1RenderTarget *canvas, ID2D1Bitmap *image, const Viewport &box, const UploadPlan *updates)
+	// Return true if we drew patches. At fractional scales even clipping a
+	// full DrawBitmap can change which texel nearest-neighbour picks. Keep
+	// the partial uploads, but sample the retained bitmap in one draw.
+	bool DrawFrame(ID2D1RenderTarget *canvas, ID2D1Bitmap *image, const Viewport &box, const UploadPlan *updates)
 	{
 		constexpr auto nearest = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
 		const auto dest = D2D1::RectF(float(box.left), float(box.top),
 			float(box.left + box.width), float(box.top + box.height));
 		const int w = box.logical_width, h = box.logical_height;
+		const int zoom = box.width == w ? 1 : box.width / w;
 		auto draw = [&](Region r, int dx, int dy) {
 			const auto src = D2D1::RectF(float(r.left + dx), float(r.top + dy), float(r.right + dx), float(r.bottom + dy));
-			const auto to = D2D1::RectF(float(box.left + r.left), float(box.top + r.top),
-				float(box.left + r.right), float(box.top + r.bottom));
+			const auto to = D2D1::RectF(float(box.left + r.left * zoom), float(box.top + r.top * zoom),
+				float(box.left + r.right * zoom), float(box.top + r.bottom * zoom));
 			canvas->DrawBitmap(image, to, 1.0f, nearest, src);
 		};
-		if (!updates) {
+		if (!updates || box.width != w * zoom || box.height != h * zoom) {
 			const auto size = canvas->GetPixelSize();
 			if (UINT(box.width) != size.width || UINT(box.height) != size.height)
 				canvas->Clear(D2D1::ColorF(D2D1::ColorF::Black));
 			if (field.Shifted()) field.Visit({0, 0, w, h}, draw);
 			else canvas->DrawBitmap(image, dest, 1.0f, nearest);
-			return;
+			return false;
 		}
 
 		for (int i = 0; i < updates->count; ++i) {
-			const auto &r = updates->regions[i];
-			if (box.width == w && box.height == h) {
-				field.Visit(r, draw);
-			} else {
-				const auto clip = D2D1::RectF(float(box.left + r.left * box.width / w),
-					float(box.top + r.top * box.height / h),
-					float(box.left + (r.right * box.width + w - 1) / w),
-					float(box.top + (r.bottom * box.height + h - 1) / h));
-				canvas->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
-				canvas->DrawBitmap(image, dest, 1.0f, nearest);
-				canvas->PopAxisAlignedClip();
-			}
+			field.Visit(updates->regions[i], draw);
 		}
+		return true;
 	}
 
 	HRESULT PrepareTarget(int width, int height, UINT client_w, UINT client_h)
@@ -397,9 +388,9 @@ void TestResources(ID2D1RenderTarget *&rt, ID2D1Bitmap *&image)
 	image = frame;
 }
 
-void TestDraw(ID2D1RenderTarget *canvas, ID2D1Bitmap *image, const Viewport &box, const UploadPlan *updates)
+bool TestDraw(ID2D1RenderTarget *canvas, ID2D1Bitmap *image, const Viewport &box, const UploadPlan *updates)
 {
-	DrawFrame(canvas, image, box, updates);
+	return DrawFrame(canvas, image, box, updates);
 }
 #endif
 
@@ -573,11 +564,11 @@ bool Present(const Pixel32 *pixels, int width, int height, int stride, const Dam
 			// newly uncovered strips had to cross the CPU/GPU boundary.
 			const bool partial = preserves_contents && presented && updates && updates->count &&
 				updates->area < width * height / 3 && (!scroll || !scroll->Active());
-#ifdef RA2_DISPLAY_TESTS
-			if (partial) ++D2DProbe::partial_draws;
-#endif
 			canvas->BeginDraw();
-			DrawFrame(canvas, frame, box, partial ? &*updates : nullptr);
+			[[maybe_unused]] const bool patched = DrawFrame(canvas, frame, box, partial ? &*updates : nullptr);
+#ifdef RA2_DISPLAY_TESTS
+			if (patched) ++D2DProbe::partial_draws;
+#endif
 			hr = canvas->EndDraw();
 			presented = SUCCEEDED(hr);
 #ifdef RA2_GAME_TESTS

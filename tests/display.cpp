@@ -735,11 +735,13 @@ static void CheckRetainedBitmap(const std::vector<Pixel32> &pixels)
 	for (size_t i = 0; i < pixels.size(); ++i) CHECK((pixels[i] & 0xffffff) == rgb[i]);
 }
 
-// Compare a sequence of patches with a fresh full draw at the same scale.
-// Odd ratios and patches touching the four corners expose rounding seams.
-static void CheckScaledComposition(HWND window)
+// Compare incremental presentation with a fresh full draw at the same scale.
+// 997x811 exposed a one-column sampling shift on the software renderer.
+// 640x400 also reproduced the problem on a hardware target.
+static void CheckScaledComposition(HWND window, bool retain)
 {
 	constexpr int w = 640, h = 480, pitch = w * sizeof(Pixel32);
+	CHECK(SetWindowPos(window, nullptr, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE));
 	std::vector<Pixel32> data(w * h);
 	for (unsigned i = 0; i < data.size(); ++i) data[i] = (i * 733u) & 0xffffff;
 	CHECK(Display::Present(data.data(), w, h, pitch));
@@ -748,8 +750,13 @@ static void CheckScaledComposition(HWND window)
 	Display::TestResources(rt, image);
 	CHECK(rt && image);
 	D2DProbe::partial_draws = 0;
-	const D2D1_SIZE_U sizes[] = {{640, 480}, {799, 480}, {640, 591}, {1031, 763}, {997, 811}, {491, 487}, {701, 199}};
-	for (auto size : sizes) {
+	const struct { D2D1_SIZE_U size; bool patches; } cases[] = {
+		{{640, 480}, true}, {{799, 480}, true}, {{640, 591}, true},
+		{{1280, 960}, true}, {{1921, 1440}, true},
+		{{1031, 763}, false}, {{997, 811}, false}, {{491, 487}, false},
+		{{701, 199}, false}, {{640, 400}, false}, {{1920, 1080}, false},
+	};
+	for (auto [size, patches] : cases) {
 		const auto box = Display::Viewport::Fit(size.width, size.height, w, h);
 		auto *retained = ReadbackTarget(rt, size, image->GetPixelFormat());
 		auto *reference = ReadbackTarget(rt, size, image->GetPixelFormat());
@@ -767,31 +774,48 @@ static void CheckScaledComposition(HWND window)
 				for (int yy = r.top; yy < r.bottom; ++yy)
 					for (int xx = r.left; xx < r.right; ++xx) data[yy*w + xx] ^= 0x145cef;
 			});
-			CHECK(Display::Present(data.data(), w, h, pitch, &dirty));
 			const Display::UploadPlan plan(dirty, w, h);
+			FrameTiming::Sample sample;
+			FrameTiming::active = &sample;
+			CHECK(Display::Present(data.data(), w, h, pitch, &dirty));
+			FrameTiming::active = nullptr;
+			CHECK(sample.pixels == unsigned(plan.area) && sample.pixels < w * h / 3);
 			retained->BeginDraw();
-			Display::TestDraw(retained, image, box, &plan);
+			CHECK(Display::TestDraw(retained, image, box, &plan) == patches);
 			const auto pixels = FinishReadback(retained);
 			reference->BeginDraw();
 			Display::TestDraw(reference, image, box, nullptr);
-			CHECK(pixels == FinishReadback(reference));
+			const auto expected = FinishReadback(reference);
+			if (pixels != expected)
+				std::fprintf(stderr, "Composition mismatch at %ux%u, update %d\n", size.width, size.height, i);
+			CHECK(pixels == expected);
 			if (box.left || box.top) CHECK(pixels.front() == 0);
 		}
 		reference->Release();
 		retained->Release();
 	}
-	CHECK(D2DProbe::partial_draws == _countof(sizes) * 4);
+	CHECK(D2DProbe::partial_draws == (retain ? _countof(cases) * 4 : 0));
 	const unsigned draws = D2DProbe::partial_draws;
 	Display::Damage corner;
 	corner.Add(0, 0, 1, 1);
-	CHECK(SetWindowPos(window, nullptr, 0, 0, 771, 555, SWP_NOZORDER | SWP_NOACTIVATE));
-	CHECK(Display::Present(data.data(), w, h, pitch, &corner));
-	CHECK(D2DProbe::partial_draws == draws);
-	CHECK(Display::Present(data.data(), w, h, pitch, &corner));
-	CHECK(D2DProbe::partial_draws == draws + 1);
+	// Resizing discards the back buffer. A small upload must still suffice
+	// on both frames, even when the final composition needs the full bitmap.
+	for (auto size : {D2D1::SizeU(771, 555), D2D1::SizeU(1280, 960)}) {
+		CHECK(SetWindowPos(window, nullptr, 0, 0, size.width, size.height, SWP_NOZORDER | SWP_NOACTIVATE));
+		for (int i = 0; i < 2; ++i) {
+			FrameTiming::Sample sample;
+			FrameTiming::active = &sample;
+			data[0] ^= 0x123456;
+			CHECK(Display::Present(data.data(), w, h, pitch, &corner));
+			FrameTiming::active = nullptr;
+			CHECK(sample.pixels == Display::Damage::TileW * Display::Damage::TileH);
+			CHECK(D2DProbe::partial_draws == draws + (retain && size.width == 1280 && i == 1));
+		}
+	}
 	CHECK(Display::SetMode(window, w, h));
 	CHECK(Display::Present(data.data(), w, h, pitch, &corner));
-	CHECK(D2DProbe::partial_draws == draws + 1);
+	CHECK(D2DProbe::partial_draws == draws + unsigned(retain));
+	CHECK(SetWindowPos(window, nullptr, 0, 0, 800, 600, SWP_NOZORDER | SWP_NOACTIVATE));
 }
 
 static void CheckBitmapScroll(bool software)
@@ -963,7 +987,7 @@ static void CheckTargetFallback(HWND window)
 	CheckBitmapScroll(false);
 	CheckNativeScroll(window);
 	CheckBitmapScroll(false);
-	CheckScaledComposition(window);
+	CheckScaledComposition(window, true);
 	CHECK(Display::SetMode(window, 1280, 720));
 	CHECK(default_targets == 1 && software_targets == 1 && bitmaps == 2);
 	auto pixels = std::make_unique<Pixel32[]>(1280 * 720);
@@ -977,6 +1001,7 @@ static void CheckTargetFallback(HWND window)
 	CHECK(Display::SetMode(window, 640, 480));
 	CHECK(default_targets == 1 && software_targets == 1 && bitmaps == 3);
 	CheckBitmapScroll(true);
+	CheckScaledComposition(window, false);
 
 	// A software failure must not create a second software target.
 	bitmap_failure = E_FAIL;

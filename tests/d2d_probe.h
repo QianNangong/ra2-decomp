@@ -8,7 +8,7 @@
 namespace Display {
 	struct Viewport;
 	struct UploadPlan;
-	void TestDraw(ID2D1RenderTarget *canvas, ID2D1Bitmap *image, const Viewport &box, const UploadPlan *updates);
+	bool TestDraw(ID2D1RenderTarget *canvas, ID2D1Bitmap *image, const Viewport &box, const UploadPlan *updates);
 	// Borrowed until the next call to the display backend.
 	void TestResources(ID2D1RenderTarget *&target, ID2D1Bitmap *&image);
 }
